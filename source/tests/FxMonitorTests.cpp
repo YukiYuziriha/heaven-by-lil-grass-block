@@ -138,7 +138,9 @@ void routedStereo() {
             wave.process(wet.left, wet.right, graph.nodes[1].waveshaper);
             input.push_back(sources.lead); middle.push_back(wet);
             eq.process(wet.left, wet.right, graph.nodes[2].eq);
-            output.push_back(wet);
+            const double mix = graph.nodes[2].mix;
+            output.push_back({float(middle.back().left * (1. - mix) + wet.left * mix),
+                              float(middle.back().right * (1. - mix) + wet.right * mix)});
             const auto x = observed.process(sources, controls), y = plain.process(sources, controls);
             check(x.left == y.left && x.right == y.right, "monitor changed rendered audio");
             if (monitor.read(1, a) && a.sequence != b.sequence) {

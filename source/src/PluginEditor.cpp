@@ -284,6 +284,7 @@ Editor::Editor(Processor& processor)
     mainBusFxRack.onPreferredHeightChanged = [this] { if (!routingVisible) layoutStackRack(); };
     mainBusFxRack.sync();
     layoutCanvas.addAndMakeVisible(meterPanel);
+    layoutCanvas.addAndMakeVisible(masterMatch);
     meterPanel.onReset = [this] { owner.requestMeterReset(); };
     meterPanel.setMeters(owner.getMeters());
     syncDrawer();
@@ -427,6 +428,7 @@ void Editor::resized() {
     reset.setBounds(24, 304, 72, 28);
     copy.setBounds(106, 304, 116, 28);
     paste.setBounds(232, 304, 72, 28);
+    masterMatch.setBounds(318, 305, 300, VolumeMatchControls::rowHeight);
     meterPanel.setBounds(jmax(678, right - 244), 76, jmin(244, right - 678), 246);
 
     motion.setBounds(228, 14, 140, 46);
@@ -464,6 +466,7 @@ void Editor::syncDrawer() {
     for (auto* button : {&theme, &reset, &copy, &paste})
         button->setVisible(!routingVisible);
     meterPanel.setVisible(!routingVisible);
+    masterMatch.setVisible(!routingVisible);
     mainBusFxRack.setVisible(!routingVisible);
     advancedPanel.setVisible(!routingVisible);
     routingPanel.setVisible(routingVisible);

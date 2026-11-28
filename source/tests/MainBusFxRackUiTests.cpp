@@ -114,7 +114,7 @@ void editorHitTestedWheelRegressions() {
         expect(edit.changed, "add effects for real-editor nested wheel fixture"); graph = std::move(edit.graph);
     }
     juce::String error; expect(owner.setRoutingGraph(graph, error), "accept real-editor wheel graph");
-    for (int skin = 0; skin < 3; ++skin) {
+    for (int skin = 0; skin < 4; ++skin) {
         owner.setSkin(skin);
         Editor editor(owner);
         editor.setSize(940, 560);
@@ -240,7 +240,7 @@ void stackRackGeometry() {
     const auto effects = mainBusFx::discover(graph).effects;
     expect(effects.size() == 16, "geometry coverage includes all 16 FX types");
     std::cout << "OFFSCREEN Stack rack geometry: no physical monitor placement\n";
-    for (int skin = 0; skin < 3; ++skin) {
+    for (int skin = 0; skin < 4; ++skin) {
         auto storage = std::make_unique<Processor>(); auto& owner = *storage;
         const auto publish = [&](const Graph& next) {
             juce::String error;
@@ -264,6 +264,28 @@ void stackRackGeometry() {
             expect(rack->getY() > voices->getBottom() && canvas->getLocalBounds().contains(rack->getBounds()),
                    "rack is after the complete voice section and inside the outer canvas");
         };
+        auto* lead = find(editor, "leadCard");
+        auto* tab = dynamic_cast<juce::TextButton*>(find(editor, "leadCardTab"));
+        auto* on = dynamic_cast<juce::TextButton*>(find(editor, "leadOn"));
+        auto* collapse = dynamic_cast<juce::TextButton*>(find(editor, "collapseVoices"));
+        auto* gainRider = find(editor, "gainRiderControls");
+        auto* masterMatch = find(editor, "masterGainMatchControls");
+        expect(lead && tab && on && collapse && gainRider && masterMatch, "collapsed voices and master controls exist");
+        for (int width : {940, 1440}) {
+            editor.setSize(width, 560);
+            expect(!lead->isVisible() && !collapse->isEnabled() && gainRider->isVisible(), "Stack starts compact with Gain Rider visible");
+            const bool enabled = on->getToggleState();
+            on->setToggleState(!enabled, juce::sendNotificationSync);
+            expect(!lead->isVisible() && (owner.parameters.getRawParameterValue("leadOn")->load() > .5f) == !enabled,
+                   "Tab switch edits the voice without opening it");
+            on->setToggleState(enabled, juce::sendNotificationSync);
+            tab->onClick();
+            expect(lead->isVisible() && collapse->isEnabled() && gainRider->isVisible(), "Tab body opens controls without hiding Gain Rider");
+            collapse->onClick();
+            expect(!lead->isVisible() && !collapse->isEnabled(), "Collapse Voices closes controls");
+            expect(stack->getVerticalScrollBar().getRight() == stack->getWidth(), "Stack scrollbar stays against the right edge");
+        }
+        editor.setSize(940, 560);
         checkCanvas();
         const int emptyHeight = rack->getHeight();
         expect(emptyHeight == MainBusFxRackPanel::emptyHeight && emptyHeight <= 50
@@ -470,14 +492,16 @@ void tabbedInspectorsAndScreenshots(Processor& owner, const juce::File& output) 
                 return total;
             };
             expect(count(count, *card) == 1, "each parameter has one card control, not a duplicate primary strip");
+            // Inactive Delay time controls share a lane with the active mode.
+            if (!control->isShowing()) return;
             const auto bounds = body->getViewedComponent()->getLocalArea(control, control->getLocalBounds());
             body->setViewPosition(0, bounds.getY());
-            expect(body->getViewArea().intersects(bounds), "every full-panel parameter is reachable by vertical scrolling");
+            expect(body->getViewArea().intersects(bounds), ("visible full-panel parameter is reachable: " + id).toRawUTF8());
         };
         const auto slot = size_t(routingFxSlot(node.id));
         if (node.type == NodeType::gain) {
             auto* mix = find(*card, fxParameterId(slot, "Mix"));
-            expect(mix && !mix->isShowing(), "default full-Wet Gain hides its compatibility blend");
+            expect(mix && mix->isShowing(), "Gain keeps the shared Mix visible at full Wet");
             set(owner, fxParameterId(slot, "Mix"), 73); pump(); pump();
             expect(mix->isShowing(), "legacy Gain Wet automation reveals its original attachment");
         }
@@ -517,8 +541,8 @@ void tabbedInspectorsAndScreenshots(Processor& owner, const juce::File& output) 
             hit->mouseDown(mouse(start, juce::ModifierKeys::leftButtonModifier, false));
             hit->mouseDrag(mouse(end, juce::ModifierKeys::leftButtonModifier, true));
             hit->mouseUp(mouse(end, 0, true));
-            expect(std::abs(captionSlider->valueToProportionOfLength(captionSlider->getValue()) - .4) < .001,
-                   "rack Mix caption drag moves at half cursor speed");
+            expect(std::abs(captionSlider->valueToProportionOfLength(captionSlider->getValue()) - .5) < .001,
+                   "rack Mix caption drag moves 1:1 with the cursor");
             expect(std::abs(owner.parameters.getRawParameterValue(fxParameterId(slot, "Mix"))->load()
                                 - captionSlider->getValue()) < .01,
                    "rack Mix caption drag writes its host parameter");
@@ -526,7 +550,7 @@ void tabbedInspectorsAndScreenshots(Processor& owner, const juce::File& output) 
                        && juce::Component::getCurrentlyFocusedComponent() == focus,
                    "rack Mix caption click/drag never opens numeric entry or captures focus");
         }
-        if (node.type == NodeType::chorale || node.type == NodeType::equalizer) {
+        if (node.type == NodeType::chorale) {
             auto* mixSlider = dynamic_cast<juce::Slider*>(find(*card, fxParameterId(slot, "Mix")));
             expect(mixSlider && mixSlider->getSliderStyle() == juce::Slider::LinearHorizontal,
                    "rack-owned Mix uses a standalone linear slider");
@@ -557,14 +581,14 @@ void tabbedInspectorsAndScreenshots(Processor& owner, const juce::File& output) 
                            && motion->getWidth() >= 64 && bool(motion->getProperties()["vocalstackTexturedBar"]),
                        "Chorale Motion and Mix retain equal full-width fat rows");
                 expect(mixControl->getX() == motionControl->getX()
-                           && mixControl->getY() - motionControl->getBottom() == 2,
+                           && motionControl->getY() - mixControl->getBottom() == 2,
                        "Chorale stacks its two fat sliders with a 2px gap");
             } else {
                 auto* tone = find(*card, "mainBusFxFullPanel");
                 expect(tone && tone->getY() == 0 && tone->getWidth() == body->getViewedComponent()->getWidth(),
                        "Tone inspector retains full width and starts at the top without a Mix strip");
-                expect(mixControl->getY() >= tone->getBottom() && mixControl->getX() > tone->getWidth() / 2,
-                       "Tone extra Mix occupies a compact footer on the control side");
+                expect(tone->isParentOf(mixControl) && mixControl->getY() < 64,
+                       "Tone Mix is in the shared top row");
                 auto* eqGraph = descendant<toneui::EqGraph>(*tone);
                 expect(eqGraph && eqGraph->getWidth() > 200, "full-width Tone retains its usable EQ graph");
             }
@@ -624,8 +648,8 @@ void tabbedInspectorsAndScreenshots(Processor& owner, const juce::File& output) 
     row->setViewPosition(row->getViewedComponent()->getWidth(), 0);
     expect(find(rack, "mainBusAddFx")->getBounds() == addBounds && addBounds.getX() >= row->getRight(),
            "+ FX stays fixed outside horizontal overflow");
-    const std::array<const char*, 3> skins{"device", "neon", "spectral"};
-    for (int skin = 0; skin < 3; ++skin) {
+    const std::array<const char*, 4> skins{"device", "neon", "spectral", "grass"};
+    for (int skin = 0; skin < 4; ++skin) {
         owner.setSkin(skin); rack.getProperties().set(vocalstackThemeProperty, skin); rack.setNeon(skin == 1);
         row->setViewPosition(0, 0); body->setViewPosition(0, 0);
         writeSnapshot(rack, output, juce::String("rack-row-") + skins[size_t(skin)]);
@@ -739,10 +763,10 @@ void run(const juce::File& output) {
     expect(owner.setRoutingGraph(defaultGraph(), error), "change graph before recall"); rack.sync();
     owner.setStateInformation(state.getData(), int(state.getSize())); rack.sync();
     expect(find(rack, "mainBusFx100") && find(rack, "mainBusFx101"), "session recall restores same rack identities");
-    for (int skin = 0; skin < 3; ++skin) {
+    for (int skin = 0; skin < 4; ++skin) {
         owner.setSkin(skin); rack.getProperties().set(vocalstackThemeProperty, skin); rack.setNeon(skin == 1);
         const auto image = rack.createComponentSnapshot(rack.getLocalBounds());
-        expect(image.isValid() && image.getWidth() == 904, "rack renders in all three skins");
+        expect(image.isValid() && image.getWidth() == 904, "rack renders in all four skins");
     }
     auto editor = std::make_unique<Editor>(owner);
     expect(find(*editor, "mainBusFxRack") != nullptr, "Stack replaces fixed Chorale with rack");

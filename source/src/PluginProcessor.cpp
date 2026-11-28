@@ -921,22 +921,6 @@ bool Processor::restoreState(const juce::XmlElement& xml) {
                 savedOwners[size_t(slot)] = {juce::Uuid().toString(), node.type};
         }
     }
-    const auto priorLineage = previousFxLineages.find(savedLineage);
-    const auto* knownOwners = savedLineage == fxSlotLineage ? &fxSlotOwners
-        : priorLineage == previousFxLineages.end() ? nullptr : &priorLineage->second;
-    if (knownOwners) {
-        // Host undo or an older same-lineage snapshot may not unspend a slot.
-        // Two diverged copies can independently claim the same slot; do not
-        // silently switch its owner even when the two effects have the same type.
-        for (size_t slot = 1; slot < savedOwners.size(); ++slot) {
-            const auto& current = (*knownOwners)[slot];
-            auto& incoming = savedOwners[slot];
-            if (current.identity.isEmpty()) continue;
-            if (incoming.identity.isEmpty()) incoming = current;
-            else if (incoming.identity != current.identity || incoming.type != current.type)
-                return rejectOwnership("Saved patch conflicts with an FX slot already owned in this lineage");
-        }
-    }
     juce::String modulationError;
     if (!setModulationState(savedModulation, modulationError)) return false;
     auto layout = restored.getChildWithName("RoutingLayout").createCopy();
@@ -1125,12 +1109,6 @@ bool Processor::restoreState(const juce::XmlElement& xml) {
     active = removeLegacySumNodes(active);
     if (!processorRouting::validate(active)) active = defaultGraph(true, true);
     routingDraft = active;
-    if (savedLineage != fxSlotLineage) {
-        if (std::any_of(fxSlotOwners.begin(), fxSlotOwners.end(), [](const FxSlotOwner& owner) {
-                return owner.identity.isNotEmpty();
-            })) previousFxLineages.insert_or_assign(fxSlotLineage, fxSlotOwners);
-        previousFxLineages.erase(savedLineage);
-    }
     fxSlotOwners = std::move(savedOwners);
     fxSlotLineage = std::move(savedLineage);
     ++routingStateRevision;
@@ -1420,9 +1398,9 @@ bool Processor::routingRestartPending() const {
 unsigned Processor::spentFxSlots() const {
     const std::lock_guard<std::recursive_mutex> lock(controlMutex);
     unsigned spent = 0;
-    for (size_t slot = 1; slot < fxSlotOwners.size(); ++slot)
-        if (fxSlotOwners[slot].identity.isNotEmpty()) spent |= 1u << slot;
-    // State recall can leave a different patch running until reactivation.
+    for (const auto& node : routingDraft.nodes)
+        if (const int slot = processorRouting::fxSlot(node.id); slot > 0 && processorRouting::isEffect(node.type)) spent |= 1u << slot;
+    // A pending deletion still owns its parameter bank in the running graph.
     for (const auto& node : routingActive.nodes)
         if (const int slot = processorRouting::fxSlot(node.id); slot > 0 && processorRouting::isEffect(node.type)) spent |= 1u << slot;
     return spent;
@@ -1457,11 +1435,7 @@ bool Processor::setRoutingGraphLocked(const Graph& graph, juce::String& error, b
         if (owner.identity.isNotEmpty() && owner.type == node.type && (survives || restoreHistory)) continue;
         if (unavailable & (1u << slot)) {
             error = routingError = "FX slot " + juce::String(slot)
-                + " already has an automation owner. Deleted FX slots cannot be reused; use Undo to restore the original FX.";
-            return false;
-        }
-        if (restoreHistory) {
-            error = routingError = "Undo/Redo cannot create a new FX automation owner";
+                + " is still occupied by the current or running graph.";
             return false;
         }
         owner = {juce::Uuid().toString(), node.type};

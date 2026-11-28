@@ -1,6 +1,8 @@
 #include "VisualTheme.h"
 #pragma once
 
+#include "VolumeMatchControls.h"
+
 #include "MainBusFxRack.h"
 #include "ToneEffectPanel.h"
 #include "CreativeEffectPanel.h"
@@ -224,6 +226,8 @@ private:
             remove.setButtonText("x");
             const int slot = routingFxSlot(model.id);
             if (slot >= 0) {
+                volumeMatch = std::make_unique<VolumeMatchControls>(rack.owner, slot);
+                addAndMakeVisible(*volumeMatch);
                 enabled.setModulationOwner(rack.owner); enabled.setComponentID(fxParameterId(size_t(slot), "On"));
                 enabledValue = rack.owner.parameters.getRawParameterValue(enabled.getComponentID());
                 enabledLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(rack.owner.parameters, fxParameterId(size_t(slot), "On"), enabled);
@@ -249,13 +253,12 @@ private:
                         fullPanel = std::move(panel);
                     }
                     else {
-                        fullPanel = std::make_unique<ToneEffectPanel>(rack.owner, size_t(slot), model.type);
+                        fullPanel = std::make_unique<ToneEffectPanel>(rack.owner, size_t(slot), model.type, true);
                         bodyViewport.setComponentID("mainBusFxBodyViewport");
                         addAndMakeVisible(bodyViewport);
                         bodyViewport.setViewedComponent(&controls, false);
                         bodyViewport.setScrollBarsShown(true, false);
-                        if (model.type != NodeType::waveshaper && model.type != NodeType::spatialEq)
-                            addKnob(fxParameterId(size_t(slot), "Mix"), "Mix", "%", true);
+
                     }
                     fullPanel->setComponentID("mainBusFxFullPanel");
                     if (dynamic_cast<ToneEffectPanel*>(fullPanel.get())) controls.addAndMakeVisible(*fullPanel);
@@ -280,9 +283,9 @@ private:
         int preferredHeightForWidth(int cardWidth) {
             const int width = juce::jmax(1, cardWidth - 2 * cardInset);
             if (auto* tone = dynamic_cast<ToneEffectPanel*>(fullPanel.get()))
-                return 2 * cardInset + toneContentHeight(*tone, width);
+                return 2 * cardInset + matchHeight() + toneContentHeight(*tone, width);
             if (!fullPanel)
-                return 2 * cardInset + (knobs.empty() ? 0 : 16 + 2 * mixHeight + controlGap);
+                return 2 * cardInset + matchHeight() + (knobs.empty() ? 0 : 16 + 2 * mixHeight + controlGap);
 
             // These panels compute their own wrapped rows and captions. Their
             // laid-out content is floored at the viewport height, so measure
@@ -310,10 +313,11 @@ private:
                 measuredWidth = width;
                 measuredVisibleChildren = visibleChildren;
             }
-            return 2 * cardInset + measuredContentHeight;
+            return 2 * cardInset + matchHeight() + measuredContentHeight;
         }
         void resized() override {
             auto area = getLocalBounds().reduced(cardInset);
+            if (volumeMatch) volumeMatch->setBounds(area.removeFromTop(matchHeight()).withWidth(juce::jmin(320, area.getWidth())));
             auto header = tab.getLocalBounds().reduced(1);
             remove.setBounds(header.removeFromRight(22));
             enabled.setBounds(header.removeFromRight(30));
@@ -329,19 +333,12 @@ private:
                 if (tonePanel) {
                     const int panelHeight = tonePanel->preferredContentHeight(width);
                     controls.setSize(width, juce::jmax(area.getHeight(), toneContentHeight(*tonePanel, width)));
-                    // Keep Tone's responsive graph-left/controls-right layout at the top.
-                    // The rack-owned Mix is a compact footer with in-track text.
                     fullPanel->setBounds(0, 0, width, panelHeight);
-                    if (!knobs.empty()) {
-                        const int mixWidth = juce::jmin(240, juce::jmax(1, width - 16));
-                        knobs.front()->setBounds(juce::jmax(0, width - mixWidth - 8), panelHeight + controlGap,
-                                                 mixWidth, mixHeight);
-                    }
                 } else if (model.type == NodeType::chorale && knobs.size() == 2) {
                     const int barWidth = juce::jmax(1, width - 16);
                     controls.setSize(width, juce::jmax(area.getHeight(), 16 + 2 * mixHeight + controlGap));
-                    knobs[1]->setBounds(8, 8, barWidth, mixHeight);
-                    knobs[0]->setBounds(8, 8 + mixHeight + controlGap, barWidth, mixHeight);
+                    knobs[0]->setBounds(8, 8, barWidth, mixHeight);
+                    knobs[1]->setBounds(8, 8 + mixHeight + controlGap, barWidth, mixHeight);
                 } else controls.setSize(width, area.getHeight());
             }
         }
@@ -417,7 +414,9 @@ private:
         FluidBackground background;
         bool neon = false;
         // Mix overlays its name and editable value inside the textured track.
-        static constexpr int mixHeight = 44, controlGap = 2, cardInset = 4;
+        std::unique_ptr<VolumeMatchControls> volumeMatch;
+        int matchHeight() const noexcept { return volumeMatch ? VolumeMatchControls::rowHeight : 0; }
+        static constexpr int mixHeight = fxui::mixHeight, controlGap = fxui::gap, cardInset = 4;
         int measuredWidth = 0, measuredVisibleChildren = -1, measuredContentHeight = 0;
         modulationui::Button enabled;
         std::atomic<float>* enabledValue = nullptr;
@@ -471,8 +470,8 @@ private:
     }
     void timerCallback() override { sync(); }
     inline static constexpr std::array<NodeType, 18> types{NodeType::chorale, NodeType::waveshaper,
-        NodeType::bitcrusher, NodeType::compressor, NodeType::delay, NodeType::reverb, NodeType::granular, NodeType::vocalGlitch,
-        NodeType::equalizer, NodeType::spatialEq, NodeType::gain, NodeType::stereo, NodeType::gate, NodeType::xpFilter, NodeType::synthFilter, NodeType::convolution, NodeType::saturator, NodeType::spectralMorph};
+        NodeType::bitcrusher, NodeType::compressor, NodeType::delay, NodeType::reverb, NodeType::convolution, NodeType::granular, NodeType::vocalGlitch,
+        NodeType::equalizer, NodeType::spatialEq, NodeType::gain, NodeType::stereo, NodeType::gate, NodeType::xpFilter, NodeType::synthFilter, NodeType::saturator, NodeType::spectralMorph};
 
     modulationui::PanelStyle panelStyle;
     FluidBackground background;

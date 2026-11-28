@@ -223,6 +223,7 @@ public:
         return result;
     }
     static constexpr float reverbWetCalibration = 4.f;
+    float crusherHeldLeft() const noexcept { return held_[0]; }
     int volumeMatchOnsetSamples() const noexcept {
         switch (kind_) {
         case CreativeKind::delay: return int(delayTime_ + sr_ * .1);

@@ -2,6 +2,8 @@
 #include "VisualTheme.h"
 #pragma once
 
+#include "VolumeMatchControls.h"
+
 #include "ToneEffectPanel.h"
 #include "CreativeEffectPanel.h"
 #include "SpectralMorphVisual.h"
@@ -24,10 +26,12 @@ inline juce::PathStrokeType stroke(bool isSelected = false) {
 }
 
 namespace workflowUiTests { inline void run(); }
+namespace rackUndoIntegrationTests { inline void fullRackSlotReuse(); }
 
 // Header-only presentation. The processor owns the accepted graph and publication.
 class RoutingPanel final : public juce::Component, private juce::Timer {
     friend void workflowUiTests::run();
+    friend void rackUndoIntegrationTests::fullRackSlotReuse();
     PixelLookAndFeel routingStyle;
     struct EditState {
         Graph graph;
@@ -2039,12 +2043,13 @@ private:
         {6, NodeType::crossover, "Multiband | 2 / 3 bands"},
         {50, NodeType::delay, "Delay | stereo / tempo sync"},
         {51, NodeType::reverb, "Reverb | space / ducking"},
+        {55, NodeType::convolution, "Convolution | synthetic IR spaces"},
         {52, NodeType::compressor, "Compressor | stereo dynamics"},
         {53, NodeType::bitcrusher, "Bitcrusher | digital texture"},
         {54, NodeType::granular, "Granular | capture / pitch"},
         {58, NodeType::vocalGlitch, "Vocal Glitch | grab / fire"},
         {57, NodeType::spectralMorph, "Spectral Morph | MAIN / DONOR"},
-        {55, NodeType::convolution, "Convolution | synthetic IR spaces"},
+
         {56, NodeType::saturator, "Saturator | warm / 2x ADAA"},
         {60, NodeType::gain, "Gain | level / mute"},
         {61, NodeType::stereo, "Stereo | width / balance / polarity"},
@@ -2235,7 +2240,7 @@ private:
         const auto* n = node(selectedNode);
         inspectorTitle.setEditable(false, n && n->type != NodeType::sidechain && !isWetBoundary(n->type), false);
         toneViewport.setViewedComponent(nullptr, false);
-        tonePanel.reset(); spectralPanel.reset(); creativePanel.reset(); utilityPanel.reset(); voiceControls.reset(); mixControl.reset(); fields.clear(); nodeValueLink.reset(); inspector.removeAllChildren();
+        volumeMatch.reset(); tonePanel.reset(); spectralPanel.reset(); creativePanel.reset(); utilityPanel.reset(); voiceControls.reset(); mixControl.reset(); fields.clear(); nodeValueLink.reset(); inspector.removeAllChildren();
 
         inspector.addAndMakeVisible(inspectorTitle); inspector.addAndMakeVisible(inspectorInfo);
         nodeValue.onValueChange = nullptr; nodeValue.onDragStart = nullptr; nodeValue.onDragEnd = nullptr;
@@ -2267,6 +2272,8 @@ private:
                 const int slot = fxSlot(*n);
                 info += "\nIndependent FX slot " + juce::String(slot);
                 if (slot >= 0) {
+                    volumeMatch = std::make_unique<VolumeMatchControls>(owner, slot);
+                    inspector.addAndMakeVisible(*volumeMatch);
                     fxOn.setModulationOwner(owner);
                                         fxOn.setButtonText("FX enabled"); fxOn.setClickingTogglesState(true); inspector.addAndMakeVisible(fxOn);
                     fxOn.setTooltip("Enable this FX slot; disable for latency-aligned dry bypass.");
@@ -2335,7 +2342,8 @@ private:
                         info = "Slot " + juce::String(slot) + " | host automation / modulation";
                         fxOn.setTooltip(UtilityEffectPanel::description(utilityKind(n->type)));
                     } else if (slot > 0) {
-                        tonePanel = std::make_unique<ToneEffectPanel>(owner, size_t(slot), n->type);
+                        tonePanel = std::make_unique<ToneEffectPanel>(owner, size_t(slot), n->type, true);
+                                                tonePanel->setInspectorLayout(true);
                         toneViewport.setScrollBarsShown(true, false);
                         toneViewport.setViewedComponent(tonePanel.get(), false);
                         inspector.addAndMakeVisible(toneViewport);
@@ -2440,6 +2448,11 @@ private:
                     return;
                 }
         fxOn.setBounds(4, 34, 80, 26);
+        if (volumeMatch) {
+            inspectorTitle.setBounds(0, 0, juce::jmax(0, inspector.getWidth() - 84), 30);
+            fxOn.setBounds(inspector.getWidth() - 80, 2, 80, 26);
+            volumeMatch->setBounds(4, 34, juce::jmax(0, inspector.getWidth() - 8), VolumeMatchControls::rowHeight);
+        }
         disconnect.setBounds(4, 34, 130, 28);
         if (creativePanel || utilityPanel || spectralPanel) {
             const int available = juce::jmax(0, inspector.getHeight() - 96);
@@ -2618,6 +2631,7 @@ private:
     EditState dragBefore;
     juce::TextButton add, undo, redo, remove, bypass, fit, zoomOut, zoomIn, disconnect, expandAll, collapseAll, inspectorToggle;
         modulationui::Button fxOn;
+        std::unique_ptr<VolumeMatchControls> volumeMatch;
     juce::Component inspector;
     InspectorDivider inspectorDivider;
     int desiredInspectorWidth = 320;

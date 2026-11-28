@@ -979,16 +979,13 @@ private:
         }
         case NodeType::equalizer: {
             auto settings = fx.eq;
-            settings.enabled = settings.enabled && fx.enabled;
-            if (machine.clockBypass(settings.enabled, settings.enabled ? 1. : 0., 1.e-8, true)) {
-                auto& output = splitWet ? frame.wet : frame.dry;
-                if (splitWet) {
-                    frame.dry = frame.wet = finiteDry();
-                    frame.mix = machine.bypassBlend;
-                    frame.hasWet = settings.enabled || frame.mix != 0.;
-                    settings.enabled = true;
-                }
-                machine.eq.process(output.left, output.right, settings);
+            const bool enabled = settings.enabled && fx.enabled;
+            frame.mix = updateWetMix(step, enabled ? unit(fx.mix, 1.f) : 0.f, true);
+            if (enabled || frame.mix != 0.) {
+                frame.dry = frame.wet = finiteDry();
+                settings.enabled = true;
+                frame.hasWet = true;
+                machine.eq.process(frame.wet.left, frame.wet.right, settings);
             }
             return frame;
         }
@@ -1140,7 +1137,7 @@ private:
             || matches[size_t(matchSlot)].isRamping())) {
             const bool wet = fx.mix > 0.f || (type == NodeType::stereo && fx.monoAudition);
             const float exact = type == NodeType::gain && step.wetResult < 0
-                ? float(1. + frame.mix * (step.fx->utility.targetGain() - 1.)) : -1.f;
+                ? float(1. + unit(fx.mix, 1.f) * (step.fx->utility.targetGain() - 1.)) : -1.f;
             const float gain = matchGain(step, in, out, fx, controls, wet, exact);
             if (gain != 1.f) applyMatchTrim(out, gain);
         }
@@ -1161,7 +1158,9 @@ private:
             }
             fxMonitor->capture(size_t(slot), step.node.id, in.left, in.right, out.left, out.right, 0, {},
                 wetMeter, frame.wet.left, frame.wet.right, int(type),
-                showDynamics && (type == NodeType::compressor || type == NodeType::gate), dynamics, type == NodeType::gate);
+                showDynamics && (type == NodeType::compressor || type == NodeType::gate), dynamics, type == NodeType::gate,
+                type == NodeType::bitcrusher && showDynamics && fx.mix > 0
+                    ? std::optional<float>(step.fx->creative.crusherHeldLeft()) : std::nullopt);
         }
         return out;
     }

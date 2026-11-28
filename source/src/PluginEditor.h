@@ -5,6 +5,7 @@
 #include "VisualTheme.h"
 #include "FluidBackground.h"
 #include "MeterPanel.h"
+#include "VolumeMatchControls.h"
 #include "DoublerPanel.h"
 #include "RoutingPanel.h"
 #include "MainBusFxRackPanel.h"
@@ -109,6 +110,7 @@ private:
     juce::TooltipWindow tips{this, 530};
     juce::BubbleMessageComponent revealBubble;
     MeterPanel meterPanel;
+    VolumeMatchControls masterMatch{owner, -1};
     int feedbackTicks = 0;
 };
 

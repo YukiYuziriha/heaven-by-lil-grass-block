@@ -566,13 +566,9 @@ private:
     // on a non-message control thread; all engine control calls are serialized.
     mutable std::recursive_mutex controlMutex;
     Graph routingDraft = defaultGraph(false, true), routingActive = routingDraft;
-    // Retain owners even when their nodes are absent. Graph history may restore
-    // an owner but can never roll these records back.
+    // Recalling state restores ownership; deleted slots can be assigned anew.
     FxSlotOwners fxSlotOwners{};
     juce::String fxSlotLineage = juce::Uuid().toString();
-    // Returning to an older preset in this instance must not forget allocations
-    // made before switching away. Save files carry their own lineage only.
-    std::map<juce::String, FxSlotOwners> previousFxLineages;
     uint64_t routingStateRevision = 0;
     juce::ValueTree routingLayout{"RoutingLayout"};
     juce::String routingError;

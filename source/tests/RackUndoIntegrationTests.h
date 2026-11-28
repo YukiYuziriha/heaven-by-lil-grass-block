@@ -122,7 +122,7 @@ inline void addRemoveReorder() {
     f.commit(mainBusFx::add(f.graph(), NodeType::granular));
     const auto added = f.graph(); f.card(100, true);
     f.action("Undo"); f.expectGraph(initial, "Add must undo in one step"); f.card(100, false);
-    require((f.owner.spentFxSlots() & (1u << 1)) != 0, "Undoing an add released an exposed slot");
+    require((f.owner.spentFxSlots() & (1u << 1)) == 0, "Undoing an add did not release the FX slot");
     require(!button(f.routing, "Undo").isEnabled(), "Add recorded multiple undo steps");
     f.action("Redo"); f.expectGraph(added, "Add must redo in one step"); f.card(100, true);
     require(!button(f.routing, "Redo").isEnabled(), "Add recorded multiple redo steps");
@@ -182,7 +182,7 @@ inline void crossViewHistory() {
     require(!button(f.routing, "Redo").isEnabled(), "Cross-view redo left extra steps");
 }
 
-inline void duplicateSlotsStaySpent() {
+inline void reusedSlotsRestoreParameterBanks() {
     Fixture f;
     f.commit(mainBusFx::add(f.graph(), NodeType::granular));
     f.commit(mainBusFx::add(f.graph(), NodeType::granular));
@@ -194,18 +194,76 @@ inline void duplicateSlotsStaySpent() {
     write(f.owner, toneParameterId(1, "WaveShapeAmount"), 64);
     write(f.owner, toneParameterId(1, "WaveQuality"), 2);
     write(f.owner, toneParameterId(1, "WaveLevelMatch"), 0);
+    const auto pitch = creativeParameterId(1, size_t(CreativeParameter::granularPitch));
+    ModulationState modulation;
+    Modulator source; source.id = 1; modulation.modulators.push_back(source);
+    modulation.assignments = {{1, pitch, .5f, true}};
+    juce::String error;
+    require(f.owner.setModulationState(modulation, error), "Could not assign modulation to the original FX");
     const auto old = snapshot(f.owner, 1), survivor = snapshot(f.owner, 2);
     const auto original = f.graph();
     f.commit(mainBusFx::remove(f.graph(), 100));
-    require((f.owner.spentFxSlots() & (1u << 1)) != 0, "Deleting FX released its automation slot");
-    juce::String error;
-    require(!f.owner.setRoutingGraph(original, error), "Normal graph edit restored a retired slot");
+    require((f.owner.spentFxSlots() & (1u << 1)) == 0, "Deleting FX did not release its automation slot");
+    f.commit(mainBusFx::add(f.graph(), NodeType::granular, f.owner.spentFxSlots()));
+    require(f.owner.parameters.getRawParameterValue(pitch)->load() == -7,
+            "Same-type replacement inherited old Pitch");
+    require(f.owner.getModulationState().assignments.empty(), "Replacement inherited an old modulation assignment");
+    const auto replacement = snapshot(f.owner, 1);
+    f.action("Undo"); f.card(100, false);
+    f.action("Redo"); f.card(100, true);
+    unchanged(f.owner, replacement, "Redo did not restore replacement banks");
+    f.action("Undo"); f.card(100, false);
     f.action("Undo"); f.expectGraph(original, "Undo removal failed to restore original duplicate ID/type");
     unchanged(f.owner, old, "Undo lost original parameter banks");
+    const auto restored = f.owner.getModulationState().assignments;
+    require(restored.size() == 1 && restored.front().targetParameterId == pitch && restored.front().depth == .5f,
+            "Undo lost the original modulation assignment");
     unchanged(f.owner, survivor, "Undo touched surviving duplicate");
     f.action("Redo"); require(!mainBusFx::find(f.graph(), 100), "Redo removal must be one step");
-    require((f.owner.spentFxSlots() & (1u << 1)) != 0, "Redo released the original slot");
+    require((f.owner.spentFxSlots() & (1u << 1)) == 0, "Redo did not release the original slot");
     unchanged(f.owner, survivor, "Redo touched surviving duplicate");
+}
+
+inline void fullRackSlotReuse() {
+    Fixture f;
+    const auto stackAddEnabled = [&] {
+        auto* add = find(f.rack, "mainBusAddFx");
+        require(add != nullptr, "Missing Stack Add FX");
+        return add->isEnabled();
+    };
+    const auto routingGainEnabled = [&] {
+        auto menu = f.routing.makeAddMenu();
+        for (juce::PopupMenu::MenuItemIterator item(menu); item.next();)
+            if (item.getItem().itemID == 60) return item.getItem().isEnabled;
+        throw std::runtime_error("Missing Routing Gain picker item");
+    };
+    for (uint32_t id = 100; id <= 114; ++id) {
+        f.commit(mainBusFx::add(f.graph(), NodeType::gain, f.owner.spentFxSlots()));
+        f.card(id, true);
+    }
+    require(!stackAddEnabled() && !routingGainEnabled(), "Both pickers must report a full rack");
+    const auto full = f.graph();
+    f.commit(mainBusFx::remove(f.graph(), 114)); f.card(114, false);
+    require(stackAddEnabled() && routingGainEnabled(), "Stack deletion must reopen both pickers");
+    f.action("Undo"); f.expectGraph(full, "Undo Stack deletion must refill the rack");
+    require(!stackAddEnabled() && !routingGainEnabled(), "Undo must close both pickers again");
+    f.action("Redo");
+    f.routing.addNode(60, {300, 400}); // Same add action as the popup callback.
+    f.rack.sync();
+    const auto refilled = f.graph();
+    require(mainBusFx::find(refilled, 114) != nullptr && !routingGainEnabled(), "Routing must reuse the only free slot");
+    f.select(114); f.action("Delete node");
+    require(!mainBusFx::find(f.graph(), 114) && stackAddEnabled() && routingGainEnabled(),
+            "Routing deletion must reopen both pickers");
+    f.action("Undo"); f.expectGraph(refilled, "Undo Routing deletion must restore the reused node");
+    f.action("Redo");
+    f.commit(mainBusFx::add(f.graph(), NodeType::granular, f.owner.spentFxSlots())); f.card(114, true);
+    const auto stackRefilled = f.graph();
+    const auto* replacement = mainBusFx::find(stackRefilled, 114);
+    require(replacement && replacement->type == NodeType::granular
+                && !stackAddEnabled() && !routingGainEnabled(), "Stack must reuse the only free slot");
+    f.action("Undo"); f.card(114, false);
+    f.action("Undo"); f.expectGraph(refilled, "Undo across slot reuse must restore the prior Routing node");
 }
 
 inline void hiddenRefreshValidationAndCustomGraph() {
@@ -344,10 +402,11 @@ inline void modulationRejectsReplacement() {
 inline void modulationNonLifecycleAndDeletedSource() {
     Fixture f;
     f.commit(mainBusFx::add(f.graph(), NodeType::granular));
+    f.commit(mainBusFx::add(f.graph(), NodeType::delay));
     const auto pitch = creativeParameterId(1, size_t(CreativeParameter::granularPitch));
     ModulationState state; Modulator source; source.id = 1; state.modulators.push_back(source);
     state.assignments = {{1, pitch, .22f, true}}; modulationState(f.owner, state);
-    f.commit(mainBusFx::move(f.graph(), 100, 0));
+    f.commit(mainBusFx::move(f.graph(), 100, 1));
     auto changed = state; changed.assignments = {{1, pitch, -.63f, false}, {1, "leadPan", .39f, true}};
     modulationState(f.owner, changed);
     f.action("Undo"); assignmentsEqual(f.owner, changed.assignments, "Reorder Undo rewound mapping edits");
@@ -363,7 +422,8 @@ inline bool run() {
     struct Test { const char* name; void (*call)(); };
     const Test tests[]{{"add/remove/reorder one-step history and live parameters", addRemoveReorder},
                        {"Routing/rack cross-view shared history", crossViewHistory},
-                       {"retired slots and original lifecycle parameter banks", duplicateSlotsStaySpent},
+                       {"reused slots restore original lifecycle parameter banks", reusedSlotsRestoreParameterBanks},
+                       {"full rack reuse in both pickers and shared history", fullRackSlotReuse},
                        {"hidden refresh, validation, redo and custom graph", hiddenRefreshValidationAndCustomGraph},
                        {"assigned rack/Routing removal merges lifecycle mappings", modulationRemovalHistory},
                        {"reject in-place replacement without changing modulation", modulationRejectsReplacement},

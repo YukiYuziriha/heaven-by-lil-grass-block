@@ -38,6 +38,7 @@ void gainAndGate() {
     near(r.process(source, c).left, .2f, 1.e-6f, "Partial-Mix Gain was not exactly compensated");
     check(fxSnapshot(r, c).status == Status::matched, "Exact Gain match did not capture trim");
     fx.mix = 0;
+    for (int i = 0; i < 10000; ++i) r.process(source, c);
     near(r.process(source, c).left, .2f * .2f / expected, 1.e-6f, "Match was tied to Mix rather than the effect output");
     c.volumeMatchEnabled[1] = false;
     for (int i = 0; i < 960; ++i) r.process(source, c);

@@ -70,7 +70,7 @@ public:
         else if (isEq()) setupEq();
         else if (isSpatialEq()) setupSpatialEq();
         else setupBands();
-        if (slot >= 1 && slot <= 15 && (isWave() || (panelMix && !isSpatialEq()))) {
+        if (slot >= 1 && slot <= 15 && (isWave() || (panelMix && isEq()))) {
             mix = std::make_unique<toneui::Control>(owner, fxParameterId(slot, "Mix"), "Mix", "%");
             mix->setLinear(true);
             mix->slider.setTooltip("True dry/wet blend for this FX slot: 0% dry, 100% wet.");
