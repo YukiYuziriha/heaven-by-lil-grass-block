@@ -49,7 +49,7 @@ public:
 // fxOn/bypass control. slot 1..15 is a stable automation identity, not a node ID.
 class ToneEffectPanel final : public juce::Component, private juce::Timer {
 public:
-    ToneEffectPanel(Processor& processor, size_t fxSlot, NodeType nodeType)
+    ToneEffectPanel(Processor& processor, size_t fxSlot, NodeType nodeType, bool panelMix = false)
         : owner(processor), slot(fxSlot), type(nodeType) {
         setName(isWave() ? "Waveshaper inspector" : isEq() ? "EQ8 inspector"
                     : isSpatialEq() ? "Spatial EQ inspector" : "Band routing inspector");
@@ -70,6 +70,12 @@ public:
         else if (isEq()) setupEq();
         else if (isSpatialEq()) setupSpatialEq();
         else setupBands();
+        if (slot >= 1 && slot <= 15 && (isWave() || (panelMix && !isSpatialEq()))) {
+            mix = std::make_unique<toneui::Control>(owner, fxParameterId(slot, "Mix"), "Mix", "%");
+            mix->setLinear(true);
+            mix->slider.setTooltip("True dry/wet blend for this FX slot: 0% dry, 100% wet.");
+            content.addAndMakeVisible(*mix);
+        }
         contentViewport.setViewedComponent(&content, false);
         contentViewport.setScrollBarsShown(true, false);
         juce::Component::addAndMakeVisible(contentViewport);
@@ -96,7 +102,10 @@ public:
     static constexpr int preferredHeight = 650;
     // Outer card viewports can size us to this height (including their Mix strip
     // separately) to keep a single vertical scroll owner. Width excludes their bar.
+    void setInspectorLayout(bool enabled) { inspectorLayout = enabled; resized(); }
     int preferredContentHeight(int width) const {
+        const auto [knobWidth, knobHeight] = knobCell();
+        const int mixSpace = mix ? fxui::mixHeight + 6 : 0;
         if (isSpatialEq()) {
             const int inner = juce::jmax(1, width - 16);
             const int columns = juce::jmax(1, (inner + knobGap) / (knobWidth + knobGap));
@@ -110,7 +119,7 @@ public:
             const int columns = juce::jmax(1, (controlWidth + knobGap) / (knobWidth + knobGap));
             const int count = isEq() ? 5 : isWave() ? 3 : 2;
             const int gridHeight = ((count + columns - 1) / columns) * (knobHeight + knobGap);
-            return juce::jmax(280, (isEq() ? 158 : isWave() ? 148 : 83) + gridHeight);
+            return juce::jmax(280, (isEq() ? 158 : isWave() ? 148 : 83) + gridHeight) + mixSpace;
         }
         const int inner = juce::jmax(1, width - 16);
         const int columns = juce::jmax(1, (inner + knobGap) / (knobWidth + knobGap));
@@ -119,8 +128,8 @@ public:
         // Match the fixed rows in layoutContent; short inspectors scroll without shrinking plots.
         const bool compact = width < compactWidth;
         const int fixedHeight = isEq() ? (compact ? 445 : 485)
-                                      : isWave() ? (compact ? 450 : 510) : (compact ? 314 : 394);
-        return juce::jmax(preferredHeight, fixedHeight + gridHeight);
+                                      : isWave() ? (compact ? 404 : 464) : (compact ? 314 : 394);
+        return juce::jmax(preferredHeight, fixedHeight + gridHeight + mixSpace);
     }
     void setNeon(bool enabled) {
         neon = enabled;
@@ -134,6 +143,7 @@ public:
         heading.setFont(juce::Font(pixelFontOptions(14.0f,
             selectedTheme == Theme::spectral ? juce::Font::plain : juce::Font::bold)));
         hint.setColour(juce::Label::textColourId, device ? juce::Colour(0xffaebbc2) : p.muted);
+        if (mix) mix->setNeon(neon);
         for (auto& c : controls) c->setNeon(neon);
         for (auto& c : bandControls) c->setNeon(neon);
         for (auto& c : dynamicControls) c->setNeon(neon);
@@ -181,17 +191,26 @@ public:
     }
 private:
     static constexpr int compactWidth = 320;
-    static constexpr int knobWidth = 68, knobHeight = 100, knobGap = 2;
-    // The textured track contains its name and editable value.
-    static constexpr int mixHeight = 44;
+    static constexpr int knobGap = fxui::gap;
+    fxui::KnobCell knobCell() const noexcept {
+        return fxui::knobCell(inspectorLayout && !isSpatialEq() ? fxui::Density::routing : fxui::Density::stack,
+            isWave() || isEq() ? fxui::KnobSize::large : fxui::KnobSize::small);
+    }
+    bool inspectorLayout = false;
+    std::unique_ptr<toneui::Control> mix;
     void layoutContent() {
         const bool wide = !isSpatialEq() && getWidth() >= 620;
         const bool compact = !wide && content.getWidth() < compactWidth;
         auto area = content.getLocalBounds().reduced(8);
+        const auto [knobWidth, knobHeight] = knobCell();
         auto top = area.removeFromTop(23);
         if (isEq()) expand.setBounds(top.removeFromRight(91));
         heading.setBounds(top);
         area.removeFromTop(5);
+        if (mix) {
+            mix->setBounds(area.removeFromTop(fxui::mixHeight));
+            area.removeFromTop(6);
+        }
         juce::Rectangle<int> plotArea;
         if (wide) {
             plotArea = area.removeFromLeft(area.getWidth() * 44 / 100);
@@ -236,7 +255,7 @@ private:
             const int gridHeight = ((int(bandControls.size() + controls.size()) + columns - 1) / columns)
                                    * (knobHeight + knobGap);
             const int graphHeight = wide ? juce::jlimit(200, 480, plotArea.getHeight() - 36)
-                : compact ? 200 : juce::jlimit(260, 480, content.getHeight() - gridHeight - 209);
+                : compact ? 200 : juce::jlimit(260, 480, content.getHeight() - gridHeight - 209 - (mix ? fxui::mixHeight + 6 : 0));
             if (wide) {
                 graph->setBounds(plotArea.removeFromTop(graphHeight));
                 plotArea.removeFromTop(6);
@@ -282,22 +301,12 @@ private:
                 levelMatch.setButtonText("Match");
                 levelMatch.setBounds(toggles.removeFromLeft(64));
                 area.removeFromTop(2);
-                if (wide) {
-                    auto qualityRow = area.removeFromTop(29);
-                    qualityLabel.setBounds(qualityRow.removeFromLeft(52));
-                    quality.setBounds(qualityRow);
-                } else {
-                    qualityLabel.setBounds(area.removeFromTop(18));
-                    quality.setBounds(area.removeFromTop(29));
-                }
+                qualityLabel.setBounds(area.removeFromTop(20));
+                quality.setBounds(area.removeFromTop(29));
                 area.removeFromTop(2);
             }
             knobGrid();
-            for (auto& control : controls) {
-                if (control->slider.getSliderStyle() != juce::Slider::LinearHorizontal) continue;
-                control->setBounds(area.removeFromTop(mixHeight));
-                area.removeFromTop(2);
-            }
+
         }
         area.removeFromTop(6);
         hint.setBounds(wide ? plotArea : area);
@@ -310,7 +319,7 @@ private:
             // Desktop windows do not inherit the plugin editor's component tree.
             getProperties().set(vocalstackThemeProperty, int(selectedTheme));
             setUsingNativeTitleBar(true);
-            panel = new ToneEffectPanel(owner, slot, type);
+            panel = new ToneEffectPanel(owner, slot, type, true);
             panel->expand.setVisible(false);
             panel->expandedView = true;
             setContentOwned(panel, false);
@@ -387,6 +396,9 @@ private:
         mode.setTooltip("Original transfer curves grouped by family; the first three preserve legacy identities");
         attachMode(toneParameterId(slot, "WaveAlgorithm"));
         qualityLabel.setText("Quality", juce::dontSendNotification);
+        qualityLabel.setFont(juce::Font(pixelFontOptions(fxui::controlFontSize)));
+        for (auto* combo : { &mode, &quality })
+            combo->getProperties().set("vocalstackControlFontSize", fxui::controlFontSize);
         qualityLabel.setInterceptsMouseClicks(false, false); content.addAndMakeVisible(qualityLabel);
         quality.setName("Waveshaper quality");
         quality.addItem("Off / project-rate ADAA", 1); quality.addItem("2x IIR", 2); quality.addItem("4x IIR", 3);
@@ -411,11 +423,6 @@ private:
         levelMatch.setTooltip("Bounded stereo RMS matching for audition; settles over time, not a limiter or LUFS match. Manual Output trim remains active.");
         content.addAndMakeVisible(levelMatch);
         levelMatchAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(owner.parameters, levelMatch.getComponentID(), levelMatch);
-        auto mix = std::make_unique<toneui::Control>(owner, fxParameterId(slot, "Mix"), "Dry / wet", "%");
-        mix->setLinear(true);
-        mix->slider.setTooltip("True dry/wet blend; drive can increase level. Output trim is not a limiter.");
-        content.addAndMakeVisible(*mix);
-        controls.push_back(std::move(mix));
         if (controls.size() > 2) controls[2]->setEnabled(Waveshaper::hasShapeAmount(toneui::effectiveWaveShape(owner, slot)));
         hint.setText("Raw adds aliasing; Quality reduces it.\nLevel match aids RMS comparison, not peak limiting.", juce::dontSendNotification);
     }

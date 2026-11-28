@@ -289,8 +289,10 @@ inline void eqPanel(bool neon) {
     require(enabledBands(owner) == 1, "single down/up did not create exactly one band");
     const auto beforeDouble = slotValues(owner);
     doubleClick(*graph, created);
-    require(enabledBands(owner) == 1 && slotValues(owner) == beforeDouble,
-            "double-click on existing band duplicated or edited it");
+    require(enabledBands(owner) == 0, "double-click did not disable the existing band");
+    write(owner, eqBandParameterId(1, 0, "On"), 1);
+    graph->refresh();
+    require(slotValues(owner) == beforeDouble, "removing the band changed its stored shape or another parameter");
     near(read(owner, eqBandParameterId(1, 0, "Mode")), 0, "new band is not a bell");
     near(read(owner, fId), 1000, "bell creation frequency", 0.1f);
     near(read(owner, gId), 6, "bell creation gain", 0.02f);

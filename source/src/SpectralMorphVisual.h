@@ -16,9 +16,9 @@ public:
             knob->slider.getProperties().set("vocalstackInspectorRotary", true);
             controlsContent.addAndMakeVisible(*knob); knobs.push_back(std::move(knob));
         }
-        auto mix = std::make_unique<ParameterKnob>(owner, fxParameterId(slot, "Mix"), "Mix", "%");
-        mix->slider.getProperties().set("vocalstackInspectorRotary", true);
-                controlsContent.addAndMakeVisible(*mix); knobs.push_back(std::move(mix));
+        mix = std::make_unique<ParameterKnob>(owner, fxParameterId(slot, "Mix"), "Mix", "%");
+        mix->setLinear(true);
+        addAndMakeVisible(*mix);
         mode.addItem("Magnitude", 1); mode.addItem("Envelope", 2);
         fft.addItem("1024", 1); fft.addItem("2048", 2); fft.addItem("4096", 3);
         mode.setTooltip("Mode: magnitude transfer / smoothed spectral envelope transfer; main phase is retained");
@@ -39,7 +39,7 @@ public:
     }
     ~SpectralMorphPanel() override { stopTimer(); }
     std::function<void()> onOpenRouting;
-    void setNeon(bool value) { neon = value; for (auto& k : knobs) k->setNeon(value); repaint(); }
+    void setNeon(bool value) { neon = value; mix->setNeon(value); for (auto& k : knobs) k->setNeon(value); repaint(); }
     void setInspectorLayout(bool value) { inspectorLayout = value; resized(); }
     static bool usesWideLayout(int width, bool inspector) { return !inspector && width >= 680; }
     bool usesSideBySideLayout() const { return usesWideLayout(getWidth(), inspectorLayout); }
@@ -70,6 +70,8 @@ public:
     }
     void resized() override {
         auto area = getLocalBounds().reduced(6);
+        mix->setBounds(area.removeFromTop(fxui::mixHeight));
+        area.removeFromTop(6);
         auto bottom = area.removeFromBottom(24); open.setBounds(bottom.removeFromRight(108));
         juce::Rectangle<int> visual;
         if (usesSideBySideLayout()) {
@@ -82,8 +84,9 @@ public:
         fft.setBounds(top.removeFromLeft(std::max(60, top.getWidth() / 2)).reduced(2));
         freeze.setBounds(top.reduced(2));
         const int availableWidth = std::max(1, area.getWidth() - controlsViewport.getScrollBarThickness());
-        const int columns = std::clamp(availableWidth / 88, 1, 4);
-        const int rows = (4 + columns - 1) / columns;
+        const auto cell = fxui::knobCell(inspectorLayout ? fxui::Density::routing : fxui::Density::stack, fxui::KnobSize::large);
+        const int columns = std::clamp(availableWidth / cell.width, 1, int(knobs.size()));
+        const int rows = (int(knobs.size()) + columns - 1) / columns;
         const int width = availableWidth / columns;
         // Keep the dial at least 90px tall after the actual enlarged caption and
         // inspector value lanes; wrapped captions may need more than 142px total.
@@ -144,7 +147,8 @@ private:
     juce::Rectangle<int> plot;
     juce::Component controlsContent;
         PassiveViewport controlsViewport;
-        std::vector<std::unique_ptr<ParameterKnob>> knobs;
+    std::unique_ptr<ParameterKnob> mix;
+    std::vector<std::unique_ptr<ParameterKnob>> knobs;
     juce::ComboBox mode, fft;
     juce::ToggleButton freeze; juce::TextButton open;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeLink, fftLink;

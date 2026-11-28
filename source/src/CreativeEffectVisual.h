@@ -122,7 +122,9 @@ public:
         if (!visibleInHierarchy()) { lastAnimationMs = -1; return; }
         if (retained) {
             FxMonitorFrame next;
-            if (owner.readFxMonitor(slot, next) && (next.hasWet || kind == CreativeKind::compressor)) {
+            if (owner.readFxMonitor(slot, next) && (kind == CreativeKind::bitcrusher
+                    ? next.hasCrusherHold && next.nodeKind == int(NodeType::bitcrusher)
+                    : next.hasWet || kind == CreativeKind::compressor)) {
                 if (next.sequence != telemetry.sequence || next.epoch != telemetry.epoch) {
                     telemetry = next; lastTelemetryMs = nowMs; liveTelemetry = true;
                 } else if (nowMs - lastTelemetryMs > 250) liveTelemetry = false;
@@ -168,6 +170,10 @@ public:
             }
             text(g, b.removeFromTop(21), glitchChoiceDescription(P::glitchPattern, juce::roundToInt(value(P::glitchPattern))), c.text);
             text(g, b.removeFromTop(21), glitchChoiceDescription(P::glitchGrid, juce::roundToInt(value(P::glitchGrid))), c.muted);
+            return;
+        }
+        if (kind == CreativeKind::bitcrusher && liveTelemetry && enabled) {
+            paintCrusherWaveforms(g, b, c);
             return;
         }
         text(g, b.removeFromTop(16), enabled ? "PARAMETER MODEL" : "BYPASS | stored parameter model", c.text);
@@ -254,7 +260,7 @@ private:
         }
     }
     void syncTelemetry() {
-        const bool wanted = (factoryReactive() || kind == CreativeKind::compressor) && visibleInHierarchy();
+        const bool wanted = (factoryReactive() || kind == CreativeKind::compressor || kind == CreativeKind::bitcrusher) && visibleInHierarchy();
         if (wanted != retained) {
             if (wanted) owner.retainFxMonitor(slot); else owner.releaseFxMonitor(slot);
             retained = wanted; liveTelemetry = false; telemetry = {}; lastTelemetryMs = -1;
@@ -507,6 +513,31 @@ private:
         text(g, footer.removeFromTop(16), number(model.lengthMs, 0) + " ms length / " + number(model.densityHz, 0) + " Hz", c.text);
         text(g, footer.removeFromTop(16), "Overlap " + number(model.overlap, 1) + "x / " + pitch(model.pitchSemitones), c.secondary);
         text(g, footer, "Lookback " + number(model.lookbackMs, 0) + " ms / " + (model.reverse ? "Rev" : "Fwd"), c.muted);
+    }
+    void paintCrusherWaveforms(juce::Graphics& g, juce::Rectangle<float> bounds, const ThemePalette& c) const {
+        text(g, bounds.removeFromTop(17), "LIVE L | pre filter / Mix", c.text);
+        text(g, bounds.removeFromTop(16), "INPUT", c.secondary);
+        text(g, bounds.removeFromTop(16), "CRUSHED HOLD", c.accent);
+        auto axisRow = bounds.removeFromBottom(17);
+        const auto plot = bounds.reduced(0, 5);
+        if (plot.isEmpty()) return;
+        grid(g, plot, c.border);
+        constexpr size_t count = 512, start = FxMonitorFrame::sampleCount - count;
+        const auto y = [&](float value) {
+            return plot.getCentreY() - std::clamp(std::isfinite(value) ? value : 0.f, -1.f, 1.f) * plot.getHeight() * .5f;
+        };
+        juce::Path input, held;
+        input.startNewSubPath(plot.getX(), y(telemetry.input[0][start]));
+        held.startNewSubPath(plot.getX(), y(telemetry.crusherHeldLeft[start]));
+        for (size_t i = 1; i < count; ++i) {
+            const float x = plot.getX() + plot.getWidth() * float(i) / float(count - 1);
+            input.lineTo(x, y(telemetry.input[0][start + i]));
+            held.lineTo(x, y(telemetry.crusherHeldLeft[start + i - 1]));
+            held.lineTo(x, y(telemetry.crusherHeldLeft[start + i]));
+        }
+        g.setColour(c.secondary); g.strokePath(input, juce::PathStrokeType(1.f));
+        g.setColour(c.accent); g.strokePath(held, juce::PathStrokeType(1.3f));
+        text(g, axisRow, number(1000. * (count - 1) / telemetry.sampleRate, 1) + " ms / +/-1 FS", c.muted);
     }
     void crusher(juce::Graphics& g, juce::Rectangle<float> r, juce::Rectangle<float> f, const ThemePalette& c) const {
         const float bits = value(P::crusherBits), step = std::pow(2.f, 1 - bits);
