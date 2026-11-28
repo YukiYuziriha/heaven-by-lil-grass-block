@@ -1,5 +1,7 @@
 #pragma once
 
+#include "VolumeMatch.h"
+
 #include "Chorale.h"
 #include "Waveshaper.h"
 #include "Equalizer.h"
@@ -201,6 +203,9 @@ struct RoutingControls {
     float choraleMix = 0.25f, choraleMotion = 0.35f;
     std::array<FxSettings, 16> fxSettings{};
     bool fxAutomation = false;
+    std::array<bool, 16> volumeMatchEnabled{};
+    std::array<uint64_t, 16> volumeMatchRequests{};
+    bool matchCanLearn = true;
     bool monitorWetEnabled = true; // Presentation only; does not gate processing.
     std::array<float, 48> localMix{};
     bool localMixAutomation = false;
@@ -245,6 +250,14 @@ struct RoutingGrainSnapshot {
 
 class RoutingExecutor {
 public:
+    std::array<uint64_t, 16> volumeMatchSnapshots(const RoutingControls& controls) noexcept {
+        std::array<uint64_t, 16> result{};
+        for (size_t i = 0; i < result.size(); ++i) {
+            matches[i].configure(controls.volumeMatchEnabled[i], controls.volumeMatchRequests[i]);
+            result[i] = matches[i].packedSnapshot();
+        }
+        return result;
+    }
     // Audio owner only; call once per host block, never from the GUI.
     RoutingGrainSnapshot grainSnapshot() const noexcept {
         RoutingGrainSnapshot result;
@@ -416,6 +429,7 @@ public:
         retireRead.store(read, std::memory_order_release);
     }
     void reset() {
+        for (auto& match : matches) match.prepare(rate);
         publishedGrainEpoch.store(++grainResetEpoch, std::memory_order_release);
         // Include old-type machines still owned by active/retired plans, not
         // only the latest identity map. Quiescent audio/control is required.
@@ -647,15 +661,30 @@ private:
                 const auto fx = effectSettings(n, controls);
                 monitorBands = fx.enabled ? (fx.bandCount == 2 ? 2 : 3) : 1;
                 // Crossover bypass has no fade: full-band on port zero, other ports silent.
-                if (!fx.enabled) { value = in; break; }
+                if (!fx.enabled) {
+                    value = in;
+                    matchGain(step, in.audio, in.audio, fx, controls, false);
+                    break;
+                }
                 const auto bands = step.fx->crossover.process(in.audio.left, in.audio.right,
                     fx.bandCount, fx.crossoverLow, fx.crossoverHigh);
+                const int slot = routingFxSlot(n.id);
+                float trim = 1.f;
+                if (slot >= 0 && (controls.volumeMatchEnabled[size_t(slot)] || matches[size_t(slot)].isRamping())) {
+                    StereoSample combined{};
+                    for (int port = 0; port < monitorBands; ++port) {
+                        combined.left += bands[port][0];
+                        combined.right += bands[port][1];
+                    }
+                    trim = matchGain(step, in.audio, combined, fx, controls, true);
+                }
                 const double lo = Multiband::cutoff(fx.crossoverLow, rate, 250);
                 const double hi = std::max(lo, Multiband::cutoff(fx.crossoverHigh, rate, 4000));
                 for (int port = 0; port < 3; ++port) {
                     if (fx.bandCount == 2 && port == 2) continue;
                     ports[port].available = in.available;
                     ports[port].audio = {bands[port][0], bands[port][1]};
+                    if (trim != 1.f) applyMatchTrim(ports[port].audio, trim);
                     for (int r = 0; r < active->regions; ++r) {
                         const double f = active->boundaries[r];
                         const int band = f < lo ? 0 : fx.bandCount == 2 ? 1 : f < hi ? 1 : 2;
@@ -1052,6 +1081,38 @@ private:
         }
     }
 
+    static void applyMatchTrim(StereoSample& sample, float gain) noexcept {
+        constexpr double limit = std::numeric_limits<float>::max();
+        sample.left = float(std::clamp(double(sample.left) * gain, -limit, limit));
+        sample.right = float(std::clamp(double(sample.right) * gain, -limit, limit));
+    }
+
+    float matchGain(Step& step, StereoSample in, StereoSample out, const FxSettings& fx,
+                    const RoutingControls& controls, bool wet, float exact = -1.f) noexcept {
+        const int slot = routingFxSlot(step.node.id);
+        if (slot < 0) return 1.f;
+        auto& match = matches[size_t(slot)];
+        const bool enabled = controls.volumeMatchEnabled[size_t(slot)];
+        if (!enabled && !match.isRamping()) return 1.f;
+        match.configure(enabled, controls.volumeMatchRequests[size_t(slot)]);
+        const auto type = step.node.type;
+        const bool eligible = controls.matchCanLearn && fx.enabled && wet;
+        if (type == NodeType::gate && !step.fx->utility.gateMatchEligible()) in = {};
+        using Profile = FixedVolumeMatch::Profile;
+        // Wet branches can contain arbitrary tails. Also treat effects with
+        // time-domain storage as diffuse, even at a partially dry Mix.
+        const auto profile = step.wetResult >= 0 || type == NodeType::chorale || type == NodeType::delay
+            || type == NodeType::reverb || type == NodeType::convolution || type == NodeType::granular
+            || type == NodeType::vocalGlitch || type == NodeType::spectralMorph || type == NodeType::spatialEq
+            || type == NodeType::xpFilter || type == NodeType::synthFilter ? Profile::diffuse
+            : type == NodeType::compressor || type == NodeType::gate ? Profile::dynamics : Profile::ordinary;
+        const float gain = match.process(in.left, in.right, out.left, out.right,
+                                         enabled && fx.enabled, eligible, profile, exact,
+                                         eligible && isCreativeEffect(type) ? step.fx->creative.volumeMatchOnsetSamples() : 0);
+        // Bypass always returns the original FX bypass, even if a trim was held.
+        return fx.enabled ? gain : 1.f;
+    }
+
     StereoSample finishEffect(Step& step, StereoSample in, const EffectFrame& frame,
                               const FxSettings& fx, const RoutingControls& controls) noexcept {
         const auto type = step.node.type;
@@ -1073,6 +1134,15 @@ private:
         if (type == NodeType::stereo && step.fx->clockBypass(fx.enabled, fx.enabled && fx.monoAudition ? 1. : 0., 1.e-7)) {
             const auto audition = step.fx->utility.applyMonoAudition({out.left, out.right}, fx.enabled && fx.monoAudition);
             out = {audition[0], audition[1]};
+        }
+        const int matchSlot = routingFxSlot(step.node.id);
+        if (step.fx && matchSlot >= 0 && (controls.volumeMatchEnabled[size_t(matchSlot)]
+            || matches[size_t(matchSlot)].isRamping())) {
+            const bool wet = fx.mix > 0.f || (type == NodeType::stereo && fx.monoAudition);
+            const float exact = type == NodeType::gain && step.wetResult < 0
+                ? float(1. + frame.mix * (step.fx->utility.targetGain() - 1.)) : -1.f;
+            const float gain = matchGain(step, in, out, fx, controls, wet, exact);
+            if (gain != 1.f) applyMatchTrim(out, gain);
         }
         const int slot = fxMonitor ? routingFxSlot(step.node.id) : -1;
         if (slot < 0) return out;
@@ -1420,7 +1490,8 @@ private:
     static_assert(std::atomic<double>::is_always_lock_free, "tail publication requires lock-free doubles");
     uint64_t nextGrainGeneration = 0, grainResetEpoch = 0;
         std::atomic<uint64_t> grainRevision{0}, publishedGrainEpoch{0};
-        FxMonitor* fxMonitor = nullptr;
+    std::array<FixedVolumeMatch, 16> matches{};
+    FxMonitor* fxMonitor = nullptr;
     std::atomic<double> reportedTail{0};
     int reserve = 0;
     double rate = 0;

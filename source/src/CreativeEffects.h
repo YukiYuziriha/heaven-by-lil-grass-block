@@ -223,6 +223,15 @@ public:
         return result;
     }
     static constexpr float reverbWetCalibration = 4.f;
+    int volumeMatchOnsetSamples() const noexcept {
+        switch (kind_) {
+        case CreativeKind::delay: return int(delayTime_ + sr_ * .1);
+        case CreativeKind::reverb: return int(predelay_ + sr_ * (.2 + .001 * value(P::reverbSwell)));
+        case CreativeKind::convolution: return int(sr_ * .5);
+        case CreativeKind::granular: return int(sr_ * (.25 + .001 * value(P::granularPosition)));
+        default: return 0;
+        }
+    }
     void prepare(double sampleRate, CreativeKind kind) {
         sr_ = std::isfinite(sampleRate) && sampleRate >= 8000 && sampleRate <= 384000 ? sampleRate : 48000;
         kind_ = kind;

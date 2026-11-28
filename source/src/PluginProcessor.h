@@ -285,8 +285,20 @@ inline const auto spatialEqDynamicParameterIdStorage = [] {
                     + "SpatialEqBand" + std::to_string(band + 1) + processorRouting::spatialEqDynamicFields[field].id;
     return ids;
 }();
+inline constexpr size_t fxVolumeMatchParameterStart = spatialEqDynamicParameterStart + spatialEqDynamicParameterCount;
+inline constexpr size_t masterGainMatchParameterIndex = fxVolumeMatchParameterStart + 16;
+inline constexpr const char* masterGainMatchParameterId = "masterGainMatch";
+inline const auto fxVolumeMatchParameterIdStorage = [] {
+    std::array<std::string, 16> ids;
+    for (size_t slot = 0; slot < ids.size(); ++slot)
+        ids[slot] = "fx" + std::to_string(slot) + "VolumeMatch";
+    return ids;
+}();
+inline const char* fxVolumeMatchParameterId(size_t slot) noexcept {
+    return slot < fxVolumeMatchParameterIdStorage.size() ? fxVolumeMatchParameterIdStorage[slot].c_str() : nullptr;
+}
 inline const auto parameterIds = [] {
-    std::array<const char*, spatialEqDynamicParameterStart + spatialEqDynamicParameterCount> ids{};
+    std::array<const char*, masterGainMatchParameterIndex + 1> ids{};
         static_assert(utilityParameterStart + 15 * utilityParameterCount == newCreativeParameterStart);
     for (size_t i = 0; i < legacyParameterIds.size(); ++i) ids[i] = legacyParameterIds[i];
     for (size_t i = 0; i < toneParameterIdStorage.size(); ++i)
@@ -315,6 +327,9 @@ inline const auto parameterIds = [] {
     for (size_t i = 0; i < spatialEqParameterCount; ++i) ids[spatialEqParameterStart + i] = spatialEqParameterIdStorage[i].c_str();
     for (size_t i = 0; i < spatialEqSlopeParameterCount; ++i) ids[spatialEqSlopeParameterStart + i] = spatialEqSlopeParameterIdStorage[i].c_str();
     for (size_t i = 0; i < spatialEqDynamicParameterCount; ++i) ids[spatialEqDynamicParameterStart + i] = spatialEqDynamicParameterIdStorage[i].c_str();
+    for (size_t slot = 0; slot < 16; ++slot)
+        ids[fxVolumeMatchParameterStart + slot] = fxVolumeMatchParameterId(slot);
+    ids[masterGainMatchParameterIndex] = masterGainMatchParameterId;
     return ids;
 }();
 static_assert(parameterIds.size() <= ModulationBackend::maxTargets);
@@ -468,6 +483,11 @@ public:
     void setMotionPercent(double);
     bool isFlash() const noexcept { return getSkin() == 1; }
     void setFlash(bool enabled);
+    // Message/control thread: snapshots include a retained trim even while Off.
+    VolumeMatchSnapshot getFxVolumeMatchSnapshot(size_t slot) const noexcept;
+    VolumeMatchSnapshot getMasterGainMatchSnapshot() const noexcept;
+    void requestFxVolumeMatchRelearn(size_t slot) noexcept;
+    void requestMasterGainMatchRelearn() noexcept;
     Meters getMeters() const;
     void requestMeterReset() noexcept { meterResetRequested.store(true, std::memory_order_relaxed); }
     juce::AudioProcessorValueTreeState parameters;
@@ -531,6 +551,14 @@ private:
     std::atomic<double> hostTempo{120};
     std::atomic<int> skin{1};
     std::atomic<bool> advancedVisible{false}, advancedInitialized{false};
+    struct MatchBridge {
+        static_assert(std::atomic<uint64_t>::is_always_lock_free);
+        std::atomic<uint64_t> request{0}, published{0};
+        void send(float seed) noexcept;
+        VolumeMatchSnapshot read(bool enabled) const noexcept;
+    };
+    std::array<MatchBridge, 16> fxMatches;
+    MatchBridge masterMatch;
     MeterBridge metering;
     std::atomic<bool> meterResetRequested{false};
     VoiceBridge voiceBridge;
