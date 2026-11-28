@@ -132,7 +132,8 @@ public:
         return themeFont(button, juce::jmin(16.f, float(height) * .6f));
     }
     juce::Font getComboBoxFont(juce::ComboBox& box) override {
-        return themeFont(box, juce::jmin(16.f, float(box.getHeight()) * .85f));
+        const auto baseline = float(box.getProperties().getWithDefault("vocalstackControlFontSize", 16.f));
+        return themeFont(box, juce::jmin(baseline, float(box.getHeight()) * .85f));
     }
     juce::Font getLabelFont(juce::Label& label) override {
         const auto font = label.getFont();

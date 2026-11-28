@@ -58,6 +58,7 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
                         label.setMinimumHorizontalScale(1.f);
             label.setInterceptsMouseClicks(false, false); addAndMakeVisible(label);
             if (mode) {
+                combo.getProperties().set("vocalstackControlFontSize", fxui::controlFontSize);
                 combo.setComponentID(id); combo.setName(name);
                 if (panel.kind == UtilityKind::xpFilter)
                     for (size_t i = 0; i < xpFilterConfigurations.size(); ++i) combo.addItem(xpFilterConfigurations[i], int(i + 1));
@@ -81,10 +82,8 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
             } else {
                 slider.owner = &panel.owner; slider.bindModulation(panel.owner, id);
                 slider.setName(name); slider.setLookAndFeel(&style);
-                if (field == utilityParameterCount)
-                    slider.getProperties().set("vocalstackTexturedBar", true);
-                slider.setSliderStyle(field == utilityParameterCount ? juce::Slider::LinearHorizontal
-                                                                   : juce::Slider::RotaryHorizontalVerticalDrag);
+                if (field == utilityParameterCount) configureFxMixSlider(slider);
+                else slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
                 slider.setTextBoxStyle(juce::Slider::TextBoxAbove, false, 76, 21);
                 addAndMakeVisible(slider);
                 link = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(panel.owner.parameters, id, slider);
@@ -641,10 +640,10 @@ public:
         overview.setText(description(kind), juce::dontSendNotification);
         overview.setFont(juce::Font(pixelFontOptions(11.5f))); overview.setJustificationType(juce::Justification::topLeft);
         overview.setInterceptsMouseClicks(false, false); content.addAndMakeVisible(overview);
-        addRow(fxParameterId(slot, "Mix"), kind == UtilityKind::gain ? "Wet (legacy)" : "Dry / Wet", "%", false, false, utilityParameterCount);
+        addRow(fxParameterId(slot, "Mix"), "Mix", "%", false, false, utilityParameterCount);
         mixRow = rows.back().get();
         if (kind == UtilityKind::gain) {
-            const juce::String help = "Legacy dry/wet blend retained from this state or automation. 100% Wet is normal Gain operation; hidden at 100%. No recalled value is reset.";
+            const juce::String help = "Legacy dry/wet blend retained from this state or automation. 100% Wet is normal Gain operation. No recalled value is reset.";
             mixRow->slider.setTooltip(help);
         }
         if (kind == UtilityKind::stereo) {
@@ -658,12 +657,12 @@ public:
         }
         for (size_t i = 0; i < utilityParameterCount; ++i) {
             const auto& d = utilityParameters[i];
-            if (d.kind == kind) addRow(utilityParameterId(slot, i), d.label, d.unit, d.discrete,
+            if (d.kind == kind) addRow(utilityParameterId(slot, i), i == size_t(UtilityParameter::stereoBalance) ? "Pan" : d.label, d.unit, d.discrete,
                 i == size_t(UtilityParameter::xpMode) || i == size_t(UtilityParameter::synthMode), i);
         }
         // Count actual displayed continuous controls, including the slot dry/wet.
         const auto count = std::count_if(rows.begin(), rows.end(), [](const auto& row) { return row->slider.isVisible(); });
-        if (count <= 2) for (auto& row : rows) if (row->slider.isVisible()) {
+        if (kind == UtilityKind::gain && count <= 2) for (auto& row : rows) if (row->slider.isVisible()) {
             row->slider.getProperties().set("vocalstackTexturedBar", true);
             row->slider.setSliderStyle(juce::Slider::LinearHorizontal);
         }
@@ -677,7 +676,7 @@ public:
         if (kind != UtilityKind::stereo || !owner.parameters.getParameter(parameterId)) return false;
         monoLink.reset();
         monoAudition.setComponentID(parameterId); monoAudition.setEnabled(true);
-        monoAudition.setTooltip("Audition the final slot output as (L + R) / 2 in both channels, after balance, polarity and Mix. Toggle off to hear stereo again. Width, balance, polarity and Mix settings are preserved. Anti-phase content may cancel.");
+        monoAudition.setTooltip("Audition the final slot output as (L + R) / 2 in both channels, after pan, polarity and Mix. Toggle off to hear stereo again. Width, pan, polarity and Mix settings are preserved. Anti-phase content may cancel.");
         monoLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(owner.parameters, parameterId, monoAudition);
         return true;
     }
@@ -696,7 +695,7 @@ public:
     static juce::String description(UtilityKind kind) {
         switch (kind) {
             case UtilityKind::gain: return "Level trim: mute (-infinity) to +24 dB. Wet is normally 100%; recalled or automated legacy blends remain editable, never reset.";
-            case UtilityKind::stereo: return "Output L/R RMS and correlation, not a width estimate. +1 correlated, 0 uncorrelated, -1 anti-phase. Width 0% removes side before balance/polarity; Mono Audition folds the final output without changing those settings.";
+            case UtilityKind::stereo: return "Output L/R RMS and correlation, not a width estimate. +1 correlated, 0 uncorrelated, -1 anti-phase. Width 0% removes side before pan/polarity; Mono Audition folds the final output without changing those settings.";
             case UtilityKind::gate: return "Stereo-linked downward expansion with opening attack, hold and closing release. Meter shows actual DSP gain reduction.";
             case UtilityKind::xpFilter: return "Cascaded state-variable filter. Response is the settled wet model; drive is a local small-signal approximation.";
             case UtilityKind::synthFilter: return "13 filter modes: digital, ladder, dirty, diode, analog, comb and four-formant morph. Cached finite-impulse estimate; nonlinear and moving-delay responses are approximate.";
@@ -722,6 +721,7 @@ public:
             const auto palette = themePalette(*this, neon);
             background.paint(g, {0, -viewport.getViewPositionY(), content.getWidth(), content.getHeight()}, palette.panel, palette.accent, fluidAnimationSeconds(*this));
         }
+    void setInspectorLayout(bool enabled) { inspectorLayout = enabled; resized(); }
     void resized() override {
         const auto position = viewport.getViewPosition();
         viewport.setBounds(getLocalBounds());
@@ -731,7 +731,9 @@ public:
         const int visualWidth = wide ? inner * 44 / 100 : inner;
         const int controlX = wide ? 8 + visualWidth + 6 : 8;
         const int controlWidth = wide ? inner - visualWidth - 6 : inner;
-        int y = 8;
+        mixRow->setBounds(8, 8, inner, fxui::mixHeight);
+        const int top = mixRow->getBottom() + 6;
+        int y = top;
         const int visualHeight = isFilter() ? 238 : kind == UtilityKind::gate ? 292 : kind == UtilityKind::stereo ? 188 : 84;
         visual.setBounds(8, y, visualWidth, visualHeight); y += visualHeight + 6;
         juce::AttributedString descriptionText;
@@ -741,25 +743,27 @@ public:
         const int overviewHeight = juce::jmax(54, int(std::ceil(descriptionLayout.getHeight())) + 8);
         overview.setBounds(8, y, visualWidth, overviewHeight); y += overviewHeight + 6;
         const int visualBottom = y;
-        if (wide) y = 8;
+        if (wide) y = top;
         if (kind == UtilityKind::stereo) { monoAudition.setBounds(controlX, y, controlWidth, 28); y += 34; }
-        constexpr int knobWidth = 82, knobHeight = 102, knobGap = 2;
+        const auto cell = fxui::knobCell(inspectorLayout ? fxui::Density::routing : fxui::Density::stack,
+            kind == UtilityKind::gain ? fxui::KnobSize::medium : fxui::KnobSize::large);
+        constexpr int knobGap = fxui::gap;
         int x = controlX, rowHeight = 0;
         const auto flush = [&] {
             if (rowHeight != 0) { y += rowHeight + knobGap; x = controlX; rowHeight = 0; }
         };
         for (const auto& row : rows) {
-            if (!row->isVisible()) continue;
+            if (!row->isVisible() || row.get() == mixRow) continue;
             if (row->combo.isVisible() || (row->slider.isVisible()
                             && row->slider.getSliderStyle() == juce::Slider::LinearHorizontal)) {
                 flush();
                 // Mix's editable value and name are overlaid inside the track.
-                const int height = row->combo.isVisible() ? 48 : 44;
+                const int height = row->combo.isVisible() ? 48 : fxui::mixHeight;
                 row->setBounds(controlX, y, controlWidth, height); y += height + knobGap;
             } else {
                 const bool toggle = row->toggle.isVisible();
-                const int cellWidth = toggle ? 64 : knobWidth;
-                const int cellHeight = toggle ? 28 : knobHeight;
+                const int cellWidth = toggle ? 64 : cell.width;
+                const int cellHeight = toggle ? 28 : cell.height;
                 // Keep switches out of tall knob rows, but let adjacent switches share a row.
                 if (rowHeight != 0 && (rowHeight != cellHeight || x + cellWidth > controlX + controlWidth)) flush();
                 row->setBounds(x, y, juce::jmin(controlWidth, cellWidth), cellHeight);
@@ -802,18 +806,12 @@ private:
     void timerCallback() override {
         for (auto& row : rows) row->refresh();
         visual.refresh();
-        if (kind == UtilityKind::gain && mixRow && !editing) {
-            // Reuse the visual's coherent target read; do not allocate another
-            // complete modulation snapshot just to reveal the compatibility row.
-            const bool showLegacyWet = mixRow->slider.getValue() < 99.9999
-                || visual.effectiveMixForDisplay() < 99.9999f;
-            if (mixRow->isVisible() != showLegacyWet) { mixRow->setVisible(showLegacyWet); resized(); }
-        }
+
     }
     Processor& owner;
     size_t slot;
     UtilityKind kind;
-    bool neon = false, editing = false;
+    bool neon = false, editing = false, inspectorLayout = false;
     FluidBackground background;
     Visual visual;
     juce::Component content;

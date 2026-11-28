@@ -235,6 +235,29 @@ void bandPorts() {
         check(previous > 1, "crossover never published");
     }
 }
+void crusherHoldTelemetry() {
+    FxMonitor monitor;
+    monitor.reset(48000); monitor.retain(1);
+    FxMonitorFrame frame;
+    const auto send = [&](size_t i, bool hasHold) {
+        monitor.beginSample();
+        monitor.capture(1, 100, float(i), -float(i), 0, 0, 0, {}, false, 0, 0,
+            int(NodeType::bitcrusher), false, {}, false,
+            hasHold ? std::optional<float>(float(i - i % 16) / 8192.f) : std::nullopt);
+    };
+    for (size_t i = 0; i < 3 * FxMonitorFrame::sampleCount; ++i) send(i, true);
+    check(monitor.read(1, frame) && frame.hasCrusherHold, "crusher hold window unavailable");
+    const auto epoch = frame.epoch;
+    for (size_t i = 0; i < frame.input[0].size(); ++i) {
+        const auto sample = size_t(frame.input[0][i]);
+        near(frame.crusherHeldLeft[i], float(sample - sample % 16) / 8192.f, "crusher hold is not aligned to input");
+    }
+    send(0, false);
+    check(!monitor.read(1, frame), "bypassed capture retained a stale crusher window");
+    for (size_t i = 1; i < FxMonitorFrame::sampleCount; ++i) send(i, false);
+    check(monitor.read(1, frame) && !frame.hasCrusherHold && frame.epoch != epoch,
+        "monitor represented a dry output as measured hold");
+}
 void concurrentSnapshots() {
     FxMonitor monitor;
     monitor.reset(48000); monitor.retain(1);
@@ -281,6 +304,7 @@ int main() {
             {"bounded identity-tagged gain-reduction history", gainReductionTelemetry},
             {"subscription/refcount/generation", subscriptions}, {"routed full-rate stereo and transparent monitoring", routedStereo},
         {"reset/rate/removal/type reuse", lifecycle}, {"actual crossover port RMS and bypass", bandPorts},
+        {"aligned crusher hold and bypass invalidation", crusherHoldTelemetry},
         {"concurrent bounded snapshots", concurrentSnapshots}};
     int failures = 0;
     for (const auto& test : tests) {
