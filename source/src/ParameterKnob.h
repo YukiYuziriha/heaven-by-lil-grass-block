@@ -305,7 +305,7 @@ private:
 class ParameterKnob final : public juce::Component {
 public:
     // Baseline input to pixelFontOptions; the shared policy adds 2 exactly once.
-    static constexpr float controlFontSize = 12.5f;
+    static constexpr float controlFontSize = typography::control;
     class Style final : public PixelLookAndFeel {
     public:
         static constexpr float linearPointerHeight = 10.f;
@@ -566,7 +566,12 @@ public:
     void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override {
         forwardPassiveWheel(*this, event, wheel);
     }
+    void useVoiceCaption() {
+        voiceCaption = true;
+        resized();
+    }
     int captionHeightForWidth(int width) const {
+        if (voiceCaption) return 19;
         juce::AttributedString caption;
         caption.append(label.getText(), themeFont(label, controlFontSize));
         juce::TextLayout layout;
@@ -575,10 +580,15 @@ public:
     }
     void resized() override {
         auto area = getLocalBounds();
-                const bool merged = bool(slider.getProperties()["vocalstackTexturedBar"]);
-                label.setVisible(!merged);
-                if (!merged) label.setBounds(area.removeFromBottom(captionHeightForWidth(area.getWidth())));
-                slider.setBounds(area);
+        const bool merged = bool(slider.getProperties()["vocalstackTexturedBar"]);
+        label.setVisible(!merged);
+        if (!merged) {
+            label.setBounds(area.removeFromBottom(captionHeightForWidth(area.getWidth())));
+            if (voiceCaption && !label.getLocalBounds().isEmpty())
+                label.setFont(typography::fit(themeFont(label, typography::caption), label.getText(),
+                                              label.getBorderSize().subtractedFrom(label.getLocalBounds())));
+        }
+        slider.setBounds(area);
     }
     void setNeon(bool neon) {
         const auto p = themePalette(*this, neon);
@@ -599,6 +609,7 @@ public:
     ModulationSlider slider;
 private:
     Style style;
+    bool voiceCaption = false;
     juce::Label label;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> link;
 };

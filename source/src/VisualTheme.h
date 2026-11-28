@@ -122,6 +122,17 @@ namespace scrollbarMetrics {
 constexpr int scaled(int baseline) noexcept { return (baseline * 18 + 5) / 10; }
 constexpr int standard = scaled(8), voiceStrip = scaled(12);
 }
+namespace typography {
+constexpr float caption = 11.5f, control = 12.5f, value = 14.f;
+
+inline juce::Font fit(juce::Font font, const juce::String& text, juce::Rectangle<int> bounds) {
+    const auto width = juce::GlyphArrangement::getStringWidth(font, text);
+    const auto scale = juce::jmin(1.f, float(juce::jmax(1, bounds.getHeight())) / font.getHeight(),
+        float(juce::jmax(1, bounds.getWidth())) / juce::jmax(1.f, width));
+    return font.withHeight(font.getHeight() * scale);
+}
+}
+
 class PixelLookAndFeel : public juce::LookAndFeel_V4 {
 public:
     int getDefaultScrollbarWidth() override { return scrollbarMetrics::standard; }
@@ -132,7 +143,7 @@ public:
         return themeFont(button, juce::jmin(16.f, float(height) * .6f));
     }
     juce::Font getComboBoxFont(juce::ComboBox& box) override {
-        return themeFont(box, juce::jmin(16.f, float(box.getHeight()) * .85f));
+        return themeFont(box, typography::control);
     }
     juce::Font getLabelFont(juce::Label& label) override {
         const auto font = label.getFont();
@@ -160,8 +171,9 @@ public:
         g.fillAll(label.findColour(juce::Label::backgroundColourId));
         const float alpha = label.isEnabled() ? 1.f : .5f;
         if (!label.isBeingEdited()) {
-            const auto font = getLabelFont(label);
             const auto area = getLabelBorderSize(label).subtractedFrom(label.getLocalBounds());
+            const auto font = dynamic_cast<juce::ComboBox*>(label.getParentComponent()) != nullptr
+                ? typography::fit(getLabelFont(label), label.getText(), area) : getLabelFont(label);
             g.setFont(font);
             g.setColour(label.findColour(juce::Label::textColourId).withMultipliedAlpha(alpha));
             g.drawFittedText(label.getText(), area, label.getJustificationType(),

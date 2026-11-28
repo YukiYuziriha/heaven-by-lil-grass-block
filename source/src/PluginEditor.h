@@ -18,11 +18,10 @@ constexpr int presetFooterHeight = PresetBar::preferredHeight + 8;
 // Reserve only the growth beyond the original 12px voice scrollbar in the
 // scrollable design; saved/default window dimensions must not grow with it.
 constexpr int additionalVoiceScrollbarHeight = scrollbarMetrics::voiceStrip - 12;
-constexpr int drawerHeight = baseDrawerHeight + additionalVoiceScrollbarHeight;
 // Reserve an assignment row below the main controls, even when not assigning.
 constexpr int stackAssignmentY = 338, assignmentRowHeight = 26;
 constexpr int stackPanelY = stackAssignmentY + assignmentRowHeight + 8;
-constexpr int stackPanelHeight = drawerHeight - 12;
+constexpr int stackPanelHeight = voiceLayout::collapsedHeight;
 constexpr int stackRackY = stackPanelY + stackPanelHeight + 12;
 constexpr int stackBottomPadding = 12;
 constexpr int defaultWindowHeight = editorHeight + baseDrawerHeight + presetFooterHeight;
@@ -62,9 +61,7 @@ private:
     void syncDrawer();
     void layoutStackRack();
     void openRouting();
-    void drawDevice(juce::Graphics&);
-    void drawGrid(juce::Graphics&);
-    void drawSpectral(juce::Graphics&);
+    void drawCanvas(juce::Graphics&);
     void rememberWindow();
     void revealParameter(const juce::String&);
     bool keyPressed(const juce::KeyPress&) override;
@@ -93,7 +90,7 @@ private:
     ParameterKnob globalMix;
     ModulationSlider sidechainBlend;
     juce::Label assignmentBanner, sidechainLabel, gainRiderReadout, versionLabel;
-    juce::Component gainRiderControls;
+    juce::Component gainRiderControls, sidechainBlendControls;
     bool sidechainInsertionChecked = false;
     double nextSidechainPollMs = 0.0;
     juce::TextButton endAssignment;
