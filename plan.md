@@ -80,7 +80,8 @@ An unreleased Spatial EQ test build is available on the research branch; it has 
 - [ ] Complete the all-skin Routing visual review, including explicit 0/partial/full Mix fill checks. Stack and Routing use the shared textured control for blend-capable panels. Multiband is a splitter, not a dry/wet FX. Spatial EQ remains full wet internally so the measured reference path and existing settings are unchanged.
 - [ ] Validate Sidechain as a real host cable is connected/disconnected. The card is left of Lead and narrow when collapsed; it follows the reported auxiliary bus configuration. A configured but unwired bus is not distinguishable from a silent source in all hosts.
 - [ ] Verify processor-level held-trim recall and run a broader CPU/headroom pass. Offline tests cover fixed trim, relearn, bypass, closed gates, delay tails and master latency. The standalone microbenchmark is not a host CPU measurement.
-- [ ] Install when no DAW has the plugin loaded. Actual DAW validation and human A/B are separate from the offline checks.
+- [x] Install both 1.15.2 formats in the existing per-user plugin directories; verify PE versions and installed SHA256 hashes against the package.
+- [ ] Validate in an actual DAW and do a human A/B; installation verification is not a listening test.
 
 ## Adaptive DSP and latency
 
