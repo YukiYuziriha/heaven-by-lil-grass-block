@@ -96,7 +96,7 @@ class VoiceControls final : public juce::Component {
     class SelectionClicks final : public juce::MouseListener {
     public:
         std::function<void()> onClick;
-        void mouseDown(const juce::MouseEvent&) override { if (onClick) onClick(); }
+        void mouseDown(const juce::MouseEvent& e) override { if (e.mods.isLeftButtonDown() && onClick) onClick(); }
     } selectionClicks;
     public:
         enum class ControlMode { knobs, stackSliders };
@@ -112,7 +112,22 @@ class VoiceControls final : public juce::Component {
             enabled.setClickingTogglesState(true);
             enabled.setTooltip(isSidechain() ? "Bypass Sidechain processing without muting the input"
                                              : "Mute this voice without removing its card or settings");
-            addAndMakeVisible(enabled);
+            if (isStack()) {
+                tabCell.setComponentID(getComponentID() + "TabCell");
+                tab.setComponentID(getComponentID() + "Tab");
+                tab.setButtonText(isSidechain() ? "Sidechain" : index == leadSlot ? "Lead" : "Voice " + juce::String(index + 1));
+                tab.setTooltip("Open " + tab.getButtonText() + " controls");
+                tabCell.addAndMakeVisible(tab);
+                tabCell.addAndMakeVisible(enabled);
+                tab.onClick = [this] { if (onSelect) onSelect(); };
+                enabled.onStateChange = [this] { enabled.setButtonText(enabled.getToggleState() ? "On" : "Off"); };
+                enabled.onClick = [&owner, index] {
+                    // The attachment has already recorded this explicit edit.
+                    if (index >= 0 && !owner.settings().advanced) owner.setAdvancedEnabled(true);
+                };
+            } else {
+                addAndMakeVisible(enabled);
+            }
             link = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(owner.parameters, parameterId(index, 0), enabled);
             addAndMakeVisible(pitch);
             pitch.slider.setTooltip("Musical interval: -36 to +36 semitones; independent of Fine Detune. Fractional intervals supported");
@@ -123,7 +138,11 @@ class VoiceControls final : public juce::Component {
                 addAndMakeVisible(*fields[f]);
             }
             pitch.setLinear(controlMode == ControlMode::stackSliders);
-            for (auto& field : fields) field->setLinear(controlMode == ControlMode::stackSliders);
+            pitch.useVoiceCaption();
+            for (auto& field : fields) {
+                field->setLinear(isStack());
+                field->useVoiceCaption();
+            }
             fields[1]->slider.setTooltip(isSidechain() ? "Sidechain pan: L / C / R" : "L / C / R; effective spread also includes main Width");
             fields[3]->slider.setTooltip("Fine Detune in cents, separate from musical Pitch");
             fields[4]->slider.setTooltip(isSidechain() ? "Independent Sidechain formant shift in semitones"
@@ -137,10 +156,12 @@ class VoiceControls final : public juce::Component {
             }
             selectionClicks.onClick = [this, &owner, index] {
                             if (index >= 0 && !owner.settings().advanced) owner.setAdvancedEnabled(true);
-                            if (onSelect) onSelect();
+                            if (!isStack() && onSelect) onSelect();
             };
             if (!isSidechain()) addMouseListener(&selectionClicks, true);
             detail::passiveControl(*this);
+            detail::passiveControl(tabCell);
+            if (isStack()) enabled.onStateChange();
         }
         ~VoiceControls() override { removeMouseListener(&selectionClicks); }
         void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override {
@@ -149,23 +170,25 @@ class VoiceControls final : public juce::Component {
         void resized() override {
             auto area = getLocalBounds().reduced(8);
             auto header = area.removeFromTop(25);
-            remove.setBounds(0, 0, 0, 0);
-                        if (!compact) remove.setBounds(header.removeFromRight(64));
-                        else if (voiceSlot >= 2) remove.setBounds(getWidth() - 58, 35, 50, 18);
-            header.removeFromLeft(compact ? 108 : 112);
-            enabled.setBounds(header.removeFromLeft(isSidechain() ? 76 : 44));
+            if (isStack()) {
+                if (voiceSlot >= 2) remove.setBounds(header.removeFromRight(76));
+            } else {
+                if (!compact) remove.setBounds(header.removeFromRight(64));
+                else if (voiceSlot >= 2) remove.setBounds(getWidth() - 58, 35, 50, 18);
+                header.removeFromLeft(compact ? 108 : 112);
+                enabled.setBounds(header.removeFromLeft(isSidechain() ? 76 : 44));
+            }
             area.removeFromTop(5);
             std::array<ParameterKnob*, 8> controls{&pitch, fields[3].get(), fields[4].get(), fields[0].get(),
                 fields[1].get(), fields[2].get(), fields[5].get(), fields[6].get()};
-            const int columns = compact ? (isSidechain() ? 3 : 2) : 4;
-            if (compact && !isSidechain()) area.removeFromTop(14);
-            if (leadExtras != nullptr) {
-                leadExtras->setBounds(area.removeFromRight(104).withTrimmedLeft(4));
-                area.removeFromRight(6);
+            const int columns = isStack() ? 4 : compact ? (isSidechain() ? 3 : 2) : 4;
+            if (compact && !isSidechain() && !isStack()) area.removeFromTop(14);
+            if (stackExtra != nullptr) {
+                stackExtra->setBounds(area.removeFromRight(104));
+                area.removeFromRight(8);
             }
             const int width = area.getWidth() / columns;
-            const int height = compact && controlMode == ControlMode::stackSliders
-                ? (isSidechain() ? area.getHeight() / 3 : 54) : 104;
+            const int height = isStack() ? area.getHeight() / 2 : 104;
             for (size_t i = 0; i < controls.size(); ++i)
                 controls[i]->setBounds(area.getX() + int(i % size_t(columns)) * width,
                     area.getY() + int(i / size_t(columns)) * height, width, height);
@@ -185,33 +208,39 @@ class VoiceControls final : public juce::Component {
             g.fillRect(5.0f, 5.0f, float(getWidth() - 10), 32.0f);
             g.setColour(colour);
             g.fillRect(12, 10, 22, 22);
-            g.setFont(themeFont(selectedTheme, 12.0f, juce::Font::bold));
+            g.setFont(themeFont(selectedTheme, typography::control, juce::Font::bold));
             g.setColour(juce::Colour(0xff151b20));
             g.drawText(isSidechain() ? "SC" : juce::String(voiceSlot + 1), 12, 10, 22, 22, juce::Justification::centred);
             g.setColour(p.text);
-            g.drawFittedText(isSidechain() ? "SIDECHAIN" : voiceSlot == leadSlot ? "LEAD" : "VOICE",
-                42, 10, 72, 22, juce::Justification::centredLeft, 1);
+            const juce::Rectangle<int> titleBounds{42, 10, 72, 22};
+            const auto heading = isSidechain() ? "SIDECHAIN" : voiceSlot == leadSlot ? "LEAD" : "VOICE";
+            g.setFont(typography::fit(g.getCurrentFont(), heading, titleBounds));
+            g.drawText(heading, titleBounds, juce::Justification::centredLeft);
         }
-        void setCompact(bool value) {
-                    compact = value;
-
-                    resized();
-                }
+        void setCompact(bool value) { compact = value; resized(); }
         void setSelected(bool value) {
             selected = value;
-            if (leadExtras != nullptr) leadExtras->setVisible(selected);
+            tab.setToggleState(value, juce::dontSendNotification);
             repaint();
         }
-        void setLeadExtras(juce::Component& extras) {
-            jassert(voiceSlot == leadSlot);
-            leadExtras = &extras;
-            addChildComponent(extras);
-            extras.setVisible(selected);
+        void setStackExtra(juce::Component& extra) {
+            jassert(isStack());
+            stackExtra = &extra;
+            addAndMakeVisible(extra);
             resized();
+        }
+        juce::Component& stackTab() { return tabCell; }
+        const juce::Component& stackTab() const { return tabCell; }
+        void layoutStackTab(juce::Rectangle<int> bounds) {
+            tabCell.setBounds(bounds);
+            auto area = tabCell.getLocalBounds();
+            enabled.setBounds(area.removeFromRight(44));
+            area.removeFromRight(1);
+            tab.setBounds(area);
         }
         void setNeon(bool value) {
             neon = value;
-            for (auto* button : std::array<juce::TextButton*, 2>{&enabled, &remove}) {
+            for (auto* button : std::array<juce::TextButton*, 3>{&enabled, &remove, &tab}) {
                 button->setColour(juce::TextButton::textColourOffId, themePalette(*this, neon).text);
                 button->setColour(juce::TextButton::textColourOnId, juce::Colour(0xff17171c));
             }
@@ -227,6 +256,7 @@ class VoiceControls final : public juce::Component {
         std::function<void()> onSelect;
     private:
         bool isSidechain() const { return voiceSlot == sidechainSlot; }
+        bool isStack() const { return controlMode == ControlMode::stackSliders; }
         static const char* parameterId(int slot, size_t field) {
             if (slot == sidechainSlot) return sidechainParameterIds[field];
             if (slot == leadSlot) return leadParameterIds[field];
@@ -242,122 +272,98 @@ class VoiceControls final : public juce::Component {
         const int voiceSlot;
         const ControlMode controlMode;
         bool neon = false, selected = false, compact = false;
-        juce::Component* leadExtras = nullptr;
+        juce::Component* stackExtra = nullptr;
+        juce::Component tabCell;
         modulationui::Button enabled;
-        juce::TextButton remove;
+        juce::TextButton remove, tab;
         ParameterKnob pitch;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> link;
         std::array<std::unique_ptr<ParameterKnob>, 7> fields;
 };
 
+namespace voiceLayout {
+constexpr int actionsHeight = 26, monitorHeight = 100, tabHeight = 32;
+constexpr int gap = 6, tabMinWidth = 122, sidechainTabWidth = 150, bodyHeight = 157;
+constexpr int collapsedHeight = actionsHeight + monitorHeight + tabHeight + 2 * gap;
+}
+
 class DoublerPanel final : public juce::Component {
-    // Observes clicks without taking focus or stealing the slider gesture.
-    class CardClicks final : public juce::MouseListener {
-    public:
-        std::function<void(juce::Component*)> onClick;
-        void mouseDown(const juce::MouseEvent& e) override { if (onClick) onClick(e.eventComponent); }
-    } clicks;
 public:
     explicit DoublerPanel(Processor& processor) : owner(processor),
         lead(processor, VoiceControls::leadSlot, VoiceControls::ControlMode::stackSliders),
         sidechain(processor, VoiceControls::sidechainSlot, VoiceControls::ControlMode::stackSliders) {
         setName("Advanced Doubler drawer");
-
         reset.setButtonText("Reset to Basic");
-
         reset.setTooltip("Restore two Basic-derived voices; unrelated modules stay unchanged");
         reset.onClick = [this] { owner.resetVoicesToBasic(); sync(); };
         add.setButtonText("+ Add voice");
         add.onClick = [this] {
-                    const auto before = owner.settings();
-                    if (!owner.addVoice()) return;
-                    sync();
-                    for (size_t i = 0; i < cards.size(); ++i)
-                        if (!before.voiceSettings[i].present) { select(i, true); break; }
-                };
-        for (auto* button : {&reset, &add}) addAndMakeVisible(*button);
+            const auto before = owner.settings();
+            if (!owner.addVoice()) return;
+            sync();
+            for (size_t i = 0; i < cards.size(); ++i)
+                if (!before.voiceSettings[i].present) { open(int(i)); break; }
+        };
+        collapse.setButtonText("Collapse Voices");
+        collapse.setComponentID("collapseVoices");
+        collapse.setTooltip("Close the voice controls without changing any settings");
+        collapse.onClick = [this] { showControls(noSlot); };
+        collapse.setEnabled(false);
+        for (auto* button : {&reset, &add, &collapse}) addAndMakeVisible(*button);
         addAndMakeVisible(monitor);
-        monitor.onSelect = [this](size_t slot) {
-                    if (slot == VoiceMonitor::leadSlot) selectLead(true); else select(slot, true);
-                };
-        viewport.setViewedComponent(&cardArea, false);
+        monitor.onSelect = [this](size_t slot) { open(slot == VoiceMonitor::leadSlot ? VoiceControls::leadSlot : int(slot)); };
+        viewport.setComponentID("voiceTabStrip");
+        viewport.setViewedComponent(&tabs, false);
         viewport.setScrollBarsShown(false, true);
         viewport.setScrollBarThickness(scrollbarMetrics::voiceStrip);
         viewport.setScrollOnDragEnabled(false);
         addAndMakeVisible(viewport);
-        clicks.onClick = [this](juce::Component* c) {
-            if (c == &lead || lead.isParentOf(c)) { selectLead(false); return; }
-            for (size_t i = 0; i < cards.size(); ++i)
-                if (c == cards[i].get() || cards[i]->isParentOf(c)) { select(i, false); break; }
-        };
+        install(sidechain, VoiceControls::sidechainSlot);
+        install(lead, VoiceControls::leadSlot);
         for (size_t v = 0; v < cards.size(); ++v) {
             cards[v] = std::make_unique<VoiceControls>(owner, int(v), VoiceControls::ControlMode::stackSliders);
-            cards[v]->setCompact(true);
-                        cards[v]->onSelect = [this, v] { select(v, false); };
-            cards[v]->addMouseListener(&clicks, true);
-            cardArea.addAndMakeVisible(*cards[v]);
+            install(*cards[v], int(v));
         }
-        lead.setCompact(true);
-                lead.onSelect = [this] { selectLead(false); };
-        lead.addMouseListener(&clicks, true);
-        cardArea.addAndMakeVisible(lead);
-        sidechain.setCompact(true);
-        cardArea.addChildComponent(sidechain);
         sync();
-        selectLead(false);
+        selectVoice(VoiceControls::leadSlot);
         detail::passiveControl(*this);
     }
-    ~DoublerPanel() override {
-        lead.removeMouseListener(&clicks);
-        for (auto& card : cards) card->removeMouseListener(&clicks);
-        viewport.setViewedComponent(nullptr, false);
-    }
+    ~DoublerPanel() override { viewport.setViewedComponent(nullptr, false); }
+
     void sync() {
         const auto settings = owner.settings();
-
-        const bool showSidechain = owner.externalSidechainChannels() > 0;
-        const bool sidechainChanged = sidechain.isVisible() != showSidechain;
-        const int previousViewX = viewport.getViewPositionX();
-        const auto* selectedCard = selectedSlot < cards.size() ? cards[selectedSlot].get() : nullptr;
-        const bool selectedVoiceWasRevealed = sidechainChanged && selectedCard && selectedCard->isVisible()
-            && selectedCard->getX() >= previousViewX && selectedCard->getRight() <= previousViewX + viewport.getWidth();
-        if (sidechainChanged) sidechain.setVisible(showSidechain);
-
-        bool changed = sidechainChanged;
+        bool changed = false;
+        const auto showTab = [&](VoiceControls& card, bool visible) {
+            changed |= card.stackTab().isVisible() != visible;
+            card.stackTab().setVisible(visible);
+        };
+        showTab(sidechain, owner.externalSidechainChannels() > 0);
         int count = 0;
         for (size_t i = 0; i < cards.size(); ++i) {
             const bool present = settings.voiceSettings[i].present;
-            changed |= cards[i]->isVisible() != present;
-            cards[i]->setVisible(present);
+            showTab(*cards[i], present);
             if (present) ++count;
         }
-        add.setEnabled(count < 8);
-        if (changed) resized();
-        if (sidechainChanged) {
-            // Keep the same content at the left edge when inserting/removing the fixed card.
-            const int insertionX = lead.getRight() + cardGap;
-            const int sidechainSpan = fixedCardWidth + cardGap;
-            int x = previousViewX;
-            if (x >= insertionX) x = showSidechain ? x + sidechainSpan : juce::jmax(insertionX, x - sidechainSpan);
-            if (selectedVoiceWasRevealed && selectedCard->isVisible() && viewport.getWidth() >= selectedCard->getWidth())
-                x = juce::jlimit(selectedCard->getRight() - viewport.getWidth(), selectedCard->getX(), x);
-            viewport.setViewPosition(x, 0);
+        add.setEnabled(count < int(cards.size()));
+        if (changed) {
+            if (auto* card = forSlot(openSlot); card != nullptr && !card->stackTab().isVisible())
+                showControls(noSlot);
+            else
+                layoutChanged();
+            if (auto* card = forSlot(selectedSlot); card != nullptr && !card->stackTab().isVisible())
+                selectVoice(VoiceControls::leadSlot);
+            if (auto* card = forSlot(openSlot)) revealTab(*card);
         }
-        if (selectedSlot < 8 && !settings.voiceSettings[selectedSlot].present)
-            for (size_t i = 0; i < cards.size(); ++i)
-                if (settings.voiceSettings[i].present) { select(i, false); break; }
         monitor.update(owner.getVoiceSnapshots(), owner.getLeadSnapshot());
     }
+
     void setNeon(bool neon) {
-        for (auto* button : {&reset, &add}) {
+        for (auto* button : {&reset, &add, &collapse}) {
             button->setColour(juce::TextButton::textColourOffId, themePalette(*this, neon).text);
             button->setColour(juce::TextButton::textColourOnId, juce::Colour(0xff17171c));
         }
-
         const auto p = themePalette(*this, neon);
-        const auto thumb = componentTheme(*this, neon) == Theme::grass
-            ? p.border.interpolatedWith(p.accent, .55f) : p.muted.withAlpha(.45f);
-        viewport.getHorizontalScrollBar().setColour(juce::ScrollBar::thumbColourId, thumb);
+        viewport.getHorizontalScrollBar().setColour(juce::ScrollBar::thumbColourId, p.muted.withAlpha(.45f));
         viewport.getHorizontalScrollBar().setColour(juce::ScrollBar::backgroundColourId, p.inset);
         monitor.setNeon(neon);
         lead.setNeon(neon);
@@ -369,59 +375,110 @@ public:
         forwardPassiveWheel(*this, event, wheel);
     }
     std::function<void(int)> onVoiceSelected;
-    void setLeadExtras(juce::Component& extras) {
-        lead.setLeadExtras(extras);
-        resized();
-    }
-    // Mirroring Routing selection must not emit another selection request.
+    std::function<void()> onPreferredHeightChanged;
+    void setSidechainExtra(juce::Component& extra) { sidechain.setStackExtra(extra); }
+    void openSidechain() { open(VoiceControls::sidechainSlot); }
+
+    // Routing selection can move the monitor highlight without opening controls.
     void selectVoice(int slot, bool reveal = true, bool notify = true) {
-        if (slot < 0) selectLead(reveal, notify);
-        else if (slot < 8) select(size_t(slot), reveal, notify);
+        auto* card = forSlot(slot);
+        if (card == nullptr || slot == VoiceControls::sidechainSlot || !card->stackTab().isVisible()) return;
+        selectedSlot = slot;
+        monitor.select(slot < 0 ? VoiceMonitor::leadSlot : size_t(slot));
+        if (reveal) revealTab(*card);
+        if (notify && onVoiceSelected) onVoiceSelected(slot);
+    }
+    int preferredHeightForWidth(int width) const {
+        using namespace voiceLayout;
+        return collapsedHeight + (minimumTabStripWidth() > width ? scrollbarMetrics::voiceStrip : 0)
+            + (openSlot == noSlot ? 0 : gap + bodyHeight);
     }
     void resized() override {
-
-        auto actions = getLocalBounds().removeFromTop(26);
+        using namespace voiceLayout;
+        auto area = getLocalBounds();
+        auto actions = area.removeFromTop(actionsHeight);
         reset.setBounds(actions.removeFromRight(116));
-        actions.removeFromRight(12);
+        actions.removeFromRight(gap);
         add.setBounds(actions.removeFromRight(116));
-        monitor.setBounds(0, 32, getWidth(), 100);
-        viewport.setBounds(0, 140, getWidth(), juce::jmax(0, getHeight() - 140));
-        lead.setBounds(0, 0, fixedCardWidth, 278);
-        int x = lead.getRight() + cardGap;
-        if (sidechain.isVisible()) {
-            sidechain.setBounds(x, 0, fixedCardWidth, 278);
-            x = sidechain.getRight() + cardGap;
+        actions.removeFromRight(gap);
+        collapse.setBounds(actions.removeFromRight(144));
+        area.removeFromTop(gap);
+        monitor.setBounds(area.removeFromTop(monitorHeight));
+        area.removeFromTop(gap);
+        const int width = juce::jmax(getWidth(), minimumTabStripWidth());
+        const bool scrolls = width > getWidth();
+        viewport.setBounds(area.removeFromTop(tabHeight + (scrolls ? scrollbarMetrics::voiceStrip : 0)));
+        const bool hasSidechain = sidechain.stackTab().isVisible();
+        const int count = regularTabCount();
+        const int regularWidth = width - (hasSidechain ? sidechainTabWidth + gap : 0) - (count - 1) * gap;
+        int x = 0, index = 0;
+        if (hasSidechain) {
+            sidechain.layoutStackTab({0, 0, sidechainTabWidth, tabHeight});
+            x = sidechainTabWidth + gap;
         }
-        for (auto& card : cards) if (card->isVisible()) {
-            card->setBounds(x, 0, 172, 278);
-            x = card->getRight() + cardGap;
-        }
-        cardArea.setSize(juce::jmax(getWidth(), x - cardGap), 278);
+        const auto place = [&](VoiceControls& card) {
+            if (!card.stackTab().isVisible()) return;
+            const int tabWidth = regularWidth * (index + 1) / count - regularWidth * index / count;
+            ++index;
+            card.layoutStackTab({x, 0, tabWidth, tabHeight});
+            x += tabWidth + gap;
+        };
+        place(lead);
+        for (auto& card : cards) place(*card);
+        tabs.setSize(width, tabHeight);
+        if (auto* card = forSlot(openSlot)) card->setBounds(area.withTrimmedTop(gap));
     }
 private:
-    static constexpr int fixedCardWidth = 282, cardGap = 8;
-    void select(size_t slot, bool reveal, bool notify = true) {
-        selectedSlot = slot;
-        lead.setSelected(false);
-        monitor.select(slot);
-        for (size_t i = 0; i < cards.size(); ++i) cards[i]->setSelected(i == slot);
-        if (reveal && cards[slot]->isVisible())
-            viewport.setViewPosition(juce::jlimit(0, juce::jmax(0, cardArea.getWidth() - viewport.getWidth()), cards[slot]->getX()), 0);
-        if (notify && onVoiceSelected) onVoiceSelected(int(slot));
+    static constexpr int noSlot = -3;
+    VoiceControls* forSlot(int slot) {
+        if (slot == VoiceControls::leadSlot) return &lead;
+        if (slot == VoiceControls::sidechainSlot) return &sidechain;
+        return slot >= 0 && slot < int(cards.size()) ? cards[size_t(slot)].get() : nullptr;
     }
-    void selectLead(bool reveal, bool notify = true) {
-        selectedSlot = VoiceMonitor::leadSlot;
-        monitor.select(VoiceMonitor::leadSlot);
-        lead.setSelected(true);
-        for (auto& card : cards) card->setSelected(false);
-        if (reveal) viewport.setViewPosition(0, 0);
-        if (notify && onVoiceSelected) onVoiceSelected(-1);
+    int regularTabCount() const {
+        return 1 + int(std::count_if(cards.begin(), cards.end(), [](const auto& card) { return card->stackTab().isVisible(); }));
+    }
+    int minimumTabStripWidth() const {
+        using namespace voiceLayout;
+        const int count = regularTabCount();
+        return count * tabMinWidth + (count - 1) * gap + (sidechain.stackTab().isVisible() ? sidechainTabWidth + gap : 0);
+    }
+    void install(VoiceControls& card, int slot) {
+        addChildComponent(card);
+        tabs.addAndMakeVisible(card.stackTab());
+        card.onSelect = [this, slot] { open(slot); };
+    }
+    void open(int slot) {
+        auto* card = forSlot(slot);
+        if (card == nullptr || !card->stackTab().isVisible()) return;
+        if (slot != VoiceControls::sidechainSlot) selectVoice(slot, false);
+        showControls(slot);
+        revealTab(*card);
+    }
+    void showControls(int slot) {
+        if (slot == openSlot) return;
+        if (auto* card = forSlot(openSlot)) { card->setVisible(false); card->setSelected(false); }
+        openSlot = slot;
+        if (auto* card = forSlot(openSlot)) { card->setVisible(true); card->setSelected(true); }
+        collapse.setEnabled(openSlot != noSlot);
+        layoutChanged();
+    }
+    void layoutChanged() {
+        if (onPreferredHeightChanged) onPreferredHeightChanged();
+        resized();
+    }
+    void revealTab(VoiceControls& card) {
+        const auto bounds = card.stackTab().getBounds();
+        const int x = viewport.getViewPositionX();
+        const int viewWidth = viewport.getViewArea().getWidth();
+        if (bounds.getX() < x) viewport.setViewPosition(bounds.getX(), 0);
+        else if (bounds.getRight() > x + viewWidth) viewport.setViewPosition(bounds.getRight() - viewWidth, 0);
     }
     Processor& owner;
-    size_t selectedSlot = 0;
-    juce::TextButton reset, add;
+    int selectedSlot = VoiceControls::leadSlot, openSlot = noSlot;
+    juce::TextButton reset, add, collapse;
     VoiceMonitor monitor;
-    juce::Component cardArea;
+    juce::Component tabs;
     PassiveViewport viewport;
     VoiceControls lead, sidechain;
     std::array<std::unique_ptr<VoiceControls>, 8> cards;
