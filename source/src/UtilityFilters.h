@@ -167,7 +167,7 @@ public:
     void reset() noexcept {
         clearFilters();
         initialized_ = false; reduction_ = 0; hold_ = 0;
-        gain_ = 1; monoAmount_ = 0; last_ = {}; bridge_ = {}; bridgeAmount_ = 0; mode_ = -1;
+        gain_ = targetGain_ = 1; gateMatchEligible_ = false; monoAmount_ = 0; last_ = {}; bridge_ = {}; bridgeAmount_ = 0; mode_ = -1;
     }
     std::array<float, 2> process(float left, float right, const UtilitySettings& settings) noexcept {
         using namespace utility_detail;
@@ -182,7 +182,7 @@ public:
         if (kind_ == UtilityKind::gain) {
             // Smooth linear gain to reach true mute, not an asymptotic dB floor.
             const double targetDb = parameter(settings, P::gainDb);
-            const double target = targetDb <= -120 ? 0 : db(targetDb);
+            const double target = targetGain_ = targetDb <= -120 ? 0 : db(targetDb);
             gain_ = initialized_ ? gain_ + step_ * (target - gain_) : target;
             if (target == 0 && gain_ < 1.e-12) gain_ = 0;
             for (auto& x : y) x *= gain_;
@@ -207,6 +207,7 @@ public:
             double target = std::min(get(P::gateRange), std::max(0., (get(P::gateThreshold)-level)*(get(P::gateRatio)-1)));
             if (level >= get(P::gateThreshold)) hold_ = get(P::gateHold)*sr_*.001;
             else if (hold_ > 0) { hold_ -= 1; target = 0; }
+            gateMatchEligible_ = target == 0 && reduction_ < .1;
             const double ms = target < reduction_ ? get(P::gateAttack) : get(P::gateRelease);
             reduction_ += (1-std::exp(-1./(ms*.001*sr_)))*(target-reduction_);
             for (auto& x : y) x *= db(-reduction_);
@@ -235,6 +236,8 @@ public:
         last_ = {{safe(y[0]), safe(y[1])}};
         return {{output(last_[0]), output(last_[1])}};
     }
+    double targetGain() const noexcept { return targetGain_; }
+    bool gateMatchEligible() const noexcept { return gateMatchEligible_; }
     float gainReductionDb() const noexcept { return kind_ == UtilityKind::gate ? static_cast<float>(reduction_) : 0.f; }
     // AUDIO thread only: small bounded value copy, never a GUI getter.
     UtilityDynamicsSnapshot dynamicsSnapshot() const noexcept {
@@ -326,6 +329,7 @@ public:
     }
 private:
     using P = UtilityParameter;
+    bool gateMatchEligible_ = false;
     double get(P p) const noexcept { return v_[static_cast<std::size_t>(p)]; }
     void clearFilters() noexcept {
         svf_ = {}; vital_.reset();
@@ -338,7 +342,7 @@ private:
     std::array<double, 3> switches_{};
     std::array<std::array<utility_detail::SVF, 3>, 2> svf_{};
     vital_filter::Filter vital_;
-    double reduction_ = 0, hold_ = 0, gain_ = 1, bridgeAmount_ = 0, monoAmount_ = 0;
+    double reduction_ = 0, hold_ = 0, gain_ = 1, targetGain_ = 1, bridgeAmount_ = 0, monoAmount_ = 0;
     std::array<double, 2> last_{}, bridge_{};
 };
 } // namespace vocalstack

@@ -297,6 +297,7 @@ void VocalEngine::reset(const Settings& requested) {
             delay.clear();
     if (latencySamples != 0) articulationDelay.clear();
     routing.reset();
+    masterMatch.prepare(rate);
     snapshots = {};
     leadState = {true, settings.leadSettings.enabled, leadMotion.controls.pan, 0, 0,
         leadMotion.controls.delayMs, 0, leadMotion.controls.gainDb, 0};
@@ -321,6 +322,13 @@ RoutingGrainSnapshot VocalEngine::grainSnapshot() const noexcept {
     return routing.grainSnapshot();
 }
 
+std::array<uint64_t, 16> VocalEngine::fxVolumeMatchSnapshots() noexcept {
+    RoutingControls controls;
+    controls.volumeMatchEnabled = targets.fxVolumeMatch;
+    controls.volumeMatchRequests = targets.fxVolumeMatchRequests;
+    return routing.volumeMatchSnapshots(controls);
+}
+
 Meters VocalEngine::meters() const noexcept {
     Meters result;
     result.inputChannels = inChannels;
@@ -342,6 +350,7 @@ void VocalEngine::resetMeters() noexcept {
 void VocalEngine::updateControls(const Settings& settings, bool hostBypass) {
     targets = boundedSettings(settings);
     targets.bypass = targets.bypass || hostBypass;
+    masterMatch.configure(targets.masterGainMatch, targets.masterGainMatchRequest);
 }
 
 bool VocalEngine::voiceRequested(size_t index, const VoiceSettings& voice, bool mainMixActive) const noexcept {
@@ -719,6 +728,9 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
     // rebuild or module reset is needed for live FX automation.
     routingControls.fxSettings = targets.fxSettings;
     routingControls.fxAutomation = targets.fxAutomation;
+    routingControls.volumeMatchEnabled = targets.fxVolumeMatch;
+    routingControls.volumeMatchRequests = targets.fxVolumeMatchRequests;
+    routingControls.matchCanLearn = !targets.bypass;
     routingControls.monitorWetEnabled = !targets.bypass;
     routingControls.localMix = targets.localMix;
     routingControls.localMixAutomation = targets.localMixAutomation;
@@ -856,10 +868,25 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
         const float left = routed.left, right = routed.right;
         globalMix = mix(globalMix, targets.globalMix, parameterStep);
         if (std::abs(globalMix - targets.globalMix) < 0.00001f) globalMix = targets.globalMix;
-        const float wetLeft = globalMix == 0 ? finalDry[0]
+        float wetLeft = globalMix == 0 ? finalDry[0]
             : globalMix == 1 ? left * outputGain : mix(finalDry[0], left * outputGain, globalMix);
-        const float wetRight = globalMix == 0 ? finalDry[1]
+        float wetRight = globalMix == 0 ? finalDry[1]
             : globalMix == 1 ? right * outputGain : mix(finalDry[1], right * outputGain, globalMix);
+        if (targets.masterGainMatch || masterMatch.isRamping()) {
+            // Compare to latency-aligned main input and to the actual output
+            // layout (including mono fold-down), before master trim and bypass.
+            const float mono = outChannels == 1 ? .5f * (wetLeft + wetRight) : 0.f;
+            const float dryMono = outChannels == 1 ? .5f * (finalDry[0] + finalDry[1]) : 0.f;
+            const float trim = masterMatch.process(outChannels == 1 ? dryMono : finalDry[0],
+                outChannels == 1 ? dryMono : finalDry[1], outChannels == 1 ? mono : wetLeft,
+                outChannels == 1 ? mono : wetRight, targets.masterGainMatch,
+                !targets.bypass && controls.bypass == 0.f && globalMix > 0.f, FixedVolumeMatch::Profile::diffuse);
+            if (trim != 1.f) {
+                constexpr double limit = std::numeric_limits<float>::max();
+                wetLeft = float(std::clamp(double(wetLeft) * trim, -limit, limit));
+                wetRight = float(std::clamp(double(wetRight) * trim, -limit, limit));
+            }
+        }
         // Whole-plugin bypass remains untouched, independent of saved global Mix.
         const float finalLeft = controls.bypass == 1.0f ? finalDry[0]
             : mix(wetLeft, finalDry[0], controls.bypass);

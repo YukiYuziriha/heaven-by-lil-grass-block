@@ -26,6 +26,10 @@ struct Settings {
     bool bypass = false;
     float outputGainDb = 0.0f;
     bool advanced = false;
+    bool masterGainMatch = false;
+    uint64_t masterGainMatchRequest = 0;
+    std::array<bool, 16> fxVolumeMatch{};
+    std::array<uint64_t, 16> fxVolumeMatchRequests{};
     std::array<VoiceSettings, 8> voiceSettings = basicVoiceSettings(0.35f);
     bool choraleOn = false;
     float choraleMix = 0.25f, choraleMotion = 0.35f;
@@ -80,6 +84,8 @@ public:
     double tailSeconds() const noexcept {
         return (latencySamples + routingReserve + maxDoubleDelay) / rate + routing.tailSeconds();
     }
+    uint64_t masterGainMatchSnapshot() const noexcept { return masterMatch.packedSnapshot(); }
+    std::array<uint64_t, 16> fxVolumeMatchSnapshots() noexcept;
     Meters meters() const noexcept;
     void resetMeters() noexcept;
     // Off audio, one serialized control caller. prepare must have completed.
@@ -177,6 +183,7 @@ private:
     double rate = 48000.0;
     int inChannels = 1, outChannels = 2, latencySamples = 0, maxDoubleDelay = 0, untilUpdate = 0;
     Settings targets{};
+    FixedVolumeMatch masterMatch;
     Motion controls{};
     float parameterStep = 0, rmsStep = 0, gainDownStep = 0, gainUpStep = 0;
     float activityStep = 0, energyStep = 0, matchDownStep = 0, matchUpStep = 0;

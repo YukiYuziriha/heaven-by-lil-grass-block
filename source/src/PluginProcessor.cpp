@@ -400,6 +400,10 @@ State::ParameterLayout Processor::makeParameters() {
                         juce::AudioParameterFloatAttributes{}.withLabel(d.unit)));
                 } else appendDescriptor(id, prefix + " " + d.label, d);
             }
+    for (size_t slot = 0; slot < 16; ++slot)
+        layout.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{fxVolumeMatchParameterId(slot), 1},
+            slot == 0 ? juce::String("Chorale Volume Match") : "FX " + juce::String(int(slot)) + " Volume Match", false));
+    layout.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{masterGainMatchParameterId, 1}, "Gain Match", false));
     return layout;
 }
 
@@ -479,6 +483,12 @@ Settings Processor::settingsFromValues(const std::array<float, parameterIds.size
     };
     result.leadSettings = voiceCard(leadParameterStart);
     result.sidechainSettings = voiceCard(sidechainParameterStart);
+    result.masterGainMatchRequest = masterMatch.request.load(std::memory_order_acquire);
+    result.masterGainMatch = value(masterGainMatchParameterIndex) >= .5f;
+    for (size_t slot = 0; slot < fxMatches.size(); ++slot) {
+        result.fxVolumeMatchRequests[slot] = fxMatches[slot].request.load(std::memory_order_acquire);
+        result.fxVolumeMatch[slot] = value(fxVolumeMatchParameterStart + slot) >= .5f;
+    }
     return result;
 }
 
@@ -661,6 +671,10 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
         spectralBridge.publish(engine.spectralSnapshots());
     voiceBridge.publish(engine.voiceSnapshots());
     voiceBridge.publishLead(engine.leadSnapshot());
+    const auto matchSnapshots = engine.fxVolumeMatchSnapshots();
+    for (size_t slot = 0; slot < fxMatches.size(); ++slot)
+        fxMatches[slot].published.store(matchSnapshots[slot], std::memory_order_release);
+    masterMatch.published.store(engine.masterGainMatchSnapshot(), std::memory_order_release);
     metering.publish(engine.meters());
 }
 
@@ -678,6 +692,45 @@ void Processor::releaseFxMonitor(size_t slot) { fxMonitor.release(slot); }
 bool Processor::readFxMonitor(size_t slot, FxMonitorFrame& out) const {
     return fxMonitor.read(slot, out);
 }
+
+void Processor::MatchBridge::send(float seed) noexcept {
+    auto previous = request.load(std::memory_order_relaxed);
+    while (!request.compare_exchange_weak(previous, volume_match::command(previous, seed),
+           std::memory_order_release, std::memory_order_relaxed)) {}
+}
+
+VolumeMatchSnapshot Processor::MatchBridge::read(bool enabled) const noexcept {
+    const auto requested = request.load(std::memory_order_acquire);
+    const auto state = published.load(std::memory_order_acquire);
+    auto snapshot = volume_match::unpack(state);
+    if ((requested >> 32) != (state >> 35)) {
+        const float seed = volume_match::payload(requested);
+        if (!std::isnan(seed)) {
+            snapshot.hasTrim = std::isfinite(seed);
+            snapshot.trimDb = snapshot.hasTrim ? seed : 0.f;
+        }
+        snapshot.status = std::isfinite(seed) ? VolumeMatchStatus::matched : VolumeMatchStatus::learning;
+    }
+    if (!enabled) snapshot.status = VolumeMatchStatus::off;
+    else if (snapshot.status == VolumeMatchStatus::off)
+        snapshot.status = snapshot.hasTrim ? VolumeMatchStatus::matched : VolumeMatchStatus::learning;
+    return snapshot;
+}
+
+VolumeMatchSnapshot Processor::getFxVolumeMatchSnapshot(size_t slot) const noexcept {
+    return slot < fxMatches.size() ? fxMatches[slot].read(values[fxVolumeMatchParameterStart + slot]->load() >= .5f)
+                                   : VolumeMatchSnapshot{};
+}
+
+VolumeMatchSnapshot Processor::getMasterGainMatchSnapshot() const noexcept {
+    return masterMatch.read(values[masterGainMatchParameterIndex]->load() >= .5f);
+}
+
+void Processor::requestFxVolumeMatchRelearn(size_t slot) noexcept {
+    if (slot < fxMatches.size()) fxMatches[slot].send(volume_match::relearn);
+}
+
+void Processor::requestMasterGainMatchRelearn() noexcept { masterMatch.send(volume_match::relearn); }
 
 Meters Processor::getMeters() const {
     return metering.snapshot();
@@ -719,6 +772,13 @@ juce::ValueTree Processor::copyState() {
     state.setProperty("advancedVisible", isAdvancedVisible(), nullptr);
     state.setProperty("advancedInitialized", advancedInitialized.load(std::memory_order_relaxed), nullptr);
     state.setProperty("fxSlotLineage", fxSlotLineage, nullptr);
+    const auto saveTrim = [&](juce::Identifier key, VolumeMatchSnapshot snapshot) {
+        if (snapshot.hasTrim) state.setProperty(key, snapshot.trimDb, nullptr);
+        else state.removeProperty(key, nullptr);
+    };
+    saveTrim("masterGainMatchTrimDb", getMasterGainMatchSnapshot());
+    for (size_t slot = 0; slot < fxMatches.size(); ++slot)
+        saveTrim(juce::String(fxVolumeMatchParameterId(slot)) + "TrimDb", getFxVolumeMatchSnapshot(slot));
     for (size_t slot = 1; slot < fxSlotOwners.size(); ++slot) {
         const juce::Identifier key("fxSlotOwner" + juce::String(int(slot)));
         const auto& owner = fxSlotOwners[slot];
@@ -1028,7 +1088,7 @@ bool Processor::restoreState(const juce::XmlElement& xml) {
                     if (node.type == NodeType::spatialEq && routingFxSlot(node.id) == int(slot))
                         initial = float(processorRouting::spatialEqSlopeIndex(float(node.spatialEq.bands[band].slopeDbPerOctave)));
             }
-            if (i >= spatialEqDynamicParameterStart) {
+            if (i >= spatialEqDynamicParameterStart && i < fxVolumeMatchParameterStart) {
                 const auto offset = i - spatialEqDynamicParameterStart;
                 const auto slot = 1 + offset / spatialEqDynamicParametersPerSlot;
                 const auto band = (offset % spatialEqDynamicParametersPerSlot) / spatialEqDynamicFieldsPerBand;
@@ -1049,6 +1109,14 @@ bool Processor::restoreState(const juce::XmlElement& xml) {
     const double motion = double(restored.getProperty("motionPercent", 3.0));
     motionPercent.store(std::isfinite(motion) ? std::clamp(motion, 0.0, 100.0) : 3.0, std::memory_order_relaxed);
     advancedVisible.store(static_cast<bool>(restored.getProperty("advancedVisible", false)), std::memory_order_relaxed);
+    const auto loadTrim = [&](const juce::Identifier& key) {
+        const auto db = float(restored.getProperty(key, volume_match::clear));
+        return std::isfinite(db) && db >= -volume_match::maximumCutDb && db <= volume_match::maximumBoostDb
+            ? db : volume_match::clear;
+    };
+    masterMatch.send(loadTrim("masterGainMatchTrimDb"));
+    for (size_t slot = 0; slot < fxMatches.size(); ++slot)
+        fxMatches[slot].send(loadTrim(juce::String(fxVolumeMatchParameterId(slot)) + "TrimDb"));
     parameters.replaceState(restored);
     advancedInitialized.store(initialized, std::memory_order_relaxed);
     // Pre-blend patches (including generated factory graphs) opt into a safe
@@ -1165,6 +1233,8 @@ void Processor::resetParameters() {
             parameter->setValueNotifyingHost(parameter->getDefaultValue());
             parameter->endChangeGesture();
         }
+        masterMatch.send(volume_match::clear);
+        for (auto& match : fxMatches) match.send(volume_match::clear);
         routingLayout = juce::ValueTree("RoutingLayout");
         juce::String error;
         setModulationState({}, error);
@@ -1493,6 +1563,7 @@ bool Processor::setRoutingGraphImpl(const Graph& graph, juce::String& error, con
             error = "The patch has been reloaded; its previous Routing history cannot be applied.";
             return false;
         }
+        const auto previousOwners = fxSlotOwners;
         const auto previous = qualitySnapshot(routingDraft);
         accepted = setRoutingGraphLocked(graph, error, historyRevision != nullptr);
         requestActivation = accepted && restartPending;
@@ -1511,6 +1582,10 @@ bool Processor::setRoutingGraphImpl(const Graph& graph, juce::String& error, con
                 const auto old = std::find_if(previous.nodes.begin(), previous.nodes.end(),
                     [&](const RoutingNode& n) { return n.id == node.id && n.type == node.type; });
                 const auto slot = size_t(processorRouting::fxSlot(node.id));
+                if (slot > 0 && fxSlotOwners[slot].identity != previousOwners[slot].identity) {
+                    fxMatches[slot].send(volume_match::clear);
+                    setParameterValue(fxVolumeMatchParameterId(slot), 0.f);
+                }
                 // Restoring the reserved Chorale does not initialize a new
                 // identity. Leave its dormant host parameter values intact.
                 if (slot == 0 && old == previous.nodes.end()) continue;
@@ -1723,6 +1798,7 @@ bool Processor::setModulationState(const ModulationState& state, juce::String& e
         for (size_t i = 0; i < plan.modulatorCount; ++i) if (plan.modulators[i].id == a.modulatorId) source = i;
         for (size_t i = 0; i < parameterIds.size(); ++i) if (a.targetParameterId == parameterIds[i]) target = i;
         if (source == plan.modulatorCount || target == parameterIds.size()) return fail("Unknown modulation source or parameter ID");
+        if (target >= fxVolumeMatchParameterStart) return fail("Match switches are host automation only, not modulation targets");
         if (target >= spatialEqParameterStart) return fail("Spatial EQ controls are host automation only, not modulation targets");
         if (target >= sidechainBlendParameterIndex) return fail("Sidechain controls are host automation only, not modulation targets");
         if (target >= vocalGlitchParameterStart) return fail("Vocal Glitch controls are host automation only, not modulation targets");
