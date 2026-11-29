@@ -439,7 +439,7 @@ public:
     int preferredHeightForWidth(int width) const {
         using namespace voiceLayout;
         const int rowHeight = expanded ? bodyHeight : tabHeight;
-        const int viewportWidth = expanded ? width : fixedSectionWidth(width);
+        const int viewportWidth = fixedSectionWidth(width);
         return headerHeight + rowHeight + (rowWidth() > viewportWidth ? scrollbarMetrics::voiceStrip : 0);
     }
     void resized() override {
@@ -456,7 +456,7 @@ public:
         area.removeFromTop(gap);
         monitor.setBounds(area.removeFromTop(monitorHeight).withX(headerX).withWidth(fixedWidth));
         area.removeFromTop(gap);
-        viewport.setBounds(expanded ? area : area.withX(headerX).withWidth(fixedWidth));
+        viewport.setBounds(area.withX(headerX).withWidth(fixedWidth));
         const int width = rowWidth();
         const int height = expanded ? bodyHeight : tabHeight;
         int x = 0;

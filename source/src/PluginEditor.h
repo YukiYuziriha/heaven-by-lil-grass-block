@@ -66,6 +66,7 @@ private:
     void openView(View);
     void openRouting();
     void drawCanvas(juce::Graphics&);
+    void restoreViewWindow();
     void rememberWindow();
     void revealParameter(const juce::String&);
     bool keyPressed(const juce::KeyPress&) override;
@@ -89,6 +90,7 @@ private:
     PassiveViewport stackViewport;
 
     bool restoringWindow = true;
+    juce::Point<int> lastWindowSize;
 
     std::array<ModulationSlider, knobParameterIds.size()> knobs;
     ParameterKnob globalMix;

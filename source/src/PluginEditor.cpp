@@ -55,6 +55,12 @@ constexpr std::array<const char*, 4> controlCaptions{"", "GENERATED TAKES", "PIT
 constexpr int knobLabelWidth = 100, leadStackLabelPadding = 4;
 constexpr int canvasInset = 18, sidechainLabelHeight = 24, fxOnlyRackY = 76;
 constexpr int headerButtonY = 25, headerButtonHeight = 28;
+constexpr int minWindowHeight = 560, maxWindowHeight = 2200, maxRoutingWidth = 2400;
+
+int stackWindowHeight(const ValueTree& layout) {
+    return jlimit(minWindowHeight, maxWindowHeight, int(layout.getProperty("stackEditorHeight",
+        layout.getProperty("editorHeight", defaultWindowHeight))));
+}
 constexpr uint32_t night = 0x090d17, outline = 0x2b3a53;
 constexpr uint32_t signPink = 0xff4ca0, signCyan = 0x64f5e3, signYellow = 0xf8de6b;
 
@@ -138,8 +144,6 @@ Editor::Editor(Processor& processor)
         syncDrawer();
     };
     setResizable(true, true);
-    setResizeLimits(940, 560, 2400, 2200);
-    const auto savedLayout = owner.getRoutingLayout();
 
     layoutCanvas.addAndMakeVisible(motion);
     motion.setComponentID("decorativeMotion");
@@ -286,8 +290,7 @@ Editor::Editor(Processor& processor)
     meterPanel.setMeters(owner.getMeters());
     syncDrawer();
     applyTheme();
-    setSize(juce::jlimit(940, 2400, int(savedLayout.getProperty("editorWidth", editorWidth))),
-            juce::jlimit(560, 2200, int(savedLayout.getProperty("editorHeight", defaultWindowHeight))));
+    restoreViewWindow();
     restoringWindow = false;
     bypassUiLink = std::make_unique<ParameterAttachment>(*owner.parameters.getParameter("bypass"),
         [this](float value) { updateBypassControls(value); }, nullptr);
@@ -311,9 +314,11 @@ Editor::~Editor() {
 
 void Editor::openView(View next) {
     if (view == next) return;
+    rememberWindow();
     if (next == View::fxOnly && owner.modulationAssignmentId() != 0) owner.endModulationAssignment();
     view = next;
     stackViewport.setViewPosition(0, 0);
+    restoreViewWindow();
     syncDrawer();
 }
 
@@ -661,13 +666,45 @@ void Editor::revealParameter(const String& id) {
     leaveKeyboardToHost(revealBubble);
 }
 
+void Editor::restoreViewWindow() {
+    const ScopedValueSetter<bool> restoring(restoringWindow, true);
+    const auto layout = owner.getRoutingLayout();
+    const int stackHeight = stackWindowHeight(layout);
+    const bool routing = view == View::routing;
+    const int minHeight = routing ? stackHeight : minWindowHeight;
+    const int maxWidth = routing ? maxRoutingWidth : editorWidth;
+    const int width = routing ? jlimit(editorWidth, maxWidth, int(layout.getProperty("routingEditorWidth",
+        layout.getProperty("editorWidth", editorWidth)))) : editorWidth;
+    const int height = view == View::stack ? stackHeight : jlimit(minHeight, maxWindowHeight,
+        int(routing ? layout.getProperty("routingEditorHeight", layout.getProperty("editorHeight", defaultWindowHeight))
+                    : layout.getProperty("fxOnlyEditorHeight", layout.getProperty("editorHeight", minWindowHeight))));
+    setResizeLimits(editorWidth, minHeight, maxWidth, maxWindowHeight);
+    setSize(width, height);
+    // A size clamped on entry (for example by Stack's height) isn't a user preference.
+    lastWindowSize = {getWidth(), getHeight()};
+}
+
 void Editor::rememberWindow() {
     if (restoringWindow || getWidth() <= 0 || getHeight() <= 0) return;
-    auto tree = owner.getRoutingLayout();
-    if (int(tree.getProperty("editorWidth")) == getWidth() && int(tree.getProperty("editorHeight")) == getHeight()) return;
-    tree.setProperty("editorWidth", getWidth(), nullptr);
-    tree.setProperty("editorHeight", getHeight(), nullptr);
-    owner.setRoutingLayout(tree);
+    const Point<int> size{getWidth(), getHeight()};
+    if (size == lastWindowSize) return;
+    auto layout = owner.getRoutingLayout();
+    bool changed = false;
+    const auto save = [&](const Identifier& key, int value) {
+        if (layout.hasProperty(key) && int(layout.getProperty(key)) == value) return;
+        layout.setProperty(key, value, nullptr);
+        changed = true;
+    };
+    if (view == View::routing && size.x != lastWindowSize.x)
+        save("routingEditorWidth", jlimit(editorWidth, maxRoutingWidth, size.x));
+    if (size.y != lastWindowSize.y) {
+        const auto* key = view == View::stack ? "stackEditorHeight"
+                         : view == View::routing ? "routingEditorHeight" : "fxOnlyEditorHeight";
+        save(key, jlimit(view == View::routing ? stackWindowHeight(layout) : minWindowHeight,
+                         maxWindowHeight, size.y));
+    }
+    lastWindowSize = size;
+    if (changed) owner.setRoutingLayout(layout);
 }
 
 bool Editor::keyPressed(const KeyPress& key) {

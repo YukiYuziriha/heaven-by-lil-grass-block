@@ -1,13 +1,13 @@
 {
-  "base_commit_not_producing_revision": "1e512dc2e5c1beb7aa24da221cd7a133bd4615b7",
+  "base_commit_not_producing_revision": "6a55dc732c15a4b4bf5492d1edd9ae23ebc6a490",
   "build_directory": "source/build",
   "build_exit_code": 0,
-  "build_log": "source/build/heaven-1162-build.utf8.log",
-  "build_log_sha256": "6e4382a0d6ced4a3ef2165f10c121cb7aaf7f2be7c2b4cb28c009b944eb18efe",
-  "observed_utc": "2026-11-29T13:27:11.716713+00:00",
+  "build_log": "source/build/heaven-1163-build.utf8.log",
+  "build_log_sha256": "5839b4bf716574a7a743c4293bc5aa77ab9e1f6970e81c7ea834d509193446dc",
+  "observed_utc": "2026-11-29T13:36:11.130200+00:00",
   "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "435fee972e9f32479d10c8660c95e23cd5aff62662ae701f2bdff795607ec0b1",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "e23934e5c63c191fea6e99508eddb40271eb3b7c5958aded4a2b8fd03e9c72e1"
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "073fba66e32df88564f6ba83f2a3fc6a0e6ac483e66b5f035c70b277d09708da",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "c39faedf50a42e5094a7a88ce662a67c33535c9b7719cae7f7e310b5ac9c4105"
   },
   "source_inputs_sha256": {
     "ThirdParty/CLAP-Helpers.txt": "da7cee3f00825d45db7cad8e0c65abf150faad60f4acb0ab46137887ba536abe",
@@ -51,7 +51,7 @@
     "ThirdParty/Vital/src/synthesis/framework/utils.h": "03ab20657db95414fe8f4710413921cd0af6bf9cc06dc081d9ec054c4c5ebd74",
     "ThirdParty/Vital/src/synthesis/lookups/lookup_table.h": "f9a517b8a4443722f3b48557ac2178a204cec1f4f910525e7e313d956e882de4",
     "ThirdParty/Vital/src/synthesis/lookups/memory.h": "a74ac243b4b1a6c2b114c203ef247eb018b9bef61eec7d30d28eaf4343935b97",
-    "source/CMakeLists.txt": "3fe5fbe6ea8e282a932afb4731ebbd34d70988981362cc2ab62fba45acf862e4",
+    "source/CMakeLists.txt": "d47d0efef6f77e362bd06eb48b5a96fe38ec240f82482089fa9d3cebfc7a92be",
     "source/assets/OxaniumMedium.ttf": "d0676de4894cd22591b4bb538dae5b8e06c44e0fb943300a7cff3945fe643689",
     "source/assets/OxaniumSemiBold.ttf": "e2d77ec4ee67b0152166adf5d6393360550a012c2066e0d4589053e14a733cdc",
     "source/assets/PixelifySans.ttf": "9ba86cd010a4de309d263ceff8e8044092c9db7efda869620cb9ff1c4389e8a5",
@@ -68,7 +68,7 @@
     "source/src/CreativeEffectPanel.h": "43ca9a81328755eb4d584d804a6d220b43dd3b6e680a226d03bd85739730c5b0",
     "source/src/CreativeEffectVisual.h": "fcf0f7544e138e7b2b073ed66ed22f9fabf2ac116b033f000cc5e622e305c18c",
     "source/src/CreativeEffects.h": "251d69c6b12e498cf3b5afb3bf08fb879199b9acee9e8cb6a3a85c4b35b83ea2",
-    "source/src/DoublerPanel.h": "3c6d8c19b34ab8400070893f496e9105c72ca48b16dc884aa33475771a1162d0",
+    "source/src/DoublerPanel.h": "1a2becb3295c3efe11e7ec1acf6e1475d2dfa7bb2dd58029dda63d6c18ac9e7b",
     "source/src/DoublerSettings.h": "e31bbf325e64fe62c51e8e72b62e47ee0b460d286d7e0a0352d5f8e43c4c32a8",
     "source/src/Equalizer.h": "89b3a2c66e16bf04003f02afb0e517e3fd6adb4e92a61c2582cdbed6884346c2",
     "source/src/ExpandedFactoryPresets.h": "c9c555345859631aeab7328393557623b55da6ad6c538e6f1ea9a743331c96b8",
@@ -88,8 +88,8 @@
     "source/src/ModulationUI.h": "f5dd6902e0bb6b33f34c7017f182792a168016a6d7dabd0c0310f10f77727cdd",
     "source/src/Multiband.h": "ec956049c3abbd502f09f9ed23230721e66976ce310483b5095310e7d4969d99",
     "source/src/ParameterKnob.h": "36662fa77aa820d6df21820ed353b4d790bc9c3b298fc811a1f09d619efa63fa",
-    "source/src/PluginEditor.cpp": "0b9a2597cce87db47ea4c6adc35121c9c3dcf5ef9e327078f5b253b2a6bac8c4",
-    "source/src/PluginEditor.h": "4d708374f6d92def9308f70fffe3c87bc100b72f0f18e45783cacef51a75dcf2",
+    "source/src/PluginEditor.cpp": "530c5af4403330698f5b92de05f64a36c2330c8303dbfb547a745f6a79e572bb",
+    "source/src/PluginEditor.h": "a51ab2a0a029be77a24da49dd15b91f0a104e7a72d2458d172cbd77677e5db66",
     "source/src/PluginProcessor.cpp": "b809fff87868dcc4034634d2855a4f14878a264ad965dafd43170c22d73ea12b",
     "source/src/PluginProcessor.h": "3f58068f8e15760d63ecd0d708e0e0a4bb1df5fae70d2cc8b1b7ef15c07deaa0",
     "source/src/PresetManager.h": "f1718ac868b736287bd73b1c7fd6603d40c0de7433036b5d612042026eb1a917",
@@ -122,5 +122,5 @@
     "source/src/WetPinConnections.h": "3bec2e7ba70a73d3ac3da1d5b32e72c7bc2229f0956a05b38042e5c6b035cfe4"
   },
   "source_mode": "uncommitted-working-tree",
-  "version": "1.16.2"
+  "version": "1.16.3"
 }
