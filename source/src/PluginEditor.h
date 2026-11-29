@@ -109,7 +109,7 @@ private:
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, knobParameterIds.size()> knobLinks;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>, switchParameterIds.size()> switchLinks;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> sidechainLink;
-    std::unique_ptr<juce::ParameterAttachment> bypassUiLink;
+    std::unique_ptr<juce::ParameterAttachment> bypassUiLink, sidechainOnUiLink;
     juce::TooltipWindow tips{this, 530};
     juce::BubbleMessageComponent revealBubble;
     MeterPanel meterPanel;

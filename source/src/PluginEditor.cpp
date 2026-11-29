@@ -292,6 +292,8 @@ Editor::Editor(Processor& processor)
     bypassUiLink = std::make_unique<ParameterAttachment>(*owner.parameters.getParameter("bypass"),
         [this](float value) { updateBypassControls(value); }, nullptr);
     bypassUiLink->sendInitialUpdate();
+    sidechainOnUiLink = std::make_unique<ParameterAttachment>(*owner.parameters.getParameter(sidechainParameterIds[0]),
+        [this](float) { if (view == View::stack) syncSidechain(true); }, nullptr);
     timerCallback();
     startTimerHz(30);
 }
@@ -301,6 +303,7 @@ Editor::~Editor() {
     motion.setLookAndFeel(nullptr);
 
     bypassUiLink.reset();
+    sidechainOnUiLink.reset();
     rememberWindow();
     tips.setLookAndFeel(nullptr);
     setLookAndFeel(nullptr);
@@ -544,7 +547,8 @@ void Editor::syncSidechain(bool force) {
             String ignored;
             if (owner.ensureSidechainBlend(ignored)) graph = owner.getRoutingGraph();
         }
-        available = hasUsableSidechainBlend(graph) && !owner.routingRestartPending();
+        const bool cardOn = owner.parameters.getRawParameterValue(sidechainParameterIds[0])->load() >= 0.5f;
+        available = cardOn && hasUsableSidechainBlend(graph) && !owner.routingRestartPending();
     }
     if (available != sidechainBlend.isEnabled()) updateSidechainAppearance(available);
 }

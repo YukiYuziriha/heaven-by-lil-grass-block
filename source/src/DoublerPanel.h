@@ -92,7 +92,7 @@ private:
 };
 } // namespace detail
 
-// Lead and Sidechain are fixed cards; slots 0..7 retain their existing host parameter IDs.
+// Lead and Sidechain have dedicated parameter IDs; generated slots 0..7 keep theirs.
 class VoiceControls final : public juce::Component {
     class SelectionClicks final : public juce::MouseListener {
     public:
@@ -174,7 +174,7 @@ class VoiceControls final : public juce::Component {
             if (isStack()) {
                 if (enabled.getParentComponent() == this) {
                     auto switchArea = header.withTrimmedLeft(108);
-                    enabled.setBounds(switchArea.removeFromLeft(isSidechain() ? 76 : 44));
+                    enabled.setBounds(switchArea.removeFromLeft(44));
                 }
                 if (voiceSlot >= 2) remove.setBounds(getWidth() - 58, 35, 50, 18);
             } else {
@@ -186,15 +186,15 @@ class VoiceControls final : public juce::Component {
             area.removeFromTop(5);
             std::array<ParameterKnob*, 8> controls{&pitch, fields[3].get(), fields[4].get(), fields[0].get(),
                 fields[1].get(), fields[2].get(), fields[5].get(), fields[6].get()};
-            const int columns = isStack() || compact ? (isSidechain() ? 3 : 2) : 4;
-            if ((isStack() || compact) && !isSidechain()) area.removeFromTop(14);
+            const int columns = isStack() ? 2 : compact ? (isSidechain() ? 3 : 2) : 4;
+            if (isStack() || (compact && !isSidechain())) area.removeFromTop(14);
             if (stackExtra != nullptr) {
                 auto extra = area.removeFromRight(104);
                 stackExtra->setBounds(extra.withTrimmedLeft(4));
                 area.removeFromRight(6);
             }
             const int width = area.getWidth() / columns;
-            const int height = isStack() ? (isSidechain() ? area.getHeight() / 3 : 54) : 104;
+            const int height = isStack() ? 54 : 104;
             for (size_t i = 0; i < controls.size(); ++i)
                 controls[i]->setBounds(area.getX() + int(i % size_t(columns)) * width,
                     area.getY() + int(i / size_t(columns)) * height, width, height);
@@ -288,8 +288,8 @@ class VoiceControls final : public juce::Component {
             tab.setColour(juce::TextButton::textColourOffId, doublerInactive ? p.muted.withSaturation(0.f) : p.text);
         }
         void updateEnableCaption() {
-            enabled.setButtonText(enabled.getParentComponent() == &tabCell
-                ? (enabled.getToggleState() ? "On" : "Off") : (isSidechain() ? "Process" : "On"));
+            enabled.setButtonText(isSidechain() || enabled.getParentComponent() == &tabCell
+                ? (enabled.getToggleState() ? "On" : "Off") : "On");
         }
         bool isSidechain() const { return voiceSlot == sidechainSlot; }
         bool isStack() const { return controlMode == ControlMode::stackSliders; }
@@ -320,7 +320,7 @@ class VoiceControls final : public juce::Component {
 namespace voiceLayout {
 constexpr int actionsHeight = 26, monitorHeight = 100, tabHeight = 32;
 constexpr int gap = 6, tabWidth = 108, sidechainTabWidth = 142;
-constexpr int voiceCardWidth = 172, fixedCardWidth = 282, cardGap = 8, bodyHeight = 278;
+constexpr int voiceCardWidth = 172, leadCardWidth = 282, cardGap = 8, bodyHeight = 278;
 constexpr int headerHeight = actionsHeight + monitorHeight + 2 * gap;
 constexpr int collapsedHeight = headerHeight + tabHeight;
 }
@@ -395,7 +395,7 @@ public:
             layoutChanged();
             if (sidechainChanged) {
                 using namespace voiceLayout;
-                const int span = expanded ? fixedCardWidth + cardGap : sidechainTabWidth + gap;
+                const int span = expanded ? voiceCardWidth + cardGap : sidechainTabWidth + gap;
                 // Show the new leading card at the start unless it would displace the last reveal.
                 int x = previousViewX == 0 ? 0 : previousViewX + (showSidechain ? span : -span);
                 if (keepReveal && revealedCard->stackTab().isVisible()) {
@@ -471,8 +471,8 @@ public:
                 x += compactWidth + gap;
             }
         };
-        place(sidechain, sidechainTabWidth, fixedCardWidth);
-        place(lead, tabWidth, fixedCardWidth);
+        place(sidechain, sidechainTabWidth, voiceCardWidth);
+        place(lead, tabWidth, leadCardWidth);
         for (auto& card : cards) place(*card, tabWidth, voiceCardWidth);
         row.setSize(width, height);
         if (!expanded) tabs.setBounds(row.getLocalBounds());
@@ -494,8 +494,7 @@ private:
         const int count = regularTabCount();
         const bool hasSidechain = sidechain.stackTab().isVisible();
         if (expanded)
-            return fixedCardWidth + (count - 1) * (voiceCardWidth + cardGap)
-                + (hasSidechain ? fixedCardWidth + cardGap : 0);
+            return leadCardWidth + (count - 1 + int(hasSidechain)) * (voiceCardWidth + cardGap);
         return count * tabWidth + (count - 1) * gap + (hasSidechain ? sidechainTabWidth + gap : 0);
     }
     void install(VoiceControls& card, int slot) {
