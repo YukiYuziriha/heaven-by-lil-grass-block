@@ -297,9 +297,17 @@ inline const auto fxVolumeMatchParameterIdStorage = [] {
 inline const char* fxVolumeMatchParameterId(size_t slot) noexcept {
     return slot < fxVolumeMatchParameterIdStorage.size() ? fxVolumeMatchParameterIdStorage[slot].c_str() : nullptr;
 }
+// Append after all released blocks. The original Utility stride stays fixed.
+inline constexpr size_t autoLevelParameterStart = masterGainMatchParameterIndex + 1;
+static_assert(utilityParameterStart + 15 * legacyUtilityParameterCount == newCreativeParameterStart);
+static_assert(autoLevelParameterStart == 3914 && autoLevelParameterCount == 10);
+inline constexpr size_t utilityParameterIndex(size_t slot, size_t field) noexcept {
+    return field < legacyUtilityParameterCount
+        ? utilityParameterStart + (slot - 1) * legacyUtilityParameterCount + field
+        : autoLevelParameterStart + (slot - 1) * autoLevelParameterCount + field - legacyUtilityParameterCount;
+}
 inline const auto parameterIds = [] {
-    std::array<const char*, masterGainMatchParameterIndex + 1> ids{};
-        static_assert(utilityParameterStart + 15 * utilityParameterCount == newCreativeParameterStart);
+    std::array<const char*, autoLevelParameterStart + 15 * autoLevelParameterCount> ids{};
     for (size_t i = 0; i < legacyParameterIds.size(); ++i) ids[i] = legacyParameterIds[i];
     for (size_t i = 0; i < toneParameterIdStorage.size(); ++i)
         ids[legacyParameterIds.size() + i] = toneParameterIdStorage[i].c_str();
@@ -318,8 +326,9 @@ inline const auto parameterIds = [] {
     for (size_t slot = 1; slot < 16; ++slot)
         for (size_t p = 0; p < creativeParameterCount; ++p)
             ids[creativeParameterIndex(slot, p)] = creativeParameterIdStorage[(slot - 1) * creativeParameterCount + p].c_str();
-    for (size_t i = 0; i < utilityParameterIdStorage.size(); ++i)
-        ids[utilityParameterStart + i] = utilityParameterIdStorage[i].c_str();
+    for (size_t slot = 1; slot < 16; ++slot)
+        for (size_t p = 0; p < utilityParameterCount; ++p)
+            ids[utilityParameterIndex(slot, p)] = utilityParameterIdStorage[(slot - 1) * utilityParameterCount + p].c_str();
     for (size_t i = 0; i < spectralMorphIdStorage.size(); ++i) ids[spectralMorphParameterStart + i] = spectralMorphIdStorage[i].c_str();
     for (size_t i = 0; i < stereoMonoIdStorage.size(); ++i) ids[stereoMonoParameterStart + i] = stereoMonoIdStorage[i].c_str();
     ids[sidechainBlendParameterIndex] = "sidechainBlend";

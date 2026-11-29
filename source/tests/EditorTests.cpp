@@ -86,7 +86,7 @@ void advancedParameterContract() {
     Processor& owner = *ownerStorage;
     const std::array<const char*, 10> originalNames{"Leveler", "Mix", "Human", "Width", "Formant",
         "Leveler Active", "Doubler Active", "Formant Active", "Bypass", "Output"};
-    expect(owner.getParameters().size() == 3914, "Expected 3897 existing controls and 17 appended match switches");
+    expect(owner.getParameters().size() == 4064, "Expected 3914 existing controls and 150 appended Auto Level controls");
     for (size_t slot = 1; slot < 16; ++slot) {
         for (size_t field = 0; field < vocalstack::creativeParameterCount; ++field) {
             const auto expectedIndex = field < 48 ? 1007 + (slot - 1) * 48 + field
@@ -98,7 +98,7 @@ void advancedParameterContract() {
             expect(parameter(owner, vocalstack::creativeParameterId(slot, field)).getParameterIndex() == int(expectedIndex),
                    "Creative host parameter index changed");
         }
-        for (size_t field = 0; field < vocalstack::utilityParameterCount; ++field)
+        for (size_t field = 0; field < vocalstack::legacyUtilityParameterCount; ++field)
             expect(parameter(owner, vocalstack::utilityParameterId(slot, field)).getParameterIndex() == int(1772 + (slot - 1) * 21 + field),
                    "Utility host parameter index changed");
     }
@@ -1007,7 +1007,7 @@ int main(int argc, char** argv) {
         const char* name;
         void (*run)();
     };
-    const std::array<Test, 88> tests{{
+    const Test tests[] = {
                 {"Technical typography fits reserved lanes in all themes", vocalstack::typographyMotionTests::run},
             {"Control layout update, midpoint sliders, inward rings and wide Morph", vocalstack::controlLayoutUpdateTests::run},
             {"Compressor measured four-second gain reduction history", vocalstack::compressorHistoryTests::run},
@@ -1041,6 +1041,7 @@ int main(int argc, char** argv) {
         {"Fixed FX automation slots", fxAutomationRegression},
         {"3D EQ parameters, recall and rendered automation", vocalstack::toneProcessorTests::spatialEq},
         {"3D EQ selected-band controls (offscreen)", vocalstack::toneUiTests::spatialEq},
+        {"3D EQ and Auto Level mixed graph state", vocalstack::toneProcessorTests::spatialEqAndAutoLevelRecall},
         {"3D EQ signed audio through HEAVEN", vocalstack::toneProcessorTests::spatialEqSignedAudio},
         {"3D EQ filter shapes and slopes", vocalstack::toneProcessorTests::spatialEqShapesAndSlopes},
         {"3D EQ internal dynamics audio and recall", vocalstack::toneProcessorTests::spatialEqInternalDynamics},
@@ -1108,7 +1109,7 @@ int main(int argc, char** argv) {
         {"Device editor and PNG", deviceEditor},
         {"Neon editor and PNG", neonEditor},
         {"Spectral editor and PNG", spectralEditor}
-    }};
+    };
     int failures = 0;
     int selected = 0;
     for (const auto& test : tests) {

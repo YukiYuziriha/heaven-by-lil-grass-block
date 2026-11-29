@@ -43,9 +43,9 @@ inline Graph graph(NodeType type) {
 inline void parameterContract() {
     auto processor = std::make_unique<Processor>();
     auto& p = *processor;
-    require(p.getParameters().size() == 3914 && parameterIds.size() == 3914 && creativeParameterStart == 1007
+    require(p.getParameters().size() == 4064 && parameterIds.size() == 4064 && creativeParameterStart == 1007
         && legacyCreativeParameterCount == 48 && creativeParameterCount == 68
-        && utilityParameterStart == 1772 && utilityParameterCount == 21,
+        && utilityParameterStart == 1772 && legacyUtilityParameterCount == 21,
             "Incorrect host count or appended parameter layout");
     std::unordered_set<std::string> unique;
     for (size_t i = 0; i < parameterIds.size(); ++i) {
@@ -69,7 +69,7 @@ inline void parameterContract() {
             require(creativeParameterIndex(slot, f) == index, "Creative host index changed");
             require(creativeParameterId(slot, f) == parameterIds[index], "Creative helper offset");
         }
-        for (size_t f = 0; f < utilityParameterCount; ++f)
+        for (size_t f = 0; f < legacyUtilityParameterCount; ++f)
             require(utilityParameterId(slot, f) == parameterIds[1772 + (slot - 1) * 21 + f], "Utility helper offset");
     }
     constexpr std::array<float, 9> low{0, -24, 0, -24, -24, 0, 2, 20, 20};
@@ -350,6 +350,47 @@ inline void spatialEq() {
     require(recalled.type == NodeType::equalizer && recalled.eq.bands[7].mode == 13, "Recall migrated or modified EQ8");
     near(read(*legacy, eqBandParameterId(1, 7, "Gain")), -9, "Legacy EQ8 gain changed on recall");
     near(read(*legacy, id(7, spatialDepth)), 0, "Legacy state did not default 3D EQ Depth to zero");
+}
+
+inline void spatialEqAndAutoLevelRecall() {
+    static_assert(int(NodeType::spatialEq) == 28 && int(NodeType::autoLevel) == 29);
+    using U = UtilityParameter;
+    auto g = graph(NodeType::spatialEq);
+    g.nodes.insert(g.nodes.begin() + 2, {114, NodeType::autoLevel});
+    g.links = {{1, 100, 0, 0}, {100, 114, 0, 0}, {114, 13, 0, 0}};
+    g.nodes[1].spatialEq.bands[0] = {true, true, SpatialEqShape::Bell, 1000.f, 6.f, 1.f, .25f};
+    g.nodes[2].utility[U::autoLevelOutputTrimDb] = -3.f;
+
+    auto owner = std::make_unique<Processor>();
+    juce::String error;
+    require(owner->setRoutingGraph(g, error), error);
+    const auto depth = spatialEqBandParameterId(1, 0, processorRouting::spatialDepth);
+    const auto trim = utilityParameterId(15, size_t(U::autoLevelOutputTrimDb));
+    near(read(*owner, depth), 25.f, "Mixed graph did not seed 3D EQ Depth");
+    near(read(*owner, trim), -3.f, "Mixed graph did not seed Auto Level Output Trim");
+    write(*owner, depth, 73.f);
+    write(*owner, trim, 2.f);
+
+    juce::MemoryBlock saved;
+    owner->getStateInformation(saved);
+    auto copy = std::make_unique<Processor>();
+    copy->setStateInformation(saved.getData(), int(saved.getSize()));
+    Graph active;
+    require(processorRouting::decode(state(*copy).getChildWithName("ActiveRoutingGraph"), active),
+        "Recalled mixed active graph did not decode");
+    require(active.nodes.size() == g.nodes.size() && active.links.size() == g.links.size(),
+        "Mixed active graph recall changed topology size");
+    for (size_t i = 0; i < g.nodes.size(); ++i)
+        require(active.nodes[i].id == g.nodes[i].id && active.nodes[i].type == g.nodes[i].type,
+            "Mixed active graph recall changed node IDs or types");
+    for (size_t i = 0; i < g.links.size(); ++i) {
+        const auto& a = active.links[i];
+        const auto& b = g.links[i];
+        require(a.source == b.source && a.destination == b.destination
+            && a.inputPin == b.inputPin && a.sourcePin == b.sourcePin, "Mixed active graph recall changed wiring");
+    }
+    near(read(*copy, depth), 73.f, "Mixed state lost 3D EQ Depth automation");
+    near(read(*copy, trim), 2.f, "Mixed state lost Auto Level Output Trim automation");
 }
 
 inline void spatialEqSignedAudio() {

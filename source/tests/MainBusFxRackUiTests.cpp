@@ -631,7 +631,8 @@ void tabbedInspectorsAndScreenshots(Processor& owner, const juce::File& output) 
     auto graph = defaultGraph();
     const std::array types{NodeType::granular, NodeType::reverb, NodeType::delay,
         NodeType::compressor, NodeType::bitcrusher, NodeType::waveshaper, NodeType::equalizer,
-        NodeType::gain, NodeType::stereo, NodeType::gate, NodeType::xpFilter, NodeType::synthFilter};
+        NodeType::gain, NodeType::stereo, NodeType::gate, NodeType::xpFilter, NodeType::synthFilter,
+        NodeType::spatialEq, NodeType::autoLevel};
     for (const auto type : types) {
         auto edit = mainBusFx::add(graph, type); expect(edit.changed, "add screenshot/test effect"); graph = std::move(edit.graph);
     }
@@ -688,14 +689,29 @@ void tabbedInspectorsAndScreenshots(Processor& owner, const juce::File& output) 
             expect(owner.parameters.getRawParameterValue(id)->load() == 1, "rack Mono Audition writes its host parameter");
             mono->setToggleState(false, juce::sendNotificationSync);
         }
-        checkParameter(fxParameterId(slot, "Mix"));
+        if (node.type == NodeType::spatialEq) {
+            checkParameter(spatialEqBandParameterId(slot, 0, processorRouting::spatialDepth));
+            body->setViewPosition(0, 0);
+            continue;
+        }
+        const auto mixId = fxParameterId(slot, "Mix");
+        checkParameter(mixId);
         auto* captionSlider = dynamic_cast<juce::Slider*>(find(*card, fxParameterId(slot, "Mix")));
         expect(captionSlider != nullptr, "rack Mix has a slider");
+        if (node.type == NodeType::autoLevel) {
+            auto* panel = find(*card, "mainBusFxFullPanel");
+            expect(panel && panel->isParentOf(captionSlider)
+                       && captionSlider->getParentComponent()->getHeight() == 44
+                       && captionSlider->getSliderStyle() == juce::Slider::LinearHorizontal
+                       && bool(captionSlider->getProperties()["vocalstackTexturedBar"]),
+                   "Auto Level uses the shared Mix row inside its rack inspector");
+        }
         if (bool(captionSlider->getProperties()["vocalstackTexturedBar"])) {
             auto* caption = descendant<juce::Label>(*captionSlider);
             expect(caption && !captionSlider->isTextBoxEditable() && !caption->isEditable(),
                    "fat rack Mix caption is display-only");
-            set(owner, fxParameterId(slot, "Mix"), 30); pump();
+            const auto savedMix = owner.parameters.getRawParameterValue(mixId)->load();
+            set(owner, mixId, 30); pump();
             const auto point = rack.getLocalPoint(caption, caption->getLocalBounds().getCentre());
             auto* hit = rack.getComponentAt(point);
             expect(hit == captionSlider, "rack Mix caption hit passes through to the slider");
@@ -723,6 +739,7 @@ void tabbedInspectorsAndScreenshots(Processor& owner, const juce::File& output) 
             expect(caption->getCurrentTextEditor() == nullptr
                        && juce::Component::getCurrentlyFocusedComponent() == focus,
                    "rack Mix caption click/drag never opens numeric entry or captures focus");
+            set(owner, mixId, savedMix); pump();
         }
         if (node.type == NodeType::chorale) {
             auto* mixSlider = dynamic_cast<juce::Slider*>(find(*card, fxParameterId(slot, "Mix")));

@@ -23,6 +23,14 @@
 - [ ] Keep reusable DSP modules composable for related and experimental effects without building a speculative general-purpose framework. Use preallocated bounded processing, smoothed controls and inactive-branch bypass; benchmark CPU rather than assuming the reference plugin's slowdown is DSP-related.
 - [ ] Validate mono fold-down, frequency localization, reflection timing, transient preservation, bass leakage, automation stability and CPU across sample rates/block sizes before visual polish. Linear Phase and additional channel modes are outside this build.
 
+## 1.16.0 — Auto Level and shared Stack/Routing controls
+
+- [x] Merge Auto Level into the 3D EQ branch without merging into `main`. Keep all existing IDs and parameter indices; append Auto Level controls.
+- [x] Use the shared Mix slider and knob sizes for Auto Level in Stack and Routing.
+- [x] Suspend generated voices with DOUBLE off, even when wired independently, and dim only those voices. Preserve wiring and per-voice settings.
+- [x] Widen only the voice viewport in Stack, remove Stack voice selection, and keep Sidechain Mix visible at the top left. Match Routing toolbar typography to the footer and wrap only when necessary.
+- [x] Build and install Windows CLAP and VST3; verify versions and SHA-256. Pass focused DSP, format, recall and UI checks ([validation](docs/Release-1.16.0-Validation.md)).
+
 ## 1.15.4 — Restore the original expanded voice row
 
 - [x] Collapsed tabs and expanded cards replace one another. Any tab opens the whole row; the shared toggle closes or opens it.

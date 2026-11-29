@@ -104,6 +104,23 @@ struct UtilityPanelTests {
         void parameterValueChanged(int, float) override {}
         void parameterGestureChanged(int, bool starting) override { starting ? ++starts : ++ends; }
     };
+    static void sharedMix(UtilityEffectPanel& panel) {
+        auto& row = *panel.mixRow;
+        auto& slider = row.slider;
+        require(row.getBounds() == juce::Rectangle<int>(8, 8, panel.content.getWidth() - 16, 44)
+                    && panel.visual.getY() > row.getBottom(), "Utility Mix must span the top row above the visual");
+        require(slider.getSliderStyle() == juce::Slider::LinearHorizontal
+                    && bool(slider.getProperties()["vocalstackTexturedBar"])
+                    && !row.label.isVisible() && slider.getBounds() == row.getLocalBounds().reduced(2, 1),
+                "Utility Mix must fill its row as a textured bar without an external caption");
+        const auto layout = row.style.getSliderLayout(slider);
+        const auto track = ParameterKnob::Style::texturedBarBounds(layout.sliderBounds.toFloat());
+        require(layout.sliderBounds.getY() == 0 && track.getY() >= 8 && track.getHeight() == 25
+                    && track.toNearestInt().contains(layout.textBoxBounds),
+                "Utility Mix must retain its modulation lane and in-bar value on a 25px track");
+        require(slider.getTextFromValue(0) == "0% Wet" && slider.getTextFromValue(50) == "50% Wet"
+                    && slider.getTextFromValue(100) == "100% Wet", "Utility Mix lost its dry/wet value display");
+    }
     static void layouts() {
         auto owner = std::make_unique<Processor>();
         for (auto kind : {UtilityKind::gain, UtilityKind::stereo, UtilityKind::gate,
@@ -115,20 +132,29 @@ struct UtilityPanelTests {
                 const int inner = panel.content.getWidth() - 16;
                 const int controlWidth = wide ? inner - inner * 44 / 100 - 6 : inner;
                 const int controlX = wide ? panel.visual.getRight() + 6 : 8;
-                require(!wide || (panel.visual.getWidth() < inner / 2
-                                 && ([&] { for (const auto& row : panel.rows) if (row->isVisible()) return row->getY() == panel.visual.getY() + (kind == UtilityKind::stereo ? 34 : 0); return false; })()),
-                        "Wide Utility inspector still uses a full-width vertical column");
+                const auto cell = fxui::knobCell(fxui::Density::stack,
+                    kind == UtilityKind::gain ? fxui::KnobSize::medium : fxui::KnobSize::large);
+                sharedMix(panel);
+                if (wide) {
+                    const auto first = std::find_if(panel.rows.begin(), panel.rows.end(), [&](const auto& row) {
+                        return row->isVisible() && row.get() != panel.mixRow;
+                    });
+                    require(panel.visual.getWidth() < inner / 2 && first != panel.rows.end()
+                                && (*first)->getY() == panel.visual.getY() + (kind == UtilityKind::stereo ? 34 : 0),
+                            "Wide Utility inspector still uses a full-width vertical column");
+                }
                 require(panel.content.getWidth() <= panel.viewport.getViewArea().getWidth(),
                         "Utility inspector requires horizontal scrolling");
                 for (size_t i = 0; i < panel.rows.size(); ++i) {
                     const auto& row = panel.rows[i];
-                    if (!row->isVisible()) continue; // Default Gain has no legacy Wet row.
+                    if (!row->isVisible() || row.get() == panel.mixRow) continue;
                     require(panel.content.getLocalBounds().contains(row->getBounds()), "Utility parameter clipped");
                     require(row->getX() >= controlX, "Wide Utility control escaped its right-hand group");
                     panel.revealParameter(row->id);
                     require(panel.viewport.getViewArea().contains(row->getBounds()),
                             "Utility parameter is not fully scroll reachable");
-                    if (i != 0 && panel.rows[i - 1]->isVisible() && row->getY() > panel.rows[i - 1]->getY())
+                    if (i != 0 && panel.rows[i - 1].get() != panel.mixRow
+                        && panel.rows[i - 1]->isVisible() && row->getY() > panel.rows[i - 1]->getY())
                         require(row->getY() == panel.rows[i - 1]->getBottom() + 2,
                                 "Utility control rows must retain a 2px vertical gap");
                     require(!row->getBounds().intersects(panel.visual.getBounds())
@@ -140,15 +166,15 @@ struct UtilityPanelTests {
                     } else if (row->combo.isVisible()) {
                         require(row->getWidth() == controlWidth, "Filter mode lost its control-group row");
                     } else {
-                        const bool mix = row->id == fxParameterId(1, "Mix") || kind == UtilityKind::gain;
-                        require(row->slider.getSliderStyle() == (mix ? juce::Slider::LinearHorizontal
+                        const bool gainBar = kind == UtilityKind::gain;
+                        require(row->slider.getSliderStyle() == (gainBar ? juce::Slider::LinearHorizontal
                                                                  : juce::Slider::RotaryHorizontalVerticalDrag),
                                 "Utility parameter changed control style");
-                        require(row->getWidth() == (mix ? controlWidth : 82)
-                                && row->getHeight() == (mix ? 44 : 102), "Utility control stretched beyond its enlarged text cell");
-                        require(bool(row->slider.getProperties()["vocalstackTexturedBar"]) == mix,
+                        require(row->getWidth() == (gainBar ? controlWidth : cell.width)
+                                && row->getHeight() == (gainBar ? 44 : cell.height), "Utility control stretched beyond its enlarged text cell");
+                        require(bool(row->slider.getProperties()["vocalstackTexturedBar"]) == gainBar,
                                 "Only Mix or a sparse gain group should use the textured FX bar");
-                        if (mix) {
+                        if (gainBar) {
                             const auto layout = row->style.getSliderLayout(row->slider);
                             const auto track = ParameterKnob::Style::texturedBarBounds(layout.sliderBounds.toFloat());
                             require(!row->label.isVisible()
@@ -166,10 +192,10 @@ struct UtilityPanelTests {
                         }
                         require(row->slider.getTextBoxPosition() == juce::Slider::TextBoxAbove,
                                 "Utility value must retain the native textbox configuration");
-                        if (!mix) {
+                        if (!gainBar) {
                             require(row->label.isVisible() && row->label.getY() >= row->slider.getBottom(),
                                     "Utility name is not below its control");
-                            require((row->getX() - controlX) % 84 == 0,
+                            require((row->getX() - controlX) % (cell.width + 2) == 0,
                                     "Utility rotary columns must have a 2px gap");
                             require(row->slider.getTextBoxWidth() == 76 && row->slider.getTextBoxHeight() == 21,
                                     "Utility rotary value must fit the enlarged cell");
@@ -203,6 +229,17 @@ struct UtilityPanelTests {
                 require(panel.viewport.getViewPositionY() == juce::jmin(oldY,
                             panel.content.getHeight() - panel.viewport.getViewArea().getHeight()),
                         "Utility resize reset scroll position");
+            }
+        }
+    }
+    static void autoLevelMixLayout() {
+        auto owner = std::make_unique<Processor>();
+        UtilityEffectPanel panel(*owner, 1, UtilityKind::autoLevel);
+        for (bool routing : {false, true}) {
+            panel.setInspectorLayout(routing);
+            for (int width : {220, 400, 620, 860}) {
+                panel.setSize(width, 280);
+                sharedMix(panel);
             }
         }
     }
@@ -355,6 +392,6 @@ struct UtilityPanelTests {
             measure(name.c_str(), 5, [&](int) { const auto curve = UtilityEffect::synthResponseCurve(48000, settings, 32768); require(curve.size() == 16385, "Invalid profile curve"); });
         }
     }
-    static void run() { scheduling(); layouts(); controls(); profile(); }
+    static void run() { scheduling(); layouts(); autoLevelMixLayout(); controls(); profile(); }
 };
 } // namespace vocalstack

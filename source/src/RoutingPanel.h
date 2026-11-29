@@ -99,6 +99,7 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
                 panel.bindCardEdits(*creative, slot, false, editing); addAndMakeVisible(*creative);
             } else if (slot > 0 && isUtilityEffect(n.type)) {
                 utility = std::make_unique<UtilityEffectPanel>(panel.owner, size_t(slot), utilityKind(n.type));
+                if (n.type == NodeType::autoLevel) utility->setInspectorLayout(true);
                 if (n.type == NodeType::stereo) utility->bindMonoAuditionParameter(stereoMonoParameterId(size_t(slot)));
                 panel.bindCardEdits(*utility, slot, true, editing); addAndMakeVisible(*utility);
             } else if (slot > 0 && isEffect(n.type)) {
@@ -179,15 +180,16 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
             enabled.setColour(juce::TextButton::textColourOnId, p.background);
             modulationui::styleRotary(localMix, neon);
         }
-        void reveal(const juce::String& id) {
+        juce::Component* reveal(const juce::String& id) {
             if (tone) tone->revealParameter(id);
             if (creative) creative->revealParameter(id);
-            if (utility) utility->revealParameter(id);
+            return utility ? utility->revealParameter(id) : nullptr;
         }
         void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
             if (wheel.deltaY != 0) panel.zoomAt(e.getEventRelativeTo(&panel.canvas).position, wheel.deltaY > 0 ? 1.12f : 1 / 1.12f);
         }
         void refresh(const RoutingNode& n) {
+            if (n.type == NodeType::voice) setAlpha(panel.doublesOn() ? 1.f : inactiveVoiceAlpha);
             if (n.type == NodeType::sidechainBlend) {
                 auto& knob = *knobs.front();
                 const bool available = panel.sidechainAvailable();
@@ -552,9 +554,12 @@ public:
         const int toggleWidth = juce::jmax(32, inspectorToggle.widthToFit());
         inspectorToggle.setBounds(right - toggleWidth, inset, toggleWidth, rowHeight);
 
+        const auto bypassFont = bypass.actionFont();
+        const int bypassWidth = int(std::ceil(juce::jmax(juce::GlyphArrangement::getStringWidth(bypassFont, "Bypass FX"),
+                                                        juce::GlyphArrangement::getStringWidth(bypassFont, "Enable FX")))) + 16;
         int buttonX = inset, rowY = inset, rowRight = inspectorToggle.getX() - gap;
         for (auto* button : {&add, &undo, &redo, &remove, &bypass, &fit, &zoomOut, &zoomIn, &expandAll, &collapseAll}) {
-            const int width = juce::jmax(rowHeight, button->widthToFit());
+            const int width = juce::jmax(rowHeight, button == &bypass ? bypassWidth : button->widthToFit());
             if (buttonX + width > rowRight && (rowY == inset || buttonX != inset)) {
                 rowY += rowHeight + gap;
                 buttonX = inset;
@@ -727,6 +732,7 @@ private:
                 if (mix || output) { selectedNode = n.id; selectedLink = -1; rebuildInspector(); break; }
             }
         }
+        juce::Component* utilityTarget = nullptr;
         if (!inspectorVisible) if (const auto* n = node(selectedNode); n && isExpanded(*n)) {
             if (!canvas.getLocalBounds().toFloat().contains(cardScreenBounds(*n))) {
                 const auto b = nodeBounds(*n);
@@ -735,23 +741,28 @@ private:
                 pan = canvas.getLocalBounds().getCentre().toFloat() - centre * zoom;
             }
             syncNodeCards();
-            if (const auto it = nodeCards.find(n->id); it != nodeCards.end()) it->second->reveal(id);
+            if (const auto it = nodeCards.find(n->id); it != nodeCards.end()) utilityTarget = it->second->reveal(id);
         }
         if (tonePanel) tonePanel->revealParameter(id);
         if (creativePanel) creativePanel->revealParameter(id);
-        if (utilityPanel) utilityPanel->revealParameter(id);
+        if (utilityPanel) {
+            auto* target = utilityPanel->revealParameter(id);
+            if (inspectorVisible) utilityTarget = target;
+        }
         std::function<juce::Component*(juce::Component&)> find = [&](juce::Component& c) -> juce::Component* {
             if (c.getComponentID() == id) return &c;
             for (auto* child : c.getChildren()) if (auto* match = find(*child)) return match;
             return nullptr;
         };
-        if (auto* target = find(inspectorVisible ? inspector : static_cast<juce::Component&>(canvas))) {
+        if (auto* target = utilityTarget ? utilityTarget : find(inspectorVisible ? inspector : static_cast<juce::Component&>(canvas))) {
             if (auto* content = toneViewport.getViewedComponent(); content && content->isParentOf(target)) {
                 const auto bounds = content->getLocalArea(target, target->getLocalBounds());
                 toneViewport.setViewPosition(0, juce::jmax(0, bounds.getY() - 48));
             }
             addChildComponent(revealBubble);
-            juce::AttributedString text; text.append("Target: " + id, themeFont(componentTheme(*this, neon), 12.0f), juce::Colours::white);
+            const auto message = utilityTarget && target->getComponentID() != id
+                ? juce::String("Enable Manual Activity to show Activity Threshold") : "Target: " + id;
+            juce::AttributedString text; text.append(message, themeFont(componentTheme(*this, neon), 12.0f), juce::Colours::white);
             revealBubble.showAt(target, text, 1600, true, false);
         } else if (onRevealParameter) onRevealParameter(id);
         saveLayout(); syncNodeCards(); canvas.repaint();
@@ -807,6 +818,7 @@ private:
         case NodeType::gate:
         case NodeType::xpFilter:
         case NodeType::synthFilter:
+        case NodeType::autoLevel:
             return UtilityEffectPanel::effectName(utilityKind(n.type)).toUpperCase() + " " + juce::String(routingFxSlot(n.id));
         case NodeType::delay:
         case NodeType::reverb:
@@ -867,6 +879,8 @@ private:
         for (const auto& n : graph.nodes) if (n.id == id) return &n;
         return nullptr;
     }
+    static constexpr float inactiveVoiceAlpha = .55f;
+    bool doublesOn() const { return toneui::value(owner, "doubleOn", 1.f) >= .5f; }
     bool voicePresent(int slot) const {
         if (slot < 0 || slot >= 8) return false;
         if (toneui::value(owner, "advancedOn", 0) < 0.5f)
@@ -984,6 +998,7 @@ private:
         if (n.type == NodeType::voice || n.type == NodeType::lead) return {400, 258};
         if (n.type == NodeType::spectralMorph) return {500, 310};
         if (isCreativeEffect(n.type)) return {500, 470};
+        if (n.type == NodeType::autoLevel) return {560, 470};
         if (isUtilityEffect(n.type)) {
             const auto kind = utilityKind(n.type);
             int rows = 1; // Dry / Wet plus this effect's actual parameter rows.
@@ -1315,6 +1330,7 @@ private:
             g.setColour(accent);
             g.strokePath(cable(pinPoint(connecting, true), toWorld(pointer)), routingCableStyle::stroke());
         }
+        const bool dimVoices = !doublesOn();
         for (const auto& n : graph.nodes) {
             if (!nodeVisible(n)) continue;
             const auto b = nodeBounds(n);
@@ -1326,9 +1342,14 @@ private:
             const auto nodeAccent = sidechain || blend ? sidechainAccent : n.type == NodeType::voice
                 ? (theme == Theme::device ? VoiceMonitor::voiceColour(size_t(juce::jlimit(0, 7, n.voiceSlot))) : palette.secondary)
                 : accent;
+            const bool dim = dimVoices && n.type == NodeType::voice;
+            juce::Graphics::ScopedSaveState chrome(g);
+            if (dim) {
+                g.reduceClipRegion(screen.getSmallestIntegerContainer().expanded(int(std::ceil(6 * zoom))));
+                g.beginTransparencyLayer(inactiveVoiceAlpha);
+            }
             nodeMaterials[n.id].paint(g, screen.toNearestInt(), palette.panel, sidechain || blend ? nodeAccent : accent,
                                       fluidAnimationSeconds(canvas), .65f, 24);
-            juce::Graphics::ScopedSaveState chrome(g);
             g.addTransform(juce::AffineTransform::scale(zoom).translated(screen.getX(), screen.getY()));
             const auto face = juce::Rectangle<float>(0, 0, b.getWidth(), b.getHeight());
             g.setColour(nodeAccent.withAlpha(0.14f));
@@ -1394,6 +1415,7 @@ private:
                 g.setFont(themeFont(theme, 12.0f));
                 g.drawText("Bypassed", badge, juce::Justification::centred);
             }
+            if (dim) g.endTransparencyLayer();
         }
         DisplayLink splice;
         if (spliceHighlight >= 0 && displayLink(spliceHighlight, splice)) {
@@ -1697,6 +1719,7 @@ private:
             case NodeType::stereo:
             case NodeType::gate:
             case NodeType::xpFilter:
+            case NodeType::autoLevel:
             case NodeType::synthFilter: p = {710, 30}; break;
             case NodeType::splitter: p = {710, 130}; break;
             case NodeType::output: p = {930, 30}; break;
@@ -2069,6 +2092,7 @@ private:
         {60, NodeType::gain, "Gain | level / mute"},
         {61, NodeType::stereo, "Stereo | width / balance / polarity"},
         {62, NodeType::gate, "Gate | downward expansion"},
+        {66, NodeType::autoLevel, "Auto Level | active RMS gain staging"},
         {63, NodeType::xpFilter, "XP Filter | cascaded SVF"},
         {64, NodeType::synthFilter, "Synth Filter | ladder / comb / formant"},
     };
@@ -2336,6 +2360,7 @@ private:
                         fxOn.setTooltip(CreativeEffectPanel::description(creativeKind(n->type)));
                     } else if (slot > 0 && isUtilityEffect(n->type)) {
                         utilityPanel = std::make_unique<UtilityEffectPanel>(owner, size_t(slot), utilityKind(n->type));
+                        if (n->type == NodeType::autoLevel) utilityPanel->setInspectorLayout(true);
                         if (n->type == NodeType::stereo) utilityPanel->bindMonoAuditionParameter(stereoMonoParameterId(size_t(slot)));
                         utilityPanel->onBeginEdit = [this, slot](const juce::String& id) {
                             if (!inspectorDragging) remember();
@@ -2553,6 +2578,11 @@ private:
             }
             syncNodeCards(); canvas.repaint();
         }
+        const bool doubleOn = doublesOn();
+        if (lastDoubleOn != doubleOn) {
+            lastDoubleOn = doubleOn;
+            syncNodeCards(); canvas.repaint();
+        }
         routingStyle.setDecorativePhase(fluidAnimationSeconds(*this));
         refreshAssignmentBanner();
         // A divider gesture changes bounds only; defer external rebuilds until release.
@@ -2640,6 +2670,7 @@ private:
     bool nodeDragMoved = false;
     bool rewiringSource = false;
     bool neon = false, panning = false, inspectorDragging = false;
+    bool lastDoubleOn = true;
     juce::String error, lastSignature, lastLayoutSignature, lastPortSignature;
     uint64_t lastStateRevision = 0;
     std::vector<EditState> undoStates, redoStates;

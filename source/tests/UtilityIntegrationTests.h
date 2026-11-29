@@ -77,15 +77,18 @@ inline constexpr std::array<NodeType, 5> types{NodeType::gain, NodeType::stereo,
 
 inline void parameterContract() {
     auto p = std::make_unique<Processor>();
-    require(creativeParameterCount == 68 && utilityParameterCount == 21 && utilityParameterStart == 1772
-        && parameterIds.size() == 3914 && ModulationBackend::maxTargets == 4096, "Expanded host capacity contract");
-    require(p->getParameters().size() == 3914, "Wrong utility host layout count");
+    require(creativeParameterCount == 68 && legacyUtilityParameterCount == 21 && utilityParameterStart == 1772
+        && autoLevelParameterCount == 10 && autoLevelParameterStart == 3914 && utilityParameterCount == 31
+        && parameterIds.size() == 4064 && ModulationBackend::maxTargets == 4096, "Expanded host capacity contract");
+    require(p->getParameters().size() == 4064, "Wrong utility host layout count");
     for (size_t i = 0; i < parameterIds.size(); ++i)
         require(p->getParameters()[int(i)] == p->parameters.getParameter(parameterIds[i]), "Host layout/index mismatch");
     for (size_t slot = 1; slot <= 15; ++slot) for (size_t i = 0; i < utilityParameterCount; ++i) {
         const auto id = utilityParameterId(slot, i);
         const auto& d = utilityParameters[i]; auto& target = parameter(*p, id);
-        require(id == parameterIds[utilityParameterStart + (slot - 1) * utilityParameterCount + i], "Utility ID offset mismatch");
+        const auto index = i < 21 ? 1772 + (slot - 1) * 21 + i : 3914 + (slot - 1) * 10 + (i - 21);
+        require(utilityParameterIndex(slot, i) == index && id == parameterIds[index]
+            && target.getParameterIndex() == int(index), id + " host index mismatch");
         near(target.getNormalisableRange().start, d.min, id + " minimum");
         near(target.getNormalisableRange().end, d.max, id + " maximum");
         near(read(*p, id), d.initial, id + " initial");
@@ -101,6 +104,8 @@ inline void parameterContract() {
     }
     for (size_t i = 0; i < types.size(); ++i)
         require(int(types[i]) == 14 + int(i) && int(utilityKind(types[i])) == int(i), "Utility node enum/kind mapping");
+    require(int(NodeType::autoLevel) == 29 && utilityKind(NodeType::autoLevel) == UtilityKind::autoLevel,
+        "Auto Level node enum/kind mapping");
     p->resetParameters();
     for (size_t slot = 1; slot <= 15; ++slot) for (size_t i = 0; i < utilityParameterCount; ++i)
         near(read(*p, utilityParameterId(slot, i)), utilityParameters[i].initial, "Reset missed utility parameter");
@@ -111,7 +116,7 @@ inline void roundTrips() {
     Graph g; g.nodes.push_back({1, NodeType::lead}); uint32_t previous = 1;
     for (size_t slot = 1; slot <= types.size(); ++slot) {
         RoutingNode n{uint32_t(99 + slot), types[slot - 1]};
-        for (size_t i = 0; i < utilityParameterCount; ++i) {
+        for (size_t i = 0; i < legacyUtilityParameterCount; ++i) {
             const auto& d = utilityParameters[i];
             n.utility.values[i] = d.discrete ? d.max : d.min + .43f * (d.max - d.min);
         }
@@ -154,10 +159,52 @@ inline void roundTrips() {
     legacy.removeProperty("skin", nullptr); legacy.setProperty("flash", true, nullptr);
     require(pasted->pasteSettings(legacy.toXmlString()) && pasted->getSkin() == 1 && pasted->isFlash(), "Legacy flash fallback");
     legacy.setProperty("skin", 99, nullptr);
-    require(pasted->pasteSettings(legacy.toXmlString()) && pasted->getSkin() == 2, "Skin not bounded");
+    require(pasted->pasteSettings(legacy.toXmlString()) && pasted->getSkin() == int(Theme::grass), "Skin not bounded to Grass");
     pasted->setSkin(-1); require(pasted->getSkin() == 0, "Skin setter not bounded");
     pasted->setFlash(true); require(pasted->getSkin() == 1, "setFlash compatibility");
     pasted->setFlash(false); require(pasted->getSkin() == 0, "setFlash false compatibility");
+}
+
+inline void legacyAutoLevelState() {
+    using U = UtilityParameter;
+    constexpr size_t slot = 15;
+    constexpr juce::int64 nodeId = 114;
+    constexpr auto ownerKey = "fxSlotOwner15";
+    auto source = std::make_unique<Processor>();
+    auto g = graph(NodeType::autoLevel, uint32_t(nodeId));
+    g.nodes[1].utility[U::autoLevelOutputTrimDb] = -3.f;
+    install(*source, g);
+    const auto target = utilityParameterId(slot, size_t(U::autoLevelTargetDb));
+    const auto trim = utilityParameterId(slot, size_t(U::autoLevelOutputTrimDb));
+    write(*source, target, -16.f);
+
+    auto legacy = state(*source);
+    // The standalone branch serialized Auto Level as 28, before the two node types shared a build.
+    legacy.removeProperty("autoLevelNodeType", nullptr);
+    const auto owner = legacy.getProperty(ownerKey).toString();
+    require(owner.startsWith("29:"), "Auto Level fixture has no canonical slot owner");
+    const auto identity = owner.substring(3);
+    legacy.setProperty(ownerKey, "28:" + identity, nullptr);
+    for (const auto* name : {"RoutingGraph", "ActiveRoutingGraph"}) {
+        auto node = legacy.getChildWithName(name).getChildWithProperty("id", nodeId);
+        require(node.hasType("Node"), "Auto Level fixture has no saved node");
+        node.setProperty("type", 28, nullptr);
+    }
+    const auto trimParam = legacy.getChildWithProperty("id", trim);
+    require(trimParam.hasType("PARAM"), "Auto Level fixture has no saved Output Trim parameter");
+    legacy.removeChild(trimParam, nullptr);
+
+    auto copy = std::make_unique<Processor>();
+    require(copy->pasteSettings(legacy.toXmlString()), "Legacy Auto Level state was rejected");
+    near(read(*copy, target), -16.f, "Legacy Auto Level lost its saved Target value");
+    near(read(*copy, trim), -3.f, "Legacy Auto Level did not seed missing Output Trim from its graph");
+    const auto migrated = state(*copy);
+    require(migrated.getProperty(ownerKey).toString() == owner, "Auto Level slot owner type or identity did not migrate");
+    for (const auto* name : {"RoutingGraph", "ActiveRoutingGraph"}) {
+        const auto node = migrated.getChildWithName(name).getChildWithProperty("id", nodeId);
+        require(node.hasType("Node") && int(node.getProperty("type")) == 29,
+            "Legacy Auto Level did not resave as type 29 in " + juce::String(name));
+    }
 }
 
 inline void automationAndModulation() {
@@ -218,7 +265,10 @@ inline void automationAndModulation() {
     }
     require(found && modeFound, "Utility modulation targets above 2048 were lost");
     near(read(*automated, id), 55, "Modulation wrote host base");
-    g.nodes[1].type = NodeType::gain; install(*automated, g);
+    const Graph dry{{{1, NodeType::lead}, {13, NodeType::output}}, {{1, 13, 0}}};
+    install(*automated, dry);
+    require(!(automated->spentFxSlots() & (1u << 15)), "Deleting Synth Filter did not free slot 15");
+    install(*automated, graph(NodeType::gain, 114));
     require(automated->getModulationState().assignments.empty(), "Replacement utility inherited machine modulation map");
     automated->releaseFxMonitor(15);
 }
@@ -268,6 +318,7 @@ inline bool run() {
     };
     test("host descriptor/index/discrete contract", [] { parameterContract(); });
     test("graph, host state, migration and skins", [] { roundTrips(); });
+    test("legacy Auto Level node and slot owner migration", [] { legacyAutoLevelState(); });
     test("comb automation history and high-index modulation", [] { automationAndModulation(); });
     test("routed mono/stereo/sample rates and gate metering", [] { routedAudio(); });
     test("factory and undo skin retention", [] { presetSkin(); });

@@ -230,7 +230,9 @@ inline juce::ValueTree encode(const Graph& graph, const char* type) {
             creative.setProperty(creativeParameters[p].id, n.creative.values[p], nullptr);
         node.addChild(creative, -1, nullptr);
         juce::ValueTree utility("Utility");
-        for (size_t p = 0; p < utilityParameterCount; ++p)
+        const auto firstUtility = n.type == NodeType::autoLevel ? legacyUtilityParameterCount : 0;
+        const auto endUtility = n.type == NodeType::autoLevel ? utilityParameterCount : legacyUtilityParameterCount;
+        for (size_t p = firstUtility; p < endUtility; ++p)
             utility.setProperty(utilityParameters[p].id, n.utility.values[p], nullptr);
         node.addChild(utility, -1, nullptr);
         juce::ValueTree spectral("SpectralMorph");
@@ -251,6 +253,23 @@ inline juce::ValueTree encode(const Graph& graph, const char* type) {
     return tree;
 }
 
+inline int savedNodeType(const juce::ValueTree& node, int bareType = -1) {
+    const int type = node.getProperty("type", -1);
+    if (type != int(NodeType::spatialEq)) return type;
+
+    // Both standalone branches wrote 28. The encoders always included
+    // their own payload, even at defaults. Only a caller with state-level
+    // evidence may supply a type when neither payload is present.
+    const bool hasSpatialEq = node.getChildWithName("SpatialEq").isValid();
+    const auto utility = node.getChildWithName("Utility");
+    bool hasAutoLevel = false;
+    for (size_t p = legacyUtilityParameterCount; p < utilityParameterCount; ++p)
+        hasAutoLevel |= utility.hasProperty(utilityParameters[p].id);
+    if (hasSpatialEq && hasAutoLevel) return -1;
+    if (!hasSpatialEq && !hasAutoLevel) return bareType;
+    return hasAutoLevel ? int(NodeType::autoLevel) : int(NodeType::spatialEq);
+}
+
 inline bool decode(const juce::ValueTree& tree, Graph& graph) {
     if (!tree.isValid() || tree.getNumChildren() > RoutingExecutor::maxNodes + RoutingExecutor::maxLinks)
         return false;
@@ -259,8 +278,8 @@ inline bool decode(const juce::ValueTree& tree, Graph& graph) {
         if (child.hasType("Node")) {
             RoutingNode n;
             n.id = static_cast<std::uint32_t>(static_cast<juce::int64>(child.getProperty("id", 0)));
-            const int type = child.getProperty("type", -1);
-            if (type < 0 || type > int(NodeType::spatialEq)) return false;
+            const int type = savedNodeType(child);
+            if (type < 0 || type > int(NodeType::autoLevel)) return false;
             n.type = static_cast<NodeType>(type);
             n.voiceSlot = child.getProperty("voiceSlot", 0);
             n.enabled = child.getProperty("enabled", true);
