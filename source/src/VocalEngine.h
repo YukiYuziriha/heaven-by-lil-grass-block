@@ -66,8 +66,8 @@ public:
     // Quiescent audio required. prepare installs defaultGraph(); restore a saved
     // graph with requestGraph AFTER prepare. reset preserves the active graph.
     // With no vocal budget, spectral Lead/Sidechain and all generated voices
-    // stay bypassed until reprepare. A set bit in independentVoices keeps that enabled slot
-    // eligible even at main Mix zero (use a conservative union across graph edits).
+    // stay bypassed until reprepare. With DOUBLE on, a set bit in independentVoices
+    // keeps that enabled slot eligible at main Mix zero (use a conservative union across graph edits).
     void prepare(double sampleRate, int inputChannels, int outputChannels, const Settings&,
                  int routingLatencyReserve = 0, bool needsVocalLatency = true,
                  std::uint8_t independentVoices = 0xff);
@@ -165,7 +165,7 @@ private:
     void updateControls(const Settings&, bool hostBypass);
     void resetLeveler() noexcept;
     float leveler(float power);
-    bool voiceRequested(size_t index, const VoiceSettings&, bool mainMixActive) const noexcept;
+    bool voiceRequested(size_t index, const VoiceSettings&, bool doubleOn, bool mainMixActive) const noexcept;
     float consonantWeight(float sample);
     float matchedGain(LevelMatch&, float referencePower, float renderedPower);
     void advanceLocalVoice(Voice&, float seconds);
@@ -191,6 +191,7 @@ private:
     float rms = 0, activity = 0, gainDb = 0, gain = 1;
     float lowPass = 0, edgeEnergy = 0, bodyEnergy = 0, articulation = 1;
     bool active = false, levelerRunning = false, articulationRunning = false;
+    bool mainDoubleWaking = false;
     unsigned routedVoices = 0xffffu, defaultRoutedVoices = 0xffffu;
     StereoSpectral leadSpectral{421}, sidechainSpectral{829};
     Voice leadMotion{613}, sidechainMotion{947};

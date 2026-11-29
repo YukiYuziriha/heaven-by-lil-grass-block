@@ -498,7 +498,7 @@ class PresetBar final : public juce::Component {
         }
     };
 public:
-    static constexpr int controlRowHeight = 30, statusRowHeight = 22;
+    static constexpr int controlRowHeight = ActionTextButton::rowHeight, statusRowHeight = 22;
     static constexpr int preferredHeight = controlRowHeight + 2 + statusRowHeight;
     explicit PresetBar(Processor& processor, juce::File preferencesFile = {}) : manager(processor, preferencesFile) {
         setWantsKeyboardFocus(false);
@@ -564,15 +564,14 @@ public:
             button->setColour(juce::TextButton::buttonColourId, p.panel);
             button->setColour(juce::TextButton::textColourOffId, p.text);
         }
+        if (getWidth() > 0) resized();
         repaint();
     }
     void resized() override {
         auto area = getLocalBounds();
         auto row = area.removeFromTop(controlRowHeight);
-        const auto placeButton = [&](juce::TextButton& button, int minimumWidth) {
-            const auto font = getLookAndFeel().getTextButtonFont(button, controlRowHeight);
-            const int width = juce::jmax(minimumWidth,
-                int(std::ceil(juce::GlyphArrangement::getStringWidth(font, button.getButtonText()))) + 16);
+        const auto placeButton = [&](ActionTextButton& button, int minimumWidth) {
+            const int width = juce::jmax(minimumWidth, button.widthToFit());
             button.setBounds(row.removeFromRight(width + 4).reduced(2, 0));
         };
         placeButton(undoButton, 90);
@@ -588,7 +587,7 @@ private:
     std::vector<PresetManager::Entry> entries;
     PassiveBrowser browser;
     juce::Label status;
-    juce::TextButton refreshButton{"Refresh"}, folderButton{"Folder..."}, saveButton{"Save..."}, undoButton{"Undo load"};
+    ActionTextButton refreshButton{"Refresh"}, folderButton{"Folder..."}, saveButton{"Save..."}, undoButton{"Undo load"};
     std::unique_ptr<juce::FileChooser> chooser;
     bool choosing = false;
     int lastLoaded = 0;

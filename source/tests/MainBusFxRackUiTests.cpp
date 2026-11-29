@@ -259,16 +259,17 @@ void stackRackGeometry() {
         };
         owner.setSkin(skin);
         Editor editor(owner);
-        editor.setSize(940, 560);
+        editor.setSize(editorLayout::editorWidth, 560);
         editor.setVisible(true);
         auto* stack = dynamic_cast<juce::Viewport*>(find(editor, "stackViewport"));
         auto* rack = dynamic_cast<MainBusFxRackPanel*>(find(editor, "mainBusFxRack"));
+        auto* routing = descendant<RoutingPanel>(editor);
         auto* voices = descendant<DoublerPanel>(editor);
         auto* banner = find(editor, "stackAssignmentBanner");
         auto* done = find(editor, "stackAssignmentDone");
         auto* add = dynamic_cast<juce::TextButton*>(find(editor, "mainBusAddFx"));
         auto* row = find(editor, "mainBusFxRowViewport");
-        expect(stack && rack && voices && banner && done && add && row, "Stack geometry components exist");
+        expect(stack && rack && routing && voices && banner && done && add && row, "Stack geometry components exist");
         auto* canvas = stack->getViewedComponent();
         const auto checkCanvas = [&] {
             expect(canvas->getHeight() == rack->getBottom() + editorLayout::stackBottomPadding,
@@ -288,15 +289,52 @@ void stackRackGeometry() {
         auto* gainRider = find(editor, "gainRiderControls");
         auto* masterMatch = find(editor, "masterGainMatchControls");
         auto* relearn = dynamic_cast<juce::TextButton*>(find(editor, "masterGainMatchRelearn"));
-        juce::TextButton* pasteButton = nullptr;
-        for (auto* child : canvas->getChildren())
-            if (auto* button = dynamic_cast<juce::TextButton*>(child); button && button->getButtonText() == "Paste")
-                pasteButton = button;
+        const auto buttonWithText = [](juce::Component& parent, const juce::String& text) {
+            for (auto* child : parent.getChildren())
+                if (auto* button = dynamic_cast<juce::TextButton*>(child); button && button->getButtonText() == text)
+                    return button;
+            return static_cast<juce::TextButton*>(nullptr);
+        };
+        auto* pasteButton = buttonWithText(*canvas, "Paste");
+        auto* stackButton = buttonWithText(*canvas, "Stack");
+        auto* routingButton = buttonWithText(*canvas, "Routing");
+        auto* resetVoices = buttonWithText(*voices, "Reset to Basic");
+        auto* addVoice = buttonWithText(*voices, "+ Add voice");
+        auto* monitor = descendant<VoiceMonitor>(*voices);
         auto* tabRow = find(editor, "voiceTabs");
         auto* voiceViewport = dynamic_cast<juce::Viewport*>(find(editor, "voiceTabStrip"));
         expect(tabRow && voiceViewport && lead && voice && leadTab && voiceTab && on && voiceOn && collapse
-                   && gainRider && masterMatch && relearn && pasteButton,
-               "Compact voice tabs and master controls exist");
+                   && gainRider && masterMatch && relearn && pasteButton && stackButton && routingButton
+                   && resetVoices && addVoice && monitor,
+               "Compact voice tabs, advanced header and master controls exist");
+        routingButton->onClick();
+        routing->selectVoice(VoiceControls::leadSlot);
+        stackButton->onClick();
+        const auto routingSelection = [&] {
+            const auto layout = owner.getRoutingLayout();
+            return std::array{int(layout.getProperty("selectedNode", 0)),
+                              int(layout.getProperty("selectedVoiceSlot", -99))};
+        };
+        const auto selectedLead = routingSelection();
+        expect(selectedLead[0] != 0 && selectedLead[1] == VoiceControls::leadSlot,
+               "Routing has an explicit Lead selection before Stack interactions");
+        const auto headerBounds = [&] {
+            return std::array{canvas->getLocalArea(monitor, monitor->getLocalBounds()),
+                              canvas->getLocalArea(resetVoices, resetVoices->getLocalBounds()),
+                              canvas->getLocalArea(addVoice, addVoice->getLocalBounds()),
+                              canvas->getLocalArea(collapse, collapse->getLocalBounds())};
+        };
+        const auto normalHeader = headerBounds();
+        expect(std::all_of(normalHeader.begin(), normalHeader.end(), [](auto bounds) { return !bounds.isEmpty(); }),
+               "Advanced header actions and monitor have nonempty bounds at the normal width");
+        const int normalRackWidth = rack->getWidth();
+        const int normalVoiceViewportWidth = voiceViewport->getWidth();
+        const auto checkWidths = [&](int width) {
+            expect(rack->getWidth() == normalRackWidth && headerBounds() == normalHeader,
+                   "FX rack, advanced header actions and monitor keep their normal-width geometry");
+            expect(voiceViewport->getWidth() == normalVoiceViewportWidth + width - editorLayout::editorWidth,
+                   "Only the voice viewport gains the extra Stack width");
+        };
         const auto expectHit = [&](juce::Component& component) {
             // The minimum-height fixture clips even the compact tab strip. Give the
             // hit test enough vertical room without changing horizontal overflow.
@@ -326,8 +364,9 @@ void stackRackGeometry() {
                 if (part == nullptr || !part->isVisible()) return false;
             return true;
         };
-        for (int width : {940, 1440}) {
+        for (int width : {editorLayout::editorWidth, 1440}) {
             editor.setSize(width, 560);
+            checkWidths(width);
             const auto relearnBounds = canvas->getLocalArea(relearn, relearn->getLocalBounds());
             expect(masterMatch->isVisible() && relearn->isVisible() && !relearnBounds.isEmpty()
                        && relearn->getParentComponent() == masterMatch
@@ -341,6 +380,8 @@ void stackRackGeometry() {
                    "Stack starts compact and can expand from the header button");
             expect(leadTab->getParentComponent()->getWidth() == voiceLayout::tabWidth,
                    "Tabs keep a compact width at either window size");
+            expect(!leadTab->getToggleState() && !voiceTab->getToggleState(),
+                   "Routing selection does not highlight either compact Stack tab");
             const auto checkSwitch = [&](juce::TextButton& button, juce::TextButton& other) {
                 expectHit(button);
                 auto* edited = owner.parameters.getRawParameterValue(button.getComponentID());
@@ -355,10 +396,14 @@ void stackRackGeometry() {
             };
             checkSwitch(*on, *voiceOn);
             checkSwitch(*voiceOn, *on);
+            expect(routingSelection() == selectedLead, "Compact switches do not change Routing selection");
             ParameterEditGuard layoutParameters(owner);
             for (auto* trigger : {leadTab, voiceTab, collapse}) {
                 expectHit(*trigger);
+                const auto routingBefore = owner.getRoutingLayout().toXmlString();
                 trigger->onClick();
+                expect(owner.getRoutingLayout().toXmlString() == routingBefore,
+                       "Expanding Stack voices does not write Routing layout or selection");
                 expect(expanded() && collapse->getButtonText() == "Collapse Voices" && gainRiderShown(),
                        "Either tab body or the header button expands every card");
                 expect(lead->getWidth() == 282 && lead->getHeight() == 278
@@ -367,9 +412,9 @@ void stackRackGeometry() {
                        "Expanded cards restore the original dimensions and single-row spacing");
                 expect(gainRider->getParentComponent() == lead && on->getParentComponent() == lead,
                        "Gain Rider stays inside Lead; the switch moves from tab to card");
-                voices->selectVoice(0);
-                expect(expanded() && gainRiderShown() && gainRider->getParentComponent() == lead,
-                       "Selecting another voice leaves Lead and Gain Rider open");
+                expect(!leadTab->getToggleState() && !voiceTab->getToggleState(),
+                       "Opening a tab does not give it a selection highlight");
+                checkWidths(width);
                 checkCanvas();
                 expectHit(*collapse);
                 collapse->onClick();
@@ -381,7 +426,7 @@ void stackRackGeometry() {
             layoutParameters.check();
             expect(stack->getVerticalScrollBar().getRight() == stack->getWidth(), "Stack scrollbar stays against the right edge");
         }
-        editor.setSize(940, 560);
+        editor.setSize(editorLayout::editorWidth, 560);
         while (!owner.settings().voiceSettings[7].present)
             expect(owner.addVoice(), "Fill all eight generated voice slots for overflow coverage");
         voices->sync();
@@ -390,7 +435,10 @@ void stackRackGeometry() {
                "Compact tabs scroll horizontally when all voices are present");
         voiceViewport->setViewPosition(voiceViewport->getViewedComponent()->getWidth(), 0);
         expectHit(*lastTab);
+        const auto routingBeforeLastTab = owner.getRoutingLayout().toXmlString();
         lastTab->onClick();
+        expect(!lastTab->getToggleState() && owner.getRoutingLayout().toXmlString() == routingBeforeLastTab,
+               "Opening Voice 8 scrolls without selecting it in Stack or Routing");
         expect(voiceViewport->getHorizontalScrollBar().isVisible()
                    && !voiceViewport->getVerticalScrollBar().isVisible(),
                "Full-size voice cards scroll horizontally, not vertically");
@@ -463,8 +511,14 @@ void stackRackGeometry() {
             return mainBusFx::find(graph, id)->type == NodeType::delay;
         });
         selectRackNode(editor, delayId);
-        const auto wideHeight = rack->getHeight();
-        expect(rack->preferredHeightForWidth(560) > wideHeight && rack->getHeight() == wideHeight,
+        const auto normalHeight = rack->getHeight();
+        const int normalRowWidth = row->getWidth();
+        editor.setSize(1440, 560);
+        checkWidths(1440);
+        expect(rack->getHeight() == normalHeight && row->getWidth() == normalRowWidth,
+               "A populated rack keeps its inspector height and FX row width in a wider Stack");
+        editor.setSize(editorLayout::editorWidth, 560);
+        expect(rack->preferredHeightForWidth(560) > normalHeight && rack->getHeight() == normalHeight,
                "measuring the stacked narrow layout accounts for wrapping without resizing the live rack");
         selectRackNode(editor, effects.front());
         expect(rack->getHeight() == shortHeight, "returning to a short tab shrinks the rack again");

@@ -81,13 +81,13 @@ private:
     std::array<FluidBackground, 4> controlBackgrounds;
     DecorativeMotion decorativeMotion;
     ModulationSlider motion;
-    ParameterKnob::Style motionStyle, outputStyle, leadMixStyle;
+    ParameterKnob::Style motionStyle, outputStyle, leadMixStyle, sidechainMixStyle;
 
     double lastBackgroundFrame = -1.0;
     PassiveViewport stackViewport;
 
     bool restoringWindow = true;
-    int selectedVoiceSlot = -1;
+
     std::array<ModulationSlider, knobParameterIds.size()> knobs;
     ParameterKnob globalMix;
     ModulationSlider sidechainBlend;

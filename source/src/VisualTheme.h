@@ -170,6 +170,18 @@ inline juce::Font fit(juce::Font font, const juce::String& text, juce::Rectangle
 }
 }
 
+// Match the editor's action labels, but measure the font before fitting to bounds.
+class ActionTextButton : public juce::TextButton {
+public:
+    using juce::TextButton::TextButton;
+    static constexpr int rowHeight = 30;
+
+    juce::Font actionFont() const { return themeFont(*this, typography::control, juce::Font::bold); }
+    int widthToFit() const {
+        return int(std::ceil(juce::GlyphArrangement::getStringWidth(actionFont(), getButtonText()))) + 16;
+    }
+};
+
 class PixelLookAndFeel : public juce::LookAndFeel_V4 {
 public:
     int getDefaultScrollbarWidth() override { return scrollbarMetrics::standard; }
@@ -177,6 +189,7 @@ public:
     // Tooltip callbacks have no target component; bind the window that owns the tooltip.
     void setTooltipThemeSource(juce::Component& owner) { tooltipThemeSource = &owner; }
     juce::Font getTextButtonFont(juce::TextButton& button, int height) override {
+        if (const auto* action = dynamic_cast<const ActionTextButton*>(&button)) return action->actionFont();
         return themeFont(button, juce::jmin(16.f, float(height) * .6f));
     }
     juce::Font getComboBoxFont(juce::ComboBox& box) override {

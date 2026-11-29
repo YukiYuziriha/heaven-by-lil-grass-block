@@ -267,12 +267,12 @@ void VocalEngine::reset(const Settings& requested) {
         leadLocalDelay[channel].clear();
     }
     const auto initialVoices = settings.advanced ? settings.voiceSettings : basicVoiceSettings(settings.human);
-    const bool mainMixActive = settings.doubleOn && settings.doubles > 0.0f;
-    articulationRunning = false;
+    const float initialMix = settings.doubleOn && latencySamples != 0 ? settings.doubles : 0.0f;
+    mainDoubleWaking = articulationRunning = false;
     for (size_t index = 0; index < voices.size(); ++index) {
         auto& voice = voices[index];
         voice.controls = bounded(initialVoices[index]);
-        voice.running = voiceRequested(index, voice.controls, mainMixActive);
+        voice.running = voiceRequested(index, voice.controls, settings.doubleOn, initialMix > 0.0f);
         articulationRunning |= voice.running;
         voice.presence = voice.running ? 1.0f : 0.0f;
         voice.harmonyRunning = voice.running && voice.controls.pitchSemitones != 0;
@@ -312,7 +312,7 @@ void VocalEngine::reset(const Settings& requested) {
     correctionDb = 0;
     targets = settings;
     controls = {settings.levelOn ? settings.level : 0.0f,
-                settings.doubleOn ? settings.doubles : 0.0f,
+                initialMix,
                 settings.human, settings.width, settings.formant,
                 settings.formantOn ? 1.0f : 0.0f, settings.bypass ? 1.0f : 0.0f,
                 settings.advanced ? 1.0f : 0.0f, settings.outputGainDb};
@@ -348,13 +348,16 @@ void VocalEngine::resetMeters() noexcept {
 }
 
 void VocalEngine::updateControls(const Settings& settings, bool hostBypass) {
+    if (settings.doubleOn != targets.doubleOn)
+        mainDoubleWaking = settings.doubleOn;
     targets = boundedSettings(settings);
     targets.bypass = targets.bypass || hostBypass;
     masterMatch.configure(targets.masterGainMatch, targets.masterGainMatchRequest);
 }
 
-bool VocalEngine::voiceRequested(size_t index, const VoiceSettings& voice, bool mainMixActive) const noexcept {
-    return latencySamples != 0 && voice.present && voice.enabled
+bool VocalEngine::voiceRequested(size_t index, const VoiceSettings& voice, bool doubleOn,
+                                 bool mainMixActive) const noexcept {
+    return doubleOn && latencySamples != 0 && voice.present && voice.enabled
         && (routedVoices & ((mainMixActive ? 0x101u : 0x100u) << index)) != 0;
 }
 
@@ -543,8 +546,10 @@ void VocalEngine::process(const float* const* input, float* const* output, int c
             leadIndependentFormant = local;
             leadMotion.appliedFormant = (local ? controls.formant * controls.formantMix : controls.formant) + localFormant;
             leadLocalBlend = localSpectralBlend(localFormant, fine, pitch);
-            for (size_t index = 0; latencySamples != 0 && index < voices.size(); ++index) {
+            const bool advanceVoices = latencySamples != 0 && (targets.doubleOn || articulationRunning);
+            for (size_t index = 0; advanceVoices && index < voices.size(); ++index) {
                 auto& voice = voices[index];
+                if (!targets.doubleOn && !voice.running) continue;
                 const auto& v = voice.controls;
                 voice.advance(seconds * v.rateHz, controls.human);
                 const float finePitch = v.detuneCents * 0.01f
@@ -597,21 +602,29 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
     }
     const bool sidechainWanted = renderSidechain && latencySamples != 0
         && (localSpectralRequested(sidechainTarget, targets.human) || sidechainLocalBlend > spectralEpsilon);
-    const float mixTarget = targets.doubleOn ? targets.doubles : 0.0f;
+    const float mixTarget = targets.doubleOn && latencySamples != 0 ? targets.doubles : 0.0f;
     const bool mainMixActive = mixTarget > 0.0f || controls.doubles > 0.0f;
     const auto chunkTargets = targets.advanced ? targets.voiceSettings : basicVoiceSettings(controls.human);
     bool renderVoices = false;
     for (size_t index = 0; index < voices.size(); ++index) {
         auto& voice = voices[index];
         const auto& target = chunkTargets[index];
-        const bool wanted = voiceRequested(index, target, mainMixActive);
-        // Mute and removal keep their own fades. An enabled slot gated solely
-        // by main Mix has already faded out on that pin when we get here.
-        const bool fading = (!target.present || !target.enabled) && voice.running
-            && (voice.amplitude != 0.0f || voice.presence != 0.0f);
+        const bool wanted = voiceRequested(index, target, targets.doubleOn, mainMixActive);
+        // Main Mix alone already fades its wet pin. DOUBLE, Mute and removal
+        // must fade the voice source itself, including any independent taps.
+        const bool fading = (!targets.doubleOn || !target.present || !target.enabled)
+            && voice.running && (voice.amplitude != 0.0f || voice.presence != 0.0f);
         if (!wanted && !fading) {
             voice.running = false;
             voice.amplitude = voice.presence = voice.measuredEnergy = 0;
+            if (!targets.doubleOn) {
+                // Keep the dormant settings visible without clocking voice DSP.
+                voice.controls = bounded(target);
+                const auto& v = voice.controls;
+                voice.delaySamples = float(rate * 0.001) * v.delayMs;
+                snapshots[index] = {v.present, v.enabled, v.pan * controls.width,
+                    v.pitchSemitones, v.detuneCents, v.delayMs, v.formantSemitones, v.gainDb, 0};
+            }
             continue;
         }
         renderVoices = true;
@@ -638,6 +651,7 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
         articulation = 1;
     }
     articulationRunning = renderVoices;
+    const bool updateVoices = targets.doubleOn || renderVoices;
 
     // Capture the whole chunk first because a host may use the same buffer for input and output.
     std::array<Buffer, 2> alignedDry{}, alignedLevel{}, alignedAuxiliary{};
@@ -738,9 +752,6 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
     routingControls.sidechainBlend = targets.sidechainBlend;
     routingControls.sidechainBlendAutomation = targets.sidechainBlendAutomation;
     for (int i = 0; i < count; ++i) {
-        controls.doubles = mix(controls.doubles, mixTarget, parameterStep);
-        if (std::abs(controls.doubles - mixTarget) < 0.00001f)
-            controls.doubles = mixTarget;
         controls.advanced = mix(controls.advanced, targets.advanced ? 1.0f : 0.0f, parameterStep);
         controls.human = mix(controls.human, targets.human, parameterStep);
         controls.width = mix(controls.width, targets.width, parameterStep);
@@ -768,9 +779,7 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
             controls.formantMix * std::min(1.0f, std::abs(controls.formant) * 5.0f));
         const auto leadSample = blendStereoSpectral(leadSpectral, {referenceLeft, referenceRight},
                                                     i, rightChannel, formantBlend);
-        const float referenceMono = 0.5f * (referenceLeft + referenceRight);
         const float timeStep = (6.0f + 5.0f * controls.human) / static_cast<float>(rate);
-        const auto voiceTargets = targets.advanced ? targets.voiceSettings : basicVoiceSettings(controls.human);
         RoutingSources sources;
         sources.sidechainAvailable = auxiliary && auxiliaryChannels > 0;
         sources.sidechain = {alignedAuxiliary[0][i], alignedAuxiliary[1][i]};
@@ -800,60 +809,75 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
             leadMotion.delaySamples * static_cast<float>(1000.0 / rate),
             formantBlend > 0 ? leadMotion.appliedFormant : 0, lv.gainDb,
             std::sqrt(std::max(0.0f, leadMotion.measuredEnergy))};
-        for (size_t index = 0; index < voices.size(); ++index) {
-            auto& voice = voices[index];
-            const auto target = bounded(voiceTargets[index]);
-            auto& v = voice.controls;
-            for (auto member : {&VoiceSettings::gainDb, &VoiceSettings::pan,
-                                &VoiceSettings::delayMs, &VoiceSettings::detuneCents,
-                                &VoiceSettings::formantSemitones, &VoiceSettings::depth,
-                                &VoiceSettings::rateHz, &VoiceSettings::pitchSemitones})
-                v.*member = mix(v.*member, target.*member, parameterStep);
-            v.present = target.present; v.enabled = target.enabled;
-            // Slew the actual read head by at most 1/8 sample per sample. Even
-            // extreme delay/mode automation cannot jump the read position.
-            voice.time = mix(voice.time, voice.targetTime,
-                             std::min(1.0f, timeStep * v.rateHz));
-            const float requestedDelay = std::clamp(static_cast<float>(rate * 0.001) *
-                (v.delayMs + voice.time * 7.0f * controls.human * v.depth),
-                0.0f, static_cast<float>(maxDoubleDelay));
-            voice.delaySamples += std::clamp(requestedDelay - voice.delaySamples, -0.125f, 0.125f);
-            const float delaySamples = voice.delaySamples;
-            const float pan = v.pan * controls.width;
-            const float delayMs = delaySamples * static_cast<float>(1000.0 / rate);
-            if (!voice.running) {
+        bool waitingForVoice = false;
+        if (updateVoices) {
+            const float referenceMono = 0.5f * (referenceLeft + referenceRight);
+            const auto voiceTargets = targets.advanced ? targets.voiceSettings : basicVoiceSettings(controls.human);
+            for (size_t index = 0; index < voices.size(); ++index) {
+                auto& voice = voices[index];
+                if (!targets.doubleOn && !voice.running) continue;
+                const auto target = bounded(voiceTargets[index]);
+                auto& v = voice.controls;
+                for (auto member : {&VoiceSettings::gainDb, &VoiceSettings::pan,
+                                    &VoiceSettings::delayMs, &VoiceSettings::detuneCents,
+                                    &VoiceSettings::formantSemitones, &VoiceSettings::depth,
+                                    &VoiceSettings::rateHz, &VoiceSettings::pitchSemitones})
+                    v.*member = mix(v.*member, target.*member, parameterStep);
+                v.present = target.present; v.enabled = target.enabled;
+                // Slew the actual read head by at most 1/8 sample per sample. Even
+                // extreme delay/mode automation cannot jump the read position.
+                voice.time = mix(voice.time, voice.targetTime,
+                                 std::min(1.0f, timeStep * v.rateHz));
+                const float requestedDelay = std::clamp(static_cast<float>(rate * 0.001) *
+                    (v.delayMs + voice.time * 7.0f * controls.human * v.depth),
+                    0.0f, static_cast<float>(maxDoubleDelay));
+                voice.delaySamples += std::clamp(requestedDelay - voice.delaySamples, -0.125f, 0.125f);
+                const float delaySamples = voice.delaySamples;
+                const float pan = v.pan * controls.width;
+                const float delayMs = delaySamples * static_cast<float>(1000.0 / rate);
+                if (!voice.running) {
+                    snapshots[index] = {target.present, target.enabled, pan, voice.appliedPitch,
+                        voice.appliedDetune, delayMs, voice.appliedFormant, v.gainDb, 0};
+                    continue;
+                }
+                // Hold the envelope shut until both the transform and the current
+                // fractional read position contain post-wake samples. The read
+                // head can only move by 1/8 sample per sample, so readiness holds.
+                const bool primed = float(voice.wakeRemaining) <= float(maxDoubleDelay) - delaySamples;
+                if (voice.wakeRemaining > 0) --voice.wakeRemaining;
+                const bool sounding = targets.doubleOn && target.present && target.enabled && primed;
+                waitingForVoice |= mainDoubleWaking && target.present && target.enabled && !primed;
+                voice.presence = mix(voice.presence, sounding ? 1.0f : 0.0f, parameterStep);
+                if (!sounding && voice.presence < 0.000001f) voice.presence = 0;
+                const float amplitudeTarget = sounding ? dbToGain(v.gainDb) : 0.0f;
+                voice.amplitude = mix(voice.amplitude, amplitudeTarget, parameterStep);
+                if (std::abs(voice.amplitude - amplitudeTarget) < 0.000001f)
+                    voice.amplitude = amplitudeTarget;
+                const float voiceGain = matchedGain(voice.levelMatch, referenceMono * referenceMono,
+                                                    voice.rendered[i] * voice.rendered[i]);
+                voice.delay.push(voice.rendered[i] * voiceGain);
+                const float consonants = articulationDelay.read(static_cast<float>(latencySamples) + delaySamples);
+                const float sample = voice.delay.read(delaySamples) * consonants * voice.amplitude;
+                // Linear pan preserves each voice's contribution in mono. The
+                // fixed scale gives two hard-panned decorrelated voices unity
+                // stereo power; user voice gains are never normalized away.
+                sources.voices[index] = {sample * (1.0f - pan) * 0.5f, sample * (1.0f + pan) * 0.5f};
+                sources.activity[index] = voice.presence;
+                voice.measuredEnergy = mix(voice.measuredEnergy, sample * sample, activityStep);
                 snapshots[index] = {target.present, target.enabled, pan, voice.appliedPitch,
-                    voice.appliedDetune, delayMs, voice.appliedFormant, v.gainDb, 0};
-                continue;
+                    voice.appliedDetune, delayMs,
+                    voice.appliedFormant, v.gainDb, std::sqrt(std::max(0.0f, voice.measuredEnergy))};
             }
-            // Hold the envelope shut until both the transform and the current
-            // fractional read position contain post-wake samples. The read
-            // head can only move by 1/8 sample per sample, so readiness holds.
-            const bool primed = float(voice.wakeRemaining) <= float(maxDoubleDelay) - delaySamples;
-            if (voice.wakeRemaining > 0) --voice.wakeRemaining;
-            const bool sounding = target.present && target.enabled && primed;
-            voice.presence = mix(voice.presence, sounding ? 1.0f : 0.0f, parameterStep);
-            if (!sounding && voice.presence < 0.000001f) voice.presence = 0;
-            const float amplitudeTarget = sounding ? dbToGain(v.gainDb) : 0.0f;
-            voice.amplitude = mix(voice.amplitude, amplitudeTarget, parameterStep);
-            if (std::abs(voice.amplitude - amplitudeTarget) < 0.000001f)
-                voice.amplitude = amplitudeTarget;
-            const float voiceGain = matchedGain(voice.levelMatch, referenceMono * referenceMono,
-                                                voice.rendered[i] * voice.rendered[i]);
-            voice.delay.push(voice.rendered[i] * voiceGain);
-            const float consonants = articulationDelay.read(static_cast<float>(latencySamples) + delaySamples);
-            const float sample = voice.delay.read(delaySamples) * consonants * voice.amplitude;
-            // Linear pan preserves each voice's contribution in mono. The
-            // fixed scale gives two hard-panned decorrelated voices unity
-            // stereo power; user voice gains are never normalized away.
-            sources.voices[index] = {sample * (1.0f - pan) * 0.5f, sample * (1.0f + pan) * 0.5f};
-            sources.activity[index] = voice.presence;
-            voice.measuredEnergy = mix(voice.measuredEnergy, sample * sample, activityStep);
-            snapshots[index] = {target.present, target.enabled, pan, voice.appliedPitch,
-                voice.appliedDetune, delayMs,
-                voice.appliedFormant, v.gainDb, std::sqrt(std::max(0.0f, voice.measuredEnergy))};
         }
 
+        // The routing mask includes both main and independent taps, so wait
+        // conservatively for all requested voices before bringing up the main wet pin.
+        mainDoubleWaking = waitingForVoice && mixTarget > 0.0f;
+        if (!mainDoubleWaking) {
+            controls.doubles = mix(controls.doubles, mixTarget, parameterStep);
+            if (std::abs(controls.doubles - mixTarget) < 0.00001f)
+                controls.doubles = mixTarget;
+        }
         routingControls.mix = controls.doubles;
         if (spatialAutomation != nullptr)
             spatialAutomation->apply(hostOffset + offset + i, routingControls.fxSettings);

@@ -1007,7 +1007,7 @@ int main(int argc, char** argv) {
         const char* name;
         void (*run)();
     };
-    const std::array<Test, 87> tests{{
+    const std::array<Test, 88> tests{{
                 {"Technical typography fits reserved lanes in all themes", vocalstack::typographyMotionTests::run},
             {"Control layout update, midpoint sliders, inward rings and wide Morph", vocalstack::controlLayoutUpdateTests::run},
             {"Compressor measured four-second gain reduction history", vocalstack::compressorHistoryTests::run},
@@ -1075,6 +1075,7 @@ int main(int argc, char** argv) {
             expect(vocalstack::rackUndoIntegrationTests::run(), "Rack Undo integration failed; see named failures above");
         }},
         {"Embedded Stack/Routing tabs retain Advanced in both skins", routingPolish::embeddedTabs},
+        {"Routing toolbar matches preset typography and wraps only when needed", routingPolish::toolbarLayout},
         {"Occupied output replacement, disconnect inspector and cursor zoom", routingPolish::outputGestures},
         {"Multiband output edits preserve other ports", routingPolish::multibandOutputs},
         {"Splitter output edits preserve independent branches", routingPolish::splitterOutputs},

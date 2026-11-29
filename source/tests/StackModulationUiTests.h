@@ -895,9 +895,11 @@ void leadMonitor() {
         expect(owner.getVoiceSnapshots().size() == 8, "Lead must not replace a generated voice slot");
         vocalstack::DoublerPanel stack(owner); stack.setSize(904, 430); stack.sync();
         auto& stackMonitor = component<vocalstack::VoiceMonitor>(stack);
-        int selectedSlot = -99; stack.onVoiceSelected = [&](int slot) { selectedSlot = slot; };
-        stackMonitor.onSelect(8);
-        expect(selectedSlot == -1, "Stack must map monitor index 8 to Lead inspector slot -1");
+        stackMonitor.update({}, lead);
+        bool selectedInStack = false;
+        stackMonitor.onSelect = [&](size_t) { selectedInStack = true; };
+        ui::click(stackMonitor, {452, 52});
+        expect(!selectedInStack, "Stack monitor must not select a voice");
         owner.reset();
         expect(owner.getLeadSnapshot().present && owner.getLeadSnapshot().activity == 0,
                "Reset must clear published Lead activity");

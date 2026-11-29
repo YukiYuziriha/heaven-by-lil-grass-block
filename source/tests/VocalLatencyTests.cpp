@@ -79,6 +79,11 @@ void alignment() {
                 automated.leadSettings.detuneCents = 20;
                 automated.doubleOn = true;
                 automated.doubles = 1;
+                engine.reset(s);
+                signal.run(engine, automated, 0, 8192);
+                for (int i = 0; i < 8192; ++i)
+                    check(signal.outL[i] == (i < reserve ? 0.0f : signal.left[i - reserve]),
+                          "DOUBLE consumed dry before vocal latency was reserved");
                 check(bool(engine.requestGraph(direct(NodeType::lead))), "Lead graph rejected");
                 engine.reset(s);
                 signal.run(engine, automated, 0, 8192);
@@ -127,16 +132,19 @@ void wakeAndSleep() {
     Settings controls;
     controls.levelOn = controls.doubleOn = false;
     VocalEngine engine;
-    engine.prepare(48000, 1, 2, controls, 0, true, 0x02);
+    engine.prepare(48000, 1, 2, controls, 0, true, 0);
     const int latency = engine.vocalLatency();
     check(latency == VocalEngine::defaultLatency, "legacy vocal latency changed");
     Signal signal;
     signal.run(engine, controls, 0, 8192);
-    auto voices = engine.voiceSnapshots();
-    check(voices[0].activity == 0 && voices[1].activity > 0, "independent voice mask ignored");
+    for (const auto& voice : engine.voiceSnapshots())
+        check(voice.activity == 0, "DOUBLE off rendered a main Mix voice at startup");
+    controls.doubles = 1;
     controls.doubleOn = true;
     controls.leadSettings.pitchSemitones = 12;
     signal.run(engine, controls, 8192, 8192 + latency);
+    for (int i = 8192; i < 8192 + latency; ++i)
+        check(signal.outL[i] == signal.left[i - latency], "main Mix faded out dry before voices were primed");
     check(engine.voiceSnapshots()[0].activity == 0, "new voice exposed unprimed samples");
     check(engine.leadSnapshot().pitchSemitones == 0, "new Lead exposed unprimed samples");
     signal.run(engine, controls, 8192 + latency, 16384);
@@ -146,9 +154,51 @@ void wakeAndSleep() {
     controls.leadSettings.pitchSemitones = 0;
     signal.run(engine, controls, 16384, Signal::size);
     check(engine.voiceSnapshots()[0].activity == 0, "main Mix voice did not sleep");
-    check(engine.voiceSnapshots()[1].activity > 0, "independent voice slept with main Mix off");
+    check(engine.voiceSnapshots()[1].activity == 0, "second main Mix voice did not sleep");
+    for (int i = 32000; i < Signal::size; ++i)
+        check(signal.outL[i] == signal.left[i - latency], "main Mix did not settle back to dry");
     check(engine.leadSnapshot().pitchSemitones == 0, "Lead spectral path did not fade out");
     for (float x : signal.outL) check(std::isfinite(x) && std::abs(x) < 2, "invalid transition output");
+}
+
+void independentDoubleGate() {
+    Settings s;
+    s.levelOn = s.doubleOn = false;
+    s.advanced = true;
+    s.doubles = s.human = 0;
+    auto& v = s.voiceSettings[1];
+    v = {true, -3, 0.25f, 20, 0, 0, 0, 0, 12, true};
+    VocalEngine engine;
+    engine.prepare(48000, 2, 2, s, 0, true, 0x02);
+    check(bool(engine.requestGraph(direct(NodeType::voice, 1), 0x02, 0x02)), "voice graph rejected");
+    Signal signal;
+    signal.run(engine, s, 0, 2048);
+    check(engine.voiceSnapshots()[1].activity == 0, "DOUBLE off rendered an independent voice at startup");
+    for (int i = 0; i < 2048; ++i)
+        check(signal.outL[i] == 0 && signal.outR[i] == 0, "independent route leaked with DOUBLE off");
+
+    s.doubleOn = true;
+    signal.run(engine, s, 2048, 8192);
+    check(engine.voiceSnapshots()[1].activity > 0, "main Mix zero muted an independent voice with DOUBLE on");
+    s.doubleOn = false;
+    signal.run(engine, s, 8192, 8193);
+    check(engine.voiceSnapshots()[1].activity > 0, "DOUBLE off hard-muted an independent voice");
+    signal.run(engine, s, 8193, 22528);
+    for (int i = 22000; i < 22528; ++i)
+        check(signal.outL[i] == 0 && signal.outR[i] == 0, "independent fade did not reach exact silence");
+    const auto asleep = engine.voiceSnapshots()[1];
+    check(asleep.activity == 0 && asleep.present && asleep.enabled && asleep.gainDb == v.gainDb
+          && asleep.pitchSemitones == v.pitchSemitones && asleep.delayMs == v.delayMs,
+          "suspension modified individual voice settings");
+
+    s.doubleOn = true;
+    const int primingEnd = 22528 + engine.vocalLatency() + 960;
+    signal.run(engine, s, 22528, primingEnd);
+    for (int i = 22528; i < primingEnd; ++i)
+        check(signal.outL[i] == 0 && signal.outR[i] == 0, "independent wake exposed stale or unprimed audio");
+    signal.run(engine, s, primingEnd, Signal::size);
+    check(engine.voiceSnapshots()[1].activity > 0, "independent voice did not wake again");
+    for (float x : signal.outL) check(std::isfinite(x) && std::abs(x) < 2, "invalid independent transition output");
 }
 }
 
@@ -157,6 +207,7 @@ int main() {
         alignment();
         levelerWithoutVocalBudget();
         wakeAndSleep();
+        independentDoubleGate();
         check(heapCalls == 0, "audio-thread allocation or destruction");
         std::cout << "Vocal latency tests passed\n";
     } catch (const std::exception& e) {

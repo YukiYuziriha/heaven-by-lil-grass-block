@@ -265,7 +265,7 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
             panel.resizingModulation = true;
         }
         void mouseDrag(const juce::MouseEvent& e) override {
-            const int height = panel.constrainedModulationHeight(startHeight - e.getDistanceFromDragStartY());
+            const int height = panel.constrainedModulationHeight(startHeight - e.getDistanceFromDragStartY(), panel.canvas.getY());
             if (height == panel.modulationPanel.getHeight()) return;
             panel.desiredModulationHeight = juce::jlimit(160, 480, height);
             panel.resized();
@@ -523,6 +523,7 @@ public:
                 modulationPanel.setNeon(neon);
         modulationui::styleRotary(nodeValue, neon);
         for (auto& entry : nodeCards) entry.second->setNeon(neon);
+        if (getWidth() > 0) resized();
         repaint(); canvas.repaint();
     }
     void paint(juce::Graphics& g) override {
@@ -534,39 +535,51 @@ public:
         if (grass && inspectorVisible && !inspector.getBounds().isEmpty())
             inspectorBackground.paint(g, inspector.getBounds(), palette.panel, palette.accent, time, .65f);
         g.setColour(palette.border);
-        if (inspectorVisible) g.drawVerticalLine(inspectorDivider.getBounds().getCentreX(), 46.0f, float(inspector.getBottom()));
+        if (inspectorVisible) g.drawVerticalLine(inspectorDivider.getBounds().getCentreX(),
+                                                 float(inspectorDivider.getY() + 2), float(inspector.getBottom()));
         if (modulationDivider.isVisible())
             g.drawHorizontalLine(modulationDivider.getBounds().getCentreY(), float(canvas.getX()), float(canvas.getRight()));
         g.setColour(palette.muted);
         g.setFont(themeFont(theme, 11.5f));
-        g.drawText("Output drag: move / empty drop disconnects  |  Ctrl/Cmd+drag output: source  |  Wheel: zoom  |  Alt/middle drag: pan", 12, 43, getWidth() - 24, 22, juce::Justification::centredLeft);
+        g.drawText("Output drag: move / empty drop disconnects  |  Ctrl/Cmd+drag output: source  |  Wheel: zoom  |  Alt/middle drag: pan",
+                   12, hintTop, getWidth() - 24, 22, juce::Justification::centredLeft);
     }
     void resized() override {
-        auto toolbar = getLocalBounds().reduced(12).removeFromTop(28);
-        for (auto* b : {&add, &undo, &redo, &remove, &bypass, &fit, &zoomOut, &zoomIn}) {
-            const int width = b == &zoomIn || b == &zoomOut ? 30 : b == &remove ? 102 : b == &bypass ? 90 : 66;
-            b->setBounds(toolbar.removeFromLeft(width)); toolbar.removeFromLeft(6);
-        }
-        expandAll.setBounds(toolbar.removeFromLeft(86)); toolbar.removeFromLeft(6);
-        collapseAll.setBounds(toolbar.removeFromLeft(94));
-        inspectorToggle.setBounds(getWidth() - 44, 12, 32, 28);
+        constexpr int inset = 12, gap = 6, rowHeight = ActionTextButton::rowHeight;
+        const int right = getWidth() - inset;
         inspectorToggle.setButtonText(inspectorVisible ? ">" : "<");
         inspectorToggle.setTooltip(inspectorVisible ? "Hide inspector (sticky)" : "Show inspector");
+        const int toggleWidth = juce::jmax(32, inspectorToggle.widthToFit());
+        inspectorToggle.setBounds(right - toggleWidth, inset, toggleWidth, rowHeight);
+
+        int buttonX = inset, rowY = inset, rowRight = inspectorToggle.getX() - gap;
+        for (auto* button : {&add, &undo, &redo, &remove, &bypass, &fit, &zoomOut, &zoomIn, &expandAll, &collapseAll}) {
+            const int width = juce::jmax(rowHeight, button->widthToFit());
+            if (buttonX + width > rowRight && (rowY == inset || buttonX != inset)) {
+                rowY += rowHeight + gap;
+                buttonX = inset;
+                rowRight = right;
+            }
+            button->setBounds(buttonX, rowY, width, rowHeight);
+            buttonX += width + gap;
+        }
+        hintTop = rowY + rowHeight + 1;
+        const int canvasTop = hintTop + 27;
         inspector.setVisible(inspectorVisible); inspectorDivider.setVisible(inspectorVisible);
         const int inspectorWidth = inspectorVisible ? constrainedInspectorWidth(desiredInspectorWidth) : 0;
         const int railWidth = 66;
         const int bottom = getHeight() - 40;
-        const int modulationHeight = constrainedModulationHeight(desiredModulationHeight);
+        const int modulationHeight = constrainedModulationHeight(desiredModulationHeight, canvasTop);
         const bool showModulation = modulationVisible && selectedModulator != 0;
         const int stripTop = showModulation ? bottom - modulationHeight : bottom;
         const int x = getWidth() - inspectorWidth - 12;
-        canvas.setBounds(railWidth + 24, 70, juce::jmax(100, x - railWidth - 44), juce::jmax(0, stripTop - 78));
-        assignmentBanner.setBounds(inspectorVisible ? x : juce::jmax(canvas.getX(), getWidth() - 360), 44,
+        canvas.setBounds(railWidth + 24, canvasTop, juce::jmax(100, x - railWidth - 44), juce::jmax(0, stripTop - canvasTop - 8));
+        assignmentBanner.setBounds(inspectorVisible ? x : juce::jmax(canvas.getX(), getWidth() - 360), hintTop + 1,
                                    inspectorVisible ? inspectorWidth : juce::jmin(348, canvas.getWidth()), 27);
-        inspector.setBounds(x, 76, inspectorWidth, juce::jmax(0, bottom - 84));
-        inspectorDivider.setBounds(x - 13, 44, 10, juce::jmax(0, bottom - 52));
-        addModulator.setBounds(12, 72, railWidth, 28);
-        modulatorViewport.setBounds(12, 106, railWidth, juce::jmax(0, bottom - 106));
+        inspector.setBounds(x, canvasTop + 6, inspectorWidth, juce::jmax(0, bottom - canvasTop - 14));
+        inspectorDivider.setBounds(x - 13, hintTop + 1, 10, juce::jmax(0, bottom - hintTop - 9));
+        addModulator.setBounds(12, canvasTop + 2, railWidth, 28);
+        modulatorViewport.setBounds(12, canvasTop + 36, railWidth, juce::jmax(0, bottom - canvasTop - 36));
         modulatorStrip.setSize(railWidth - modulatorViewport.getScrollBarThickness(), int(modulatorButtons.size()) * 44);
         for (size_t i = 0; i < modulatorButtons.size(); ++i)
             modulatorButtons[i]->setBounds(0, int(i) * 44, modulatorStrip.getWidth(), 41);
@@ -610,6 +623,7 @@ public:
         std::function<void(int)> onSelectVoice;
     std::function<void(const juce::String&)> onRevealParameter;
 private:
+    int hintTop = 43;
     int constrainedInspectorWidth(int desired) const {
         // Match resized(): rail 66 + margins/gap 56 + canvas minimum 100.
         const int available = juce::jmax(0, getWidth() - 222);
@@ -624,9 +638,9 @@ private:
         // Do not hide a pending external layout change from the timer.
         if (currentLayout) lastLayoutSignature = saved.toXmlString();
     }
-    int constrainedModulationHeight(int desired) const {
-        // Canvas starts at 70; reserve the 8px divider and 40px status area.
-        const int available = juce::jmax(0, getHeight() - 118);
+    int constrainedModulationHeight(int desired, int canvasTop) const {
+        // Reserve the 8px divider and 40px status area below the canvas.
+        const int available = juce::jmax(0, getHeight() - canvasTop - 48);
         const int canvasMinimum = juce::jlimit(0, 100, available - 160);
         return juce::jmin(juce::jlimit(160, 480, desired), available - canvasMinimum);
     }
@@ -2630,7 +2644,8 @@ private:
     uint64_t lastStateRevision = 0;
     std::vector<EditState> undoStates, redoStates;
     EditState dragBefore;
-    juce::TextButton add, undo, redo, remove, bypass, fit, zoomOut, zoomIn, disconnect, expandAll, collapseAll, inspectorToggle;
+    ActionTextButton add, undo, redo, remove, bypass, fit, zoomOut, zoomIn, expandAll, collapseAll, inspectorToggle;
+    juce::TextButton disconnect;
         modulationui::Button fxOn;
         std::unique_ptr<VolumeMatchControls> volumeMatch;
     juce::Component inspector;
