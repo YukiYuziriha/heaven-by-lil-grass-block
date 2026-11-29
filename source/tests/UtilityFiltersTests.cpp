@@ -74,11 +74,15 @@ void check(bool ok, const char* message) { if (!ok) throw std::runtime_error(mes
 void near(double a, double b, double tolerance, const char* message) { check(std::abs(a-b) <= tolerance, message); }
 void finite(const std::array<float,2>& x) { check(std::isfinite(x[0]) && std::isfinite(x[1]), "Nonfinite output"); }
 void descriptors() {
-    check(utilityParameterCount == 21, "Parameter index/count contract changed");
-    const std::array<const char*,21> ids {{"gain_db", "stereo_width", "stereo_balance", "stereo_swap",
+    check(legacyUtilityParameterCount == 21 && autoLevelParameterCount == 10 && utilityParameterCount == 31,
+          "Parameter index/count contract changed");
+    const std::array<const char*,31> ids {{"gain_db", "stereo_width", "stereo_balance", "stereo_swap",
         "stereo_invert_left", "stereo_invert_right", "gate_threshold", "gate_range", "gate_ratio",
         "gate_attack", "gate_hold", "gate_release", "xp_mode", "xp_cutoff", "xp_resonance", "xp_drive",
-        "synth_mode", "synth_cutoff", "synth_resonance", "synth_drive", "synth_feedback"}};
+        "synth_mode", "synth_cutoff", "synth_resonance", "synth_drive", "synth_feedback",
+        "auto_level_target", "auto_level_average", "auto_level_response", "auto_level_tolerance", "auto_level_amount",
+        "auto_level_max_boost", "auto_level_max_cut", "auto_level_manual_activity", "auto_level_activity_threshold",
+        "auto_level_output_trim"}};
     UtilitySettings s;
     for (std::size_t i=0; i<utilityParameterCount; ++i) {
         const auto& d=utilityParameters[i];

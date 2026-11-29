@@ -129,7 +129,9 @@ inline juce::ValueTree encode(const Graph& graph, const char* type) {
             creative.setProperty(creativeParameters[p].id, n.creative.values[p], nullptr);
         node.addChild(creative, -1, nullptr);
         juce::ValueTree utility("Utility");
-        for (size_t p = 0; p < utilityParameterCount; ++p)
+        const auto firstUtility = n.type == NodeType::autoLevel ? legacyUtilityParameterCount : 0;
+        const auto endUtility = n.type == NodeType::autoLevel ? utilityParameterCount : legacyUtilityParameterCount;
+        for (size_t p = firstUtility; p < endUtility; ++p)
             utility.setProperty(utilityParameters[p].id, n.utility.values[p], nullptr);
         node.addChild(utility, -1, nullptr);
         juce::ValueTree spectral("SpectralMorph");
@@ -159,7 +161,7 @@ inline bool decode(const juce::ValueTree& tree, Graph& graph) {
             RoutingNode n;
             n.id = static_cast<std::uint32_t>(static_cast<juce::int64>(child.getProperty("id", 0)));
             const int type = child.getProperty("type", -1);
-            if (type < 0 || type > int(NodeType::wetOutput)) return false;
+            if (type < 0 || type > int(NodeType::autoLevel)) return false;
             n.type = static_cast<NodeType>(type);
             n.voiceSlot = child.getProperty("voiceSlot", 0);
             n.enabled = child.getProperty("enabled", true);

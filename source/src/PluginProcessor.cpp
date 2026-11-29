@@ -275,20 +275,20 @@ State::ParameterLayout Processor::makeParameters() {
                     if (text.trim().equalsIgnoreCase(Waveshaper::shapeNames[i])) return int(i + 1);
                 return 0;
             })));
-    const auto appendDescriptor = [&](const juce::String& id, const juce::String& name, const auto& d) {
+    const auto appendDescriptor = [&](const juce::String& id, const juce::String& name, const auto& d, int version = 1) {
         if (id.endsWith("convolution_space")) {
             juce::StringArray choices;
             for (const auto* space : FactoryConvolution::names) choices.add(juce::String(space) + " (synthetic)");
             layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{id, 1}, name, choices, int(d.initial)));
         } else if (d.discrete && d.min == 0 && d.max == 1) {
-            layout.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{id, 1}, name, d.initial >= .5f));
+            layout.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{id, version}, name, d.initial >= .5f));
         } else if (d.discrete) {
-            layout.add(std::make_unique<DiscreteAudioParameterInt>(juce::ParameterID{id, 1}, name,
+            layout.add(std::make_unique<DiscreteAudioParameterInt>(juce::ParameterID{id, version}, name,
                 int(d.min), int(d.max), int(d.initial)));
         } else {
             juce::NormalisableRange<float> range(d.min, d.max);
             if (d.min > 0 && d.max / d.min >= 20) range.setSkewForCentre(std::sqrt(d.min * d.max));
-            layout.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id, 1}, name, range, d.initial,
+            layout.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id, version}, name, range, d.initial,
                 juce::AudioParameterFloatAttributes{}.withLabel(d.unit)));
         }
     };
@@ -301,7 +301,7 @@ State::ParameterLayout Processor::makeParameters() {
                 appendDescriptor(creativeParameterId(slot, p), "FX " + juce::String(int(slot)) + " " + d.label, d);
             }
     for (size_t slot = 1; slot < 16; ++slot)
-        for (size_t p = 0; p < utilityParameterCount; ++p) {
+        for (size_t p = 0; p < legacyUtilityParameterCount; ++p) {
             const auto& d = utilityParameters[p];
             appendDescriptor(utilityParameterId(slot, p), "FX " + juce::String(int(slot)) + " " + d.label, d);
         }
@@ -339,6 +339,11 @@ State::ParameterLayout Processor::makeParameters() {
         }
     percent(int(sidechainBlendParameterIndex), "Sidechain Blend", 0.0f, 2);
     addVoiceCard(sidechainParameterIds, "Sidechain", false, 3);
+    for (size_t slot = 1; slot < 16; ++slot)
+        for (size_t p = legacyUtilityParameterCount; p < utilityParameterCount; ++p) {
+            const auto& d = utilityParameters[p];
+            appendDescriptor(utilityParameterId(slot, p), "FX " + juce::String(int(slot)) + " Auto Level " + d.label, d, 4);
+        }
     return layout;
 }
 
@@ -392,8 +397,8 @@ Settings Processor::settingsFromValues(const std::array<float, parameterIds.size
         if (algorithm > 0) result.fxSettings[slot].waveshaper.shape = algorithm - 1;
         for (size_t p = 0; p < creativeParameterCount; ++p)
             result.fxSettings[slot].creative.values[p] = value(creativeParameterIndex(slot, p));
-                    for (size_t p = 0; p < utilityParameterCount; ++p)
-                        result.fxSettings[slot].utility.values[p] = value(utilityParameterStart + (slot - 1) * utilityParameterCount + p);
+        for (size_t p = 0; p < utilityParameterCount; ++p)
+            result.fxSettings[slot].utility.values[p] = value(utilityParameterIndex(slot, p));
     }
     result.tempoBpm = hostTempo.load(std::memory_order_relaxed);
     result.localMixAutomation = true;
@@ -902,10 +907,18 @@ bool Processor::restoreState(const juce::XmlElement& xml) {
                         initial = node.creative.values[field];
             }
             if (graphTree.isValid() && i >= utilityParameterStart && i < newCreativeParameterStart) {
-                const size_t slot = 1 + (i - utilityParameterStart) / utilityParameterCount;
-                const size_t field = (i - utilityParameterStart) % utilityParameterCount;
+                const size_t slot = 1 + (i - utilityParameterStart) / legacyUtilityParameterCount;
+                const size_t field = (i - utilityParameterStart) % legacyUtilityParameterCount;
                 for (const auto& node : active.nodes)
-                    if (isUtilityEffect(node.type) && processorRouting::fxSlot(node.id) == int(slot))
+                    if (isUtilityEffect(node.type) && node.type != NodeType::autoLevel && processorRouting::fxSlot(node.id) == int(slot))
+                        initial = node.utility.values[field];
+            }
+            if (i >= autoLevelParameterStart) {
+                const auto offset = i - autoLevelParameterStart;
+                const size_t slot = 1 + offset / autoLevelParameterCount;
+                const size_t field = legacyUtilityParameterCount + offset % autoLevelParameterCount;
+                for (const auto& node : active.nodes)
+                    if (node.type == NodeType::autoLevel && processorRouting::fxSlot(node.id) == int(slot))
                         initial = node.utility.values[field];
             }
             if (i == sidechainBlendParameterIndex)
@@ -1195,6 +1208,17 @@ Graph Processor::qualitySnapshot(Graph graph) const {
                 node.spectralMorph = spectralMorphFromValues(v);
             }
         }
+        if (node.type == NodeType::autoLevel) {
+            const int slot = routingFxSlot(node.id);
+            if (slot > 0) {
+                const auto base = 94 + size_t(slot - 1) * 3;
+                node.enabled = values[base]->load(std::memory_order_relaxed) >= .5f;
+                node.mix = values[base + 1]->load(std::memory_order_relaxed) * .01f;
+                node.motion = values[base + 2]->load(std::memory_order_relaxed) * .01f;
+                for (size_t p = legacyUtilityParameterCount; p < utilityParameterCount; ++p)
+                    node.utility.values[p] = values[utilityParameterIndex(size_t(slot), p)]->load(std::memory_order_relaxed);
+            }
+        }
         if (node.type != NodeType::waveshaper) continue;
         const int slot = processorRouting::fxSlot(node.id);
         if (slot > 0 && slot < 16) {
@@ -1409,9 +1433,11 @@ bool Processor::setRoutingGraphImpl(const Graph& graph, juce::String& error, con
                 if (slot > 0 && node.type == NodeType::stereo && (old == previous.nodes.end() || node.monoAudition != old->monoAudition))
                     setParameterValue(parameterIds[stereoMonoParameterStart + slot - 1], node.monoAudition ? 1.f : 0.f);
                 if (slot > 0 && isUtilityEffect(node.type)) {
-                    for (size_t p = 0; p < utilityParameterCount; ++p)
+                    const auto first = node.type == NodeType::autoLevel ? legacyUtilityParameterCount : 0;
+                    const auto end = node.type == NodeType::autoLevel ? utilityParameterCount : legacyUtilityParameterCount;
+                    for (size_t p = first; p < end; ++p)
                         if (old == previous.nodes.end() || node.utility.values[p] != old->utility.values[p])
-                            setParameterValue(parameterIds[utilityParameterStart + (slot - 1) * utilityParameterCount + p], node.utility.values[p]);
+                            setParameterValue(parameterIds[utilityParameterIndex(slot, p)], node.utility.values[p]);
                 }
                 if (slot > 0 && node.type != NodeType::chorale && node.type != NodeType::spectralMorph && !isCreativeEffect(node.type) && !isUtilityEffect(node.type)) {
                     const auto next = processorToneValues(node);

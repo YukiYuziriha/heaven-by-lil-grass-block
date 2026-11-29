@@ -33,11 +33,14 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <numeric>
 #include <stdexcept>
+#include <vector>
 
 using namespace vocalstack;
 namespace {
@@ -70,6 +73,197 @@ struct Meter {
     double rms() const { return std::sqrt(energy / double(std::max(uint64_t{1}, samples))); }
 };
 double db(double amplitude) { return 20 * std::log10(std::max(1.e-30, amplitude)); }
+void validateAutoLevel(const juce::File& preferences) {
+    constexpr size_t slot = 15;
+    constexpr uint32_t nodeId = 114;
+    constexpr double rate = 48000;
+    using U = UtilityParameter;
+    const auto id = [](U field) { return utilityParameterId(slot, size_t(field)); };
+    const auto read = [](Processor& owner, const juce::String& param) {
+        const auto* value = owner.parameters.getRawParameterValue(param);
+        require(value != nullptr, "Missing Auto Level host parameter");
+        return value->load();
+    };
+    const auto write = [](Processor& owner, const juce::String& param, float raw) {
+        auto* value = owner.parameters.getParameter(param);
+        require(value != nullptr, "Missing Auto Level host parameter");
+        value->setValueNotifyingHost(value->convertTo0to1(raw));
+    };
+    const auto near = [](float actual, float expected, const char* message) {
+        require(std::abs(actual - expected) < 1.e-4f * std::max(1.f, std::abs(expected)), message);
+    };
+    auto p = std::make_unique<Processor>();
+    Graph g{{{1, NodeType::lead}, {nodeId, NodeType::autoLevel}, {13, NodeType::output}},
+            {{1, nodeId, 0}, {nodeId, 13, 0}}};
+    auto& node = g.nodes[1];
+    node.enabled = true;
+    node.mix = 1.f;
+    const std::array<float, 10> controls{-16.f, 350.f, 120.f, .5f, 100.f, 4.f, 8.f, 1.f, -48.f, 1.f};
+    for (size_t i = 0; i < controls.size(); ++i)
+        node.utility.values[legacyUtilityParameterCount + i] = controls[i];
+    juce::String error;
+    const bool accepted = p->setRoutingGraph(g, error);
+    require(accepted, error.toRawUTF8());
+    for (size_t i = 0; i < controls.size(); ++i)
+        near(read(*p, utilityParameterId(slot, legacyUtilityParameterCount + i)), controls[i], "Auto Level graph control did not seed host");
+
+    PresetManager presets(*p, preferences);
+    const auto trim = id(U::autoLevelOutputTrimDb);
+    write(*p, trim, 2.f);
+    const auto saved = presets.captureText("Auto Level regression");
+    success(presets.load({PresetManager::factoryNames()[0], {}, 0}));
+    success(presets.loadText(saved));
+    const auto xml = juce::parseXML(p->settingsText());
+    require(xml != nullptr, "Recalled state XML did not parse");
+    const auto patch = juce::ValueTree::fromXml(*xml);
+    Graph active;
+    require(processorRouting::decode(patch.getChildWithName("ActiveRoutingGraph"), active), "Recalled Auto Level graph did not decode");
+    const auto restored = std::find_if(active.nodes.begin(), active.nodes.end(), [](const RoutingNode& n) { return n.id == nodeId; });
+    require(restored != active.nodes.end() && restored->type == NodeType::autoLevel
+        && std::equal(g.links.begin(), g.links.end(), active.links.begin(), active.links.end(),
+            [](const RoutingLink& a, const RoutingLink& b) {
+                return a.source == b.source && a.destination == b.destination
+                    && a.inputPin == b.inputPin && a.sourcePin == b.sourcePin;
+            }), "Preset did not restore the active Auto Level route");
+    for (size_t i = 0; i < controls.size(); ++i) {
+        const auto field = legacyUtilityParameterCount + i;
+        const auto expected = field == size_t(U::autoLevelOutputTrimDb) ? 2.f : controls[i];
+        near(read(*p, utilityParameterId(slot, field)), expected, "Preset did not recall Auto Level host control");
+        near(restored->utility.values[field], expected, "Preset did not recall Auto Level graph control");
+    }
+    near(read(*p, fxParameterId(slot, "On")), 1, "Preset did not recall Auto Level On");
+    near(read(*p, fxParameterId(slot, "Mix")), 100, "Preset did not recall Auto Level Mix");
+
+    p->prepareToPlay(rate, maxBlock);
+    int latency = p->getLatencySamples();
+    require(latency == 0, "Auto Level introduced latency on an otherwise unlatenced route");
+    juce::MidiBuffer midi;
+    int position = 0;
+    const auto gain = [](double db) { return std::pow(10., db / 20.); };
+    const auto tone = [](int sample, int channel) {
+        return float(.08 * std::sin(2 * pi * (channel ? 337 : 223) * sample / rate));
+    };
+    juce::AudioBuffer<float> storage(2, maxBlock);
+    const auto checkAudio = [&](double scale, const juce::String& message, bool hostBypass = false) {
+        // Keep phase and detector history continuous through the host edits.
+        const int measureFrom = position + latency + int(rate * 1.5);
+        const int end = measureFrom + 4096;
+        double maxError = 0;
+        for (size_t block = 0; position < end; ++block) {
+            const int samples = std::min(blocks[block % blocks.size()], end - position);
+            juce::AudioBuffer<float> audio(storage.getArrayOfWritePointers(), 2, samples);
+            for (int c = 0; c < 2; ++c) for (int i = 0; i < samples; ++i)
+                audio.setSample(c, i, tone(position + i, c));
+            if (hostBypass) p->processBlockBypassed(audio, midi);
+            else p->processBlock(audio, midi);
+            if (position + samples > measureFrom) {
+                for (int c = 0; c < 2; ++c) for (int i = std::max(0, measureFrom - position); i < samples; ++i) {
+                    const float out = audio.getSample(c, i);
+                    require(std::isfinite(out), "Nonfinite Auto Level output");
+                    maxError = std::max(maxError, std::abs(out - tone(position + i - latency, c) * scale));
+                }
+            }
+            position += samples;
+        }
+        require(p->getLatencySamples() == latency && maxError < 2.e-4, (message + " (max error " + juce::String(maxError, 6) + ")").toRawUTF8());
+    };
+    // The quiet stereo tone hits the recalled +4 dB boost cap, plus +2 dB trim.
+    checkAudio(gain(6), "Recalled Auto Level did not apply its wet gain");
+    write(*p, id(U::autoLevelAmount), 0);
+    checkAudio(gain(2), "Zero Amount did not remove correction while retaining trim");
+    write(*p, trim, -3);
+    checkAudio(gain(-3), "Output Trim automation did not reach wet audio");
+    write(*p, id(U::autoLevelAmount), 100);
+    write(*p, trim, 2);
+    write(*p, fxParameterId(slot, "Mix"), 50);
+    checkAudio((1 + gain(6)) * .5, "Auto Level Mix was not a linear dry/wet blend");
+
+    // Force actual nonzero latency without removing Auto Level from the route.
+    p->releaseResources();
+    write(*p, "leadPitch", 7);
+    p->prepareToPlay(rate, maxBlock);
+    latency = p->getLatencySamples();
+    require(latency > 0, "Host bypass fixture did not reserve latency");
+    position = 0;
+    checkAudio(1, "Host bypass did not return latency-aligned dry", true);
+}
+
+void benchmarkAutoLevel() {
+    using Clock = std::chrono::steady_clock;
+    constexpr int rate = 48000, measurements = 2048, period = 256;
+    struct Instance {
+        std::unique_ptr<Processor> processor = std::make_unique<Processor>();
+        juce::AudioBuffer<float> audio;
+        juce::MidiBuffer midi;
+        explicit Instance(int block) : audio(2, block) {}
+    };
+    std::array<std::array<float, period>, 2> input{};
+    for (int i = 0; i < period; ++i) {
+        input[0][i] = float(.04 * std::sin(2 * pi * 2 * i / period));
+        input[1][i] = float(.035 * std::sin(2 * pi * 3 * i / period));
+    }
+    std::puts("route,instances,block,budget_us,mean_us,p95_us,p99_us,max_us,mean_budget_pct,p95_budget_pct,over_budget");
+    for (int block : {64, 256}) for (int count : {1, 10, 32}) for (bool wet : {false, true}) {
+        const Graph route = wet
+            ? Graph{{{1, NodeType::lead}, {100, NodeType::autoLevel}, {13, NodeType::output}}, {{1, 100, 0}, {100, 13, 0}}}
+            : Graph{{{1, NodeType::lead}, {13, NodeType::output}}, {{1, 13, 0}}};
+        std::vector<std::unique_ptr<Instance>> instances;
+        for (int i = 0; i < count; ++i) {
+            auto instance = std::make_unique<Instance>(block);
+            auto& p = *instance->processor;
+            juce::String error;
+            const bool accepted = p.setRoutingGraph(route, error);
+            require(accepted, error.toRawUTF8());
+            const auto settings = p.settings();
+            require(!settings.levelOn && !settings.doubleOn && !settings.formantOn && !settings.bypass,
+                "Benchmark enabled processing outside the requested route");
+            p.prepareToPlay(rate, block);
+            require(p.getLatencySamples() == 0, "Unexpected latency in benchmark route");
+            instances.push_back(std::move(instance));
+        }
+        int phase = 0;
+        const auto renderBlock = [&] {
+            for (auto& instance : instances)
+                for (int c = 0; c < 2; ++c)
+                    instance->audio.copyFrom(c, 0, input[c].data() + phase, block);
+            phase = (phase + block) % period;
+            const auto start = Clock::now();
+            for (auto& instance : instances)
+                instance->processor->processBlock(instance->audio, instance->midi);
+            return std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+        };
+        const auto checkOutput = [&] {
+            const int previousPhase = (phase + period - block) % period;
+            for (const auto& instance : instances) {
+                double inputEnergy = 0, outputEnergy = 0;
+                for (int c = 0; c < 2; ++c) for (int i = 0; i < block; ++i) {
+                    const float x = input[c][previousPhase + i], y = instance->audio.getSample(c, i);
+                    require(std::isfinite(y), "Nonfinite benchmark output");
+                    if (!wet) require(x == y, "Dry benchmark route changed its input");
+                    inputEnergy += double(x) * x;
+                    outputEnergy += double(y) * y;
+                }
+                if (wet) require(outputEnergy > 2 * inputEnergy, "Benchmark did not exercise active Auto Level gain");
+            }
+        };
+        for (int i = 0; i < rate * 4 / block; ++i) renderBlock();
+        checkOutput();
+        std::array<double, measurements> times{};
+        for (auto& time : times) time = renderBlock();
+        checkOutput();
+        for (auto& instance : instances) instance->processor->releaseResources();
+        std::sort(times.begin(), times.end());
+        const auto percentile = [&](double p) { return times[size_t(std::ceil(p * times.size())) - 1]; };
+        const auto mean = std::accumulate(times.begin(), times.end(), 0.) / times.size();
+        const double budget = 1.e6 * block / rate;
+        const auto misses = std::distance(std::upper_bound(times.begin(), times.end(), budget), times.end());
+        std::printf("%s,%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.3f,%.3f,%td\n",
+            wet ? "auto_level" : "dry", count, block, budget, mean, percentile(.95), percentile(.99), times.back(),
+            100 * mean / budget, 100 * percentile(.95) / budget, misses);
+        std::fflush(stdout);
+    }
+}
+
 float excitation(int frame, double rate, int channel) {
     const double time = frame / rate, age = std::fmod(time, .37);
     const double envelope = std::exp(-24 * age) * (1 - std::exp(-800 * age));
@@ -224,10 +418,11 @@ void validateVocalGlitchMidi(int latency) {
 }
 int main(int argc, char** argv) {
     try {
-        require(argc <= 2, "Usage: FactoryPresetAudioTests [factory-index | --validate]");
+        require(argc <= 2, "Usage: FactoryPresetAudioTests [factory-index | --validate | --benchmark-auto-level]");
         const bool validateOnly = argc == 2 && std::string_view(argv[1]) == "--validate";
+        const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--benchmark-auto-level";
         int selected = -1;
-        if (argc == 2 && !validateOnly) {
+        if (argc == 2 && !validateOnly && !benchmark) {
             char* end = nullptr;
             const long value = std::strtol(argv[1], &end, 10);
             require(end != argv[1] && *end == '\0' && value >= 0 && value < PresetManager::factoryCount, "Invalid factory index");
@@ -235,6 +430,10 @@ int main(int argc, char** argv) {
         }
         juce::ScopedJuceInitialiser_GUI init;
         juce::ScopedNoDenormals noDenormals;
+        if (benchmark) {
+            benchmarkAutoLevel();
+            return 0;
+        }
         TemporaryFolder files;
         const auto names = PresetManager::factoryNames();
         require(names.size() == PresetManager::factoryCount, "Factory name/recipe count differs");
@@ -263,6 +462,8 @@ int main(int argc, char** argv) {
                 success(result);
             }
             validateVocalGlitchMidi(latency);
+            validateAutoLevel(files.root.getChildFile("auto-level.settings"));
+            std::puts("PASS: Auto Level preset recall, wet gain, automation, Mix and latency-aligned bypass");
             std::puts("PASS: fresh stereo is latency-aligned dry; all factory patches load; Vocal Glitch MIDI quantizes and cancels on seek without changing latency");
             return 0;
         }

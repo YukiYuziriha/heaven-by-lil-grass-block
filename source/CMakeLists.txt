@@ -106,6 +106,9 @@ if(VOCALSTACK_BUILD_TESTS)
     add_executable(vocalstack_utilityfilters_tests tests/UtilityFiltersTests.cpp)
     target_include_directories(vocalstack_utilityfilters_tests PRIVATE src)
     add_test(NAME VocalStackUtilityFilters COMMAND vocalstack_utilityfilters_tests)
+    add_executable(vocalstack_autolevel_tests tests/AutoLevelTests.cpp)
+    target_include_directories(vocalstack_autolevel_tests PRIVATE src)
+    add_test(NAME VocalStackAutoLevel COMMAND vocalstack_autolevel_tests)
     add_executable(vocalstack_dsp_tests tests/DspTests.cpp)
     target_link_libraries(vocalstack_dsp_tests PRIVATE vocalstack_dsp)
     add_test(NAME VocalStackDSP COMMAND vocalstack_dsp_tests)
@@ -160,6 +163,12 @@ if(VOCALSTACK_BUILD_TESTS)
         add_test(NAME VocalStackUtilityVisualUpdate COMMAND VocalStackEditorTests --filter "Utility visual telemetry")
         set_tests_properties(VocalStackEditor VocalStackControlLayoutUpdate VocalStackCompressorHistory VocalStackUtilityVisualUpdate
             PROPERTIES RESOURCE_LOCK VocalStackNativeGui)
+
+        juce_add_console_app(AutoLevelUiPreview PRODUCT_NAME "Auto Level UI Preview")
+        set_target_properties(AutoLevelUiPreview PROPERTIES EXCLUDE_FROM_ALL TRUE)
+        target_sources(AutoLevelUiPreview PRIVATE tests/AutoLevelUiPreview.cpp)
+        target_link_libraries(AutoLevelUiPreview PRIVATE VocalStack vocalstack_dsp
+            juce::juce_audio_processors clap_juce_extensions juce::juce_recommended_config_flags)
 
         juce_add_console_app(VocalStackModulationTests PRODUCT_NAME "Vocal Stack Modulation Tests")
         target_sources(VocalStackModulationTests PRIVATE tests/ModulationBackendTests.cpp)

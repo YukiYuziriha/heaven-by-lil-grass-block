@@ -172,10 +172,10 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
             enabled.setColour(juce::TextButton::textColourOnId, p.background);
             modulationui::styleRotary(localMix, neon);
         }
-        void reveal(const juce::String& id) {
+        juce::Component* reveal(const juce::String& id) {
             if (tone) tone->revealParameter(id);
             if (creative) creative->revealParameter(id);
-            if (utility) utility->revealParameter(id);
+            return utility ? utility->revealParameter(id) : nullptr;
         }
         void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
             if (wheel.deltaY != 0) panel.zoomAt(e.getEventRelativeTo(&panel.canvas).position, wheel.deltaY > 0 ? 1.12f : 1 / 1.12f);
@@ -515,6 +515,7 @@ public:
                 modulationPanel.setNeon(neon);
         modulationui::styleRotary(nodeValue, neon);
         for (auto& entry : nodeCards) entry.second->setNeon(neon);
+        if (getWidth() > 0) layoutToolbar();
         repaint(); canvas.repaint();
     }
     void paint(juce::Graphics& g) override {
@@ -534,13 +535,7 @@ public:
         g.drawText("Output drag: move / empty drop disconnects  |  Ctrl/Cmd+drag output: source  |  Wheel: zoom  |  Alt/middle drag: pan", 12, 43, getWidth() - 24, 22, juce::Justification::centredLeft);
     }
     void resized() override {
-        auto toolbar = getLocalBounds().reduced(12).removeFromTop(28);
-        for (auto* b : {&add, &undo, &redo, &remove, &bypass, &fit, &zoomOut, &zoomIn}) {
-            const int width = b == &zoomIn || b == &zoomOut ? 30 : b == &remove ? 102 : b == &bypass ? 90 : 66;
-            b->setBounds(toolbar.removeFromLeft(width)); toolbar.removeFromLeft(6);
-        }
-        expandAll.setBounds(toolbar.removeFromLeft(86)); toolbar.removeFromLeft(6);
-        collapseAll.setBounds(toolbar.removeFromLeft(94));
+        layoutToolbar();
         inspectorToggle.setBounds(getWidth() - 44, 12, 32, 28);
         inspectorToggle.setButtonText(inspectorVisible ? ">" : "<");
         inspectorToggle.setTooltip(inspectorVisible ? "Hide inspector (sticky)" : "Show inspector");
@@ -602,6 +597,25 @@ public:
         std::function<void(int)> onSelectVoice;
     std::function<void(const juce::String&)> onRevealParameter;
 private:
+    void layoutToolbar() {
+        constexpr int height = 28;
+        auto toolbar = getLocalBounds().reduced(12).removeFromTop(height);
+        const auto place = [&](juce::TextButton& button, int minWidth) {
+            const auto font = button.getLookAndFeel().getTextButtonFont(button, height);
+            const auto widthFor = [&](const juce::String& text) {
+                return int(std::ceil(juce::GlyphArrangement::getStringWidth(font, text))) + 12;
+            };
+            // Reserve both captions so changing the selected FX never shifts the toolbar.
+            const int textWidth = &button == &bypass ? juce::jmax(widthFor("Bypass FX"), widthFor("Enable FX"))
+                                                     : widthFor(button.getButtonText());
+            button.setBounds(toolbar.removeFromLeft(juce::jmax(minWidth, textWidth)));
+            toolbar.removeFromLeft(6);
+        };
+        place(add, 66); place(undo, 66); place(redo, 66);
+        place(remove, 102); place(bypass, 90); place(fit, 66);
+        place(zoomOut, 30); place(zoomIn, 30);
+        place(expandAll, 86); place(collapseAll, 94);
+    }
     int constrainedInspectorWidth(int desired) const {
         // Match resized(): rail 66 + margins/gap 56 + canvas minimum 100.
         const int available = juce::jmax(0, getWidth() - 222);
@@ -705,6 +719,7 @@ private:
                 if (mix || output) { selectedNode = n.id; selectedLink = -1; rebuildInspector(); break; }
             }
         }
+        juce::Component* utilityTarget = nullptr;
         if (!inspectorVisible) if (const auto* n = node(selectedNode); n && isExpanded(*n)) {
             if (!canvas.getLocalBounds().toFloat().contains(cardScreenBounds(*n))) {
                 const auto b = nodeBounds(*n);
@@ -713,23 +728,28 @@ private:
                 pan = canvas.getLocalBounds().getCentre().toFloat() - centre * zoom;
             }
             syncNodeCards();
-            if (const auto it = nodeCards.find(n->id); it != nodeCards.end()) it->second->reveal(id);
+            if (const auto it = nodeCards.find(n->id); it != nodeCards.end()) utilityTarget = it->second->reveal(id);
         }
         if (tonePanel) tonePanel->revealParameter(id);
         if (creativePanel) creativePanel->revealParameter(id);
-        if (utilityPanel) utilityPanel->revealParameter(id);
+        if (utilityPanel) {
+            auto* target = utilityPanel->revealParameter(id);
+            if (inspectorVisible) utilityTarget = target;
+        }
         std::function<juce::Component*(juce::Component&)> find = [&](juce::Component& c) -> juce::Component* {
             if (c.getComponentID() == id) return &c;
             for (auto* child : c.getChildren()) if (auto* match = find(*child)) return match;
             return nullptr;
         };
-        if (auto* target = find(inspectorVisible ? inspector : static_cast<juce::Component&>(canvas))) {
+        if (auto* target = utilityTarget ? utilityTarget : find(inspectorVisible ? inspector : static_cast<juce::Component&>(canvas))) {
             if (auto* content = toneViewport.getViewedComponent(); content && content->isParentOf(target)) {
                 const auto bounds = content->getLocalArea(target, target->getLocalBounds());
                 toneViewport.setViewPosition(0, juce::jmax(0, bounds.getY() - 48));
             }
             addChildComponent(revealBubble);
-            juce::AttributedString text; text.append("Target: " + id, themeFont(componentTheme(*this, neon), 12.0f), juce::Colours::white);
+            const auto message = utilityTarget && target->getComponentID() != id
+                ? juce::String("Enable Manual Activity to show Activity Threshold") : "Target: " + id;
+            juce::AttributedString text; text.append(message, themeFont(componentTheme(*this, neon), 12.0f), juce::Colours::white);
             revealBubble.showAt(target, text, 1600, true, false);
         } else if (onRevealParameter) onRevealParameter(id);
         saveLayout(); syncNodeCards(); canvas.repaint();
@@ -784,6 +804,7 @@ private:
         case NodeType::gate:
         case NodeType::xpFilter:
         case NodeType::synthFilter:
+        case NodeType::autoLevel:
             return UtilityEffectPanel::effectName(utilityKind(n.type)).toUpperCase() + " " + juce::String(routingFxSlot(n.id));
         case NodeType::delay:
         case NodeType::reverb:
@@ -961,6 +982,7 @@ private:
         if (n.type == NodeType::voice || n.type == NodeType::lead) return {400, 258};
         if (n.type == NodeType::spectralMorph) return {500, 310};
         if (isCreativeEffect(n.type)) return {500, 470};
+        if (n.type == NodeType::autoLevel) return {560, 470};
         if (isUtilityEffect(n.type)) {
             const auto kind = utilityKind(n.type);
             int rows = 1; // Dry / Wet plus this effect's actual parameter rows.
@@ -1673,6 +1695,7 @@ private:
             case NodeType::stereo:
             case NodeType::gate:
             case NodeType::xpFilter:
+            case NodeType::autoLevel:
             case NodeType::synthFilter: p = {710, 30}; break;
             case NodeType::splitter: p = {710, 130}; break;
             case NodeType::output: p = {930, 30}; break;
@@ -2016,6 +2039,7 @@ private:
         {60, NodeType::gain, "Gain | level / mute"},
         {61, NodeType::stereo, "Stereo | width / balance / polarity"},
         {62, NodeType::gate, "Gate | downward expansion"},
+        {65, NodeType::autoLevel, "Auto Level | active RMS gain staging"},
         {63, NodeType::xpFilter, "XP Filter | cascaded SVF"},
         {64, NodeType::synthFilter, "Synth Filter | ladder / comb / formant"},
     };
@@ -2406,7 +2430,7 @@ private:
                                      390);
                     return;
                 }
-        fxOn.setBounds(4, 34, 80, 26);
+        fxOn.setBounds(4, 34, 112, 26);
         disconnect.setBounds(4, 34, 130, 28);
         if (creativePanel || utilityPanel || spectralPanel) {
             const int available = juce::jmax(0, inspector.getHeight() - 96);

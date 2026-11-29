@@ -77,15 +77,18 @@ inline constexpr std::array<NodeType, 5> types{NodeType::gain, NodeType::stereo,
 
 inline void parameterContract() {
     auto p = std::make_unique<Processor>();
-    require(creativeParameterCount == 68 && utilityParameterCount == 21 && utilityParameterStart == 1772
-        && parameterIds.size() == 2457 && ModulationBackend::maxTargets == 4096, "Expanded host capacity contract");
-    require(p->getParameters().size() == 2457, "Wrong utility host layout count");
+    require(creativeParameterCount == 68 && legacyUtilityParameterCount == 21 && utilityParameterStart == 1772
+        && autoLevelParameterCount == 10 && autoLevelParameterStart == 2457 && utilityParameterCount == 31
+        && parameterIds.size() == 2607 && ModulationBackend::maxTargets == 4096, "Expanded host capacity contract");
+    require(p->getParameters().size() == 2607, "Wrong utility host layout count");
     for (size_t i = 0; i < parameterIds.size(); ++i)
         require(p->getParameters()[int(i)] == p->parameters.getParameter(parameterIds[i]), "Host layout/index mismatch");
     for (size_t slot = 1; slot <= 15; ++slot) for (size_t i = 0; i < utilityParameterCount; ++i) {
         const auto id = utilityParameterId(slot, i);
         const auto& d = utilityParameters[i]; auto& target = parameter(*p, id);
-        require(id == parameterIds[utilityParameterStart + (slot - 1) * utilityParameterCount + i], "Utility ID offset mismatch");
+        const auto index = i < 21 ? 1772 + (slot - 1) * 21 + i : 2457 + (slot - 1) * 10 + (i - 21);
+        require(utilityParameterIndex(slot, i) == index && id == parameterIds[index]
+            && target.getParameterIndex() == int(index), id + " host index mismatch");
         near(target.getNormalisableRange().start, d.min, id + " minimum");
         near(target.getNormalisableRange().end, d.max, id + " maximum");
         near(read(*p, id), d.initial, id + " initial");
@@ -101,6 +104,8 @@ inline void parameterContract() {
     }
     for (size_t i = 0; i < types.size(); ++i)
         require(int(types[i]) == 14 + int(i) && int(utilityKind(types[i])) == int(i), "Utility node enum/kind mapping");
+    require(int(NodeType::autoLevel) == 28 && utilityKind(NodeType::autoLevel) == UtilityKind::autoLevel,
+        "Auto Level node enum/kind mapping");
     p->resetParameters();
     for (size_t slot = 1; slot <= 15; ++slot) for (size_t i = 0; i < utilityParameterCount; ++i)
         near(read(*p, utilityParameterId(slot, i)), utilityParameters[i].initial, "Reset missed utility parameter");
@@ -111,7 +116,7 @@ inline void roundTrips() {
     Graph g; g.nodes.push_back({1, NodeType::lead}); uint32_t previous = 1;
     for (size_t slot = 1; slot <= types.size(); ++slot) {
         RoutingNode n{uint32_t(99 + slot), types[slot - 1]};
-        for (size_t i = 0; i < utilityParameterCount; ++i) {
+        for (size_t i = 0; i < legacyUtilityParameterCount; ++i) {
             const auto& d = utilityParameters[i];
             n.utility.values[i] = d.discrete ? d.max : d.min + .43f * (d.max - d.min);
         }

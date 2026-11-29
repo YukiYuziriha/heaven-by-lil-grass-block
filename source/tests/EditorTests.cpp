@@ -86,7 +86,7 @@ void advancedParameterContract() {
     Processor& owner = *ownerStorage;
     const std::array<const char*, 10> originalNames{"Leveler", "Mix", "Human", "Width", "Formant",
         "Leveler Active", "Doubler Active", "Formant Active", "Bypass", "Output"};
-    expect(owner.getParameters().size() == 2457, "Expected 2447 legacy parameters, Sidechain Blend, and nine Sidechain card parameters");
+    expect(owner.getParameters().size() == 2607, "Expected 2457 released parameters and 150 appended Auto Level controls");
     for (size_t slot = 1; slot < 16; ++slot) {
         for (size_t field = 0; field < vocalstack::creativeParameterCount; ++field) {
             const auto expectedIndex = field < 48 ? 1007 + (slot - 1) * 48 + field
@@ -98,7 +98,7 @@ void advancedParameterContract() {
             expect(parameter(owner, vocalstack::creativeParameterId(slot, field)).getParameterIndex() == int(expectedIndex),
                    "Creative host parameter index changed");
         }
-        for (size_t field = 0; field < vocalstack::utilityParameterCount; ++field)
+        for (size_t field = 0; field < vocalstack::legacyUtilityParameterCount; ++field)
             expect(parameter(owner, vocalstack::utilityParameterId(slot, field)).getParameterIndex() == int(1772 + (slot - 1) * 21 + field),
                    "Utility host parameter index changed");
     }

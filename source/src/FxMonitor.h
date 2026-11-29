@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
+#include "AutoLevel.h"
 #include "UtilityTelemetry.h"
 
 namespace vocalstack {
@@ -20,6 +22,9 @@ struct FxMonitorFrame {
         size_t gainReductionHistoryUsed = 0, gainReductionHistoryBinSamples = 960;
         bool hasGainReduction = false;
         UtilityHistorySnapshot utilityHistory{};
+    // Latest controller state, before Mix and trim. For measured post-Mix gain
+    // and RMS, read utilityHistory instead of treating correction as reduction.
+    std::optional<AutoLevelSnapshot> autoLevel;
     // 20 ms stereo-union extrema and stereo power, before the slot Mix.
     struct HistoryBin {
         float inputMin = 0, inputMax = 0, wetMin = 0, wetMax = 0;
@@ -150,7 +155,8 @@ public:
                  const std::array<std::array<float, 2>, 3>& bands,
                                   bool hasWet = false, float wetL = 0, float wetR = 0,
                                   int nodeKind = -1, bool hasGainReduction = false,
-                                  UtilityDynamicsSnapshot utilityDynamics = {}, bool hasUtilityDynamics = false) noexcept {
+                                  UtilityDynamicsSnapshot utilityDynamics = {}, bool hasUtilityDynamics = false,
+                                  const std::optional<AutoLevelSnapshot>& autoLevel = std::nullopt) noexcept {
         if (slot >= slotCount) return;
         auto& s = (*slots)[slot];
         if (!s.enabled) return;
@@ -169,6 +175,7 @@ public:
         s.staging.hasGainReduction = hasGainReduction;
         s.staging.gainReductionDb = hasGainReduction ? gainReduction(slot) : 0;
         s.hasUtilityDynamics = hasUtilityDynamics;
+        s.staging.autoLevel = autoLevel;
         if (hasGainReduction) {
             s.reductionPeak = std::max(s.reductionPeak, s.staging.gainReductionDb);
             if (++s.reductionSamples == historyInterval) {
@@ -295,6 +302,7 @@ private:
                 frame.gainReductionHistory[FxMonitorFrame::gainReductionHistoryCount - s.reductionUsed + j] =
                     s.reductionHistory[(s.reductionPosition + FxMonitorFrame::gainReductionHistoryCount - s.reductionUsed + j) % FxMonitorFrame::gainReductionHistoryCount];
             frame.utilityHistory = s.hasUtilityDynamics ? s.utilityHistory.snapshot() : UtilityHistorySnapshot{};
+            frame.autoLevel = s.staging.autoLevel;
             frame.sampleRate = rate;
             frame.sequence = ++s.sequence;
             frame.epoch = s.epoch;

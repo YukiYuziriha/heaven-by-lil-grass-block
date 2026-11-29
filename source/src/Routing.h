@@ -27,7 +27,7 @@ namespace vocalstack {
 // an effect ID, type or wet owner creates fresh state. FX
 // with an internal Mix also restart when switching between native Mix and a
 // separately rendered wet endpoint.
-enum class NodeType : std::uint8_t { lead = 0, voice = 1, chorale = 2, sum = 3, mix = 4, output = 5, waveshaper = 6, equalizer = 7, crossover = 8, delay = 9, reverb = 10, compressor = 11, bitcrusher = 12, granular = 13, gain = 14, stereo = 15, gate = 16, xpFilter = 17, synthFilter = 18, splitter = 19, convolution = 20, saturator = 21, sidechain = 22, spectralMorph = 23, vocalGlitch = 24, sidechainBlend = 25, wetInput = 26, wetOutput = 27 };
+enum class NodeType : std::uint8_t { lead = 0, voice = 1, chorale = 2, sum = 3, mix = 4, output = 5, waveshaper = 6, equalizer = 7, crossover = 8, delay = 9, reverb = 10, compressor = 11, bitcrusher = 12, granular = 13, gain = 14, stereo = 15, gate = 16, xpFilter = 17, synthFilter = 18, splitter = 19, convolution = 20, saturator = 21, sidechain = 22, spectralMorph = 23, vocalGlitch = 24, sidechainBlend = 25, wetInput = 26, wetOutput = 27, autoLevel = 28 };
 inline constexpr std::uint32_t sidechainNodeId = 14;
 inline constexpr std::uint32_t sidechainBlendNodeId = 15;
 
@@ -63,9 +63,10 @@ inline constexpr CreativeKind creativeKind(NodeType type) noexcept {
     return static_cast<CreativeKind>(int(type) - int(NodeType::delay));
 }
 inline constexpr bool isUtilityEffect(NodeType type) noexcept {
-    return type >= NodeType::gain && type <= NodeType::synthFilter;
+    return (type >= NodeType::gain && type <= NodeType::synthFilter) || type == NodeType::autoLevel;
 }
 inline constexpr UtilityKind utilityKind(NodeType type) noexcept {
+    if (type == NodeType::autoLevel) return UtilityKind::autoLevel;
     return static_cast<UtilityKind>(int(type) - int(NodeType::gain));
 }
 // Crossover has separate band outputs, not a single wet bus. Canvas
@@ -665,7 +666,7 @@ private:
             case NodeType::bitcrusher: case NodeType::granular: case NodeType::convolution:
             case NodeType::saturator: case NodeType::vocalGlitch: case NodeType::spectralMorph:
             case NodeType::gain: case NodeType::stereo: case NodeType::gate:
-            case NodeType::xpFilter: case NodeType::synthFilter: {
+            case NodeType::xpFilter: case NodeType::synthFilter: case NodeType::autoLevel: {
                 value = input(0); // Only MAIN contributes audible provenance.
                 if (step.donorWired) {
                     const auto donor = input(1);
@@ -1001,6 +1002,19 @@ private:
             frame.hasWet = step.wetResult < 0 || enabled || frame.mix != 0.;
             return frame;
         }
+        case NodeType::autoLevel: {
+            frame.mix = updateWetMix(step, fx.enabled ? unit(fx.mix, 1.f) : 0.f, true);
+            if (!fx.enabled && frame.mix == 0.) {
+                machine.utility.suspendAutoLevel();
+                return frame;
+            }
+            // At Mix=0 the enabled detector still tracks; only FX On bypass
+            // stops it. Keep feeding the wet endpoint for a latency-bearing pocket.
+            const auto wet = machine.utility.process(dry.left, dry.right, fx.utility);
+            frame.wet = {wet[0], wet[1]};
+            frame.hasWet = true;
+            return frame;
+        }
         default: {
             const bool utility = isUtilityEffect(type);
             const bool snap = utility || !fx.enabled || type == NodeType::convolution || type == NodeType::saturator;
@@ -1019,7 +1033,7 @@ private:
                               const FxSettings& fx, const RoutingControls& controls) noexcept {
         const auto type = step.node.type;
         auto out = frame.dry;
-        if (frame.mix != 0. || (step.wetResult < 0 && frame.hasWet)) {
+        if (frame.mix != 0. || (type != NodeType::autoLevel && step.wetResult < 0 && frame.hasWet)) {
             const auto mixSample = [&](float dry, float wet) {
                 if (type == NodeType::equalizer || type == NodeType::waveshaper)
                     return float(dry * (1. - frame.mix) + wet * frame.mix);
@@ -1052,9 +1066,12 @@ private:
                 dynamics = step.fx->utility.dynamicsSnapshot();
                 if (!showDynamics || fx.mix <= 0) dynamics.gainReductionDb = 0;
             }
+            std::optional<AutoLevelSnapshot> autoLevel;
+            if (type == NodeType::autoLevel) autoLevel = step.fx->utility.autoLevelSnapshot();
             fxMonitor->capture(size_t(slot), step.node.id, in.left, in.right, out.left, out.right, 0, {},
                 wetMeter, frame.wet.left, frame.wet.right, int(type),
-                showDynamics && (type == NodeType::compressor || type == NodeType::gate), dynamics, type == NodeType::gate);
+                showDynamics && (type == NodeType::compressor || type == NodeType::gate), dynamics,
+                type == NodeType::gate || type == NodeType::autoLevel, autoLevel);
         }
         return out;
     }
@@ -1242,13 +1259,16 @@ private:
                 }
                 ++effects; break;
             case NodeType::gain: case NodeType::stereo: case NodeType::gate:
-            case NodeType::xpFilter: case NodeType::synthFilter:
-                for (size_t p = 0; p < utilityParameterCount; ++p) {
+            case NodeType::xpFilter: case NodeType::synthFilter: case NodeType::autoLevel: {
+                const auto first = n.type == NodeType::autoLevel ? legacyUtilityParameterCount : 0;
+                const auto end = n.type == NodeType::autoLevel ? utilityParameterCount : legacyUtilityParameterCount;
+                for (size_t p = first; p < end; ++p) {
                     const auto& d = utilityParameters[p]; const float x = n.utility.values[p];
                     if (!std::isfinite(x) || x < d.min || x > d.max || (d.discrete && x != std::round(x)))
                         return {false, "invalid utility effect controls"};
                 }
                 ++effects; break;
+            }
             case NodeType::output: ++outputs; break;
             case NodeType::wetInput: case NodeType::wetOutput:
                 if (!n.wetOwner) return {false, "Wet In and Wet Out require a pocket owner"};

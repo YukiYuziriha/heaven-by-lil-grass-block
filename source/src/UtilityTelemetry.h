@@ -14,6 +14,10 @@ struct UtilityHistorySnapshot {
     static constexpr size_t capacity = 200;
     struct Bin {
         float inputDb = -72, outputDb = -72, thresholdDb = -40, gainReductionDb = 0;
+        // Measured signed output/input RMS change, including Mix and output trim.
+        // The ratio is undefined for silence; consumers should skip those bins.
+        float appliedGainDb = 0;
+        bool appliedGainValid = false;
     };
     std::array<Bin, capacity> bins{}; // oldest first, valid bins right-aligned
     size_t used = 0;
@@ -36,8 +40,11 @@ public:
         reduction += std::isfinite(dynamics.gainReductionDb) ? std::max(0.f, dynamics.gainReductionDb) : 0;
         threshold += std::isfinite(dynamics.thresholdDb) ? dynamics.thresholdDb : -40;
         if (++partial != interval) return;
-        history.bins[position] = {powerDb(inputPower / double(interval)), powerDb(outputPower / double(interval)),
-            float(threshold / double(interval)), float(reduction / double(interval))};
+        const float inputDb = powerDb(inputPower / double(interval));
+        const float outputDb = powerDb(outputPower / double(interval));
+        const bool appliedGainValid = inputPower > 1.e-30 * double(interval);
+        history.bins[position] = {inputDb, outputDb, float(threshold / double(interval)),
+            float(reduction / double(interval)), appliedGainValid ? outputDb - inputDb : 0.f, appliedGainValid};
         position = (position + 1) % UtilityHistorySnapshot::capacity;
         history.used = std::min(history.used + 1, UtilityHistorySnapshot::capacity);
         history.samples += interval; partial = 0; inputPower = outputPower = reduction = threshold = 0;

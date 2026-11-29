@@ -51,7 +51,7 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
     struct Row final : juce::Component {
         Row(UtilityEffectPanel& p, const juce::String& parameterId, const juce::String& name,
             const char* unit, bool discrete, bool mode, size_t field)
-            : panel(p), id(parameterId) {
+            : panel(p), id(parameterId), field(field) {
             setComponentID(id + "Control");
             label.setText(name, juce::dontSendNotification);
             label.setFont(juce::Font(pixelFontOptions(ParameterKnob::controlFontSize)));
@@ -90,13 +90,14 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
                 link = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(panel.owner.parameters, id, slider);
                 if (auto* parameter = panel.owner.parameters.getParameter(id))
                     slider.setDoubleClickReturnValue(true, parameter->convertFrom0to1(parameter->getDefaultValue()));
-                const juce::String suffix(unit);
+                const juce::String suffix = field == size_t(UtilityParameter::autoLevelTargetDb) ? "dBFS" : unit;
                 const bool gain = field == size_t(UtilityParameter::gainDb) && panel.kind == UtilityKind::gain;
                 if (gain) slider.setSkewFactorFromMidPoint(-12.0);
-                slider.textFromValueFunction = [suffix, gain](double v) {
+                const bool wholeMilliseconds = panel.kind == UtilityKind::autoLevel && suffix == "ms";
+                slider.textFromValueFunction = [suffix, gain, wholeMilliseconds](double v) {
                     if (gain && v <= -120) return juce::String::fromUTF8("-\xe2\x88\x9e dB");
                     if (suffix == "Hz" && v >= 1000) return juce::String(v / 1000, 2) + " kHz";
-                    return juce::String(v, suffix == "%" || suffix == "Hz" ? 0 : 2) + (suffix == ":1" ? suffix : " " + suffix);
+                    return juce::String(v, suffix == "%" || suffix == "Hz" || wholeMilliseconds ? 0 : 2) + (suffix == ":1" ? suffix : " " + suffix);
                 };
                 slider.valueFromTextFunction = [suffix, gain](const juce::String& text) {
                     if (gain && (text.containsIgnoreCase("inf") || text.contains(juce::String::fromUTF8("\xe2\x88\x9e")))) return -120.0;
@@ -108,6 +109,13 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
                 slider.onValueChange = [this] { panel.changed(); };
                 // Numeric entry is a child Label, not a Slider drag.
                 slider.addMouseListener(this, true); slider.updateText();
+            }
+            if (panel.kind == UtilityKind::autoLevel) {
+                const auto help = autoLevelControlHelp(field);
+                slider.setTooltip(help);
+                toggle.setTooltip(help);
+                label.setTooltip(help);
+                label.setInterceptsMouseClicks(true, false);
             }
             detail::passiveControl(*this);
         }
@@ -168,6 +176,7 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
         }
         UtilityEffectPanel& panel;
         juce::String id;
+        const size_t field;
         ParameterKnob::Style style;
         juce::Label label;
         EditSlider slider;
@@ -193,7 +202,8 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
         };
     public:
         explicit Visual(UtilityEffectPanel& p) : FxMonitorView(p.owner, p.slot, p.isFilter()), panel(p) {
-            setComponentID("utilityVisual"); setName("Utility response and live pre/post monitor");
+            setComponentID("utilityVisual");
+            setName(panel.kind == UtilityKind::autoLevel ? "Auto Level live monitor" : "Utility response and live pre/post monitor");
             for (size_t i = 0; i < utilityParameterCount; ++i)
                 if (utilityParameters[i].kind == panel.kind)
                     targets[i].parameter = monitorOwner.parameters.getParameter(utilityParameterId(monitorSlot, i));
@@ -203,6 +213,8 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
                 ? "Measured 4-second history: oldest left, newest right. Input (secondary) and final output (text) stereo RMS use fixed -72..0 dBFS; threshold is the muted line. Actual DSP GR (accent) uses the right 0..36 dB scale, increasing downward; values beyond either guide are clipped visually, not in audio. The existing GR meter retains its full 0..96 dB range. No history is synthesized when telemetry is absent."
                 : panel.kind == UtilityKind::stereo
                 ? "Final output L/R RMS activity, fixed -72..0 dBFS. Correlation is normalized L/R cross-power of this copied audio window: +1 correlated, -1 anti-phase. Silence or one silent channel is undefined, not mono. PRE/POST stereo RMS below is secondary; these meters do not measure stereo width."
+                : panel.kind == UtilityKind::autoLevel
+                ? "Input and final post-Mix output are measured stereo RMS in dBFS. Correction is the signed controller gain before Mix and Output Trim. The 4-second graph shows measured output/input RMS change including Mix and trim; gaps have no valid ratio. The graph clips at +/-24 dB, not in audio."
                 : panel.kind == UtilityKind::gain
                 ? "Measured stereo input and final output RMS. Utility Gain spans exact mute to +24 dB; global Output range is unchanged."
                 : "Filter: drag horizontally for cutoff, vertically for resonance. Curve uses effective modulation targets, not live smoothed DSP state. PRE/POST FFT is stereo power, Hann-normalized peak dBFS; it is not the response curve. Synth curves are cached, finite-impulse small-signal estimates, not exact nonlinear transfer functions. Comb delay is frozen.");
@@ -587,20 +599,89 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
             g.drawText("-1 anti-phase", labels, juce::Justification::centredLeft);
             g.drawText("+1 mono", labels, juce::Justification::centredRight);
         }
+        static const char* autoLevelStatusText(AutoLevelStatus status) {
+            switch (status) {
+                case AutoLevelStatus::waiting: return "Waiting for active audio";
+                case AutoLevelStatus::tracking: return "Tracking";
+                case AutoLevelStatus::withinTarget: return "Within target";
+                case AutoLevelStatus::holding: return "Holding";
+                case AutoLevelStatus::silence: return "Silence";
+                case AutoLevelStatus::limited: return "Limited";
+            }
+            return "Status unavailable";
+        }
+        void paintAutoLevelStatus(juce::Graphics& g, juce::Rectangle<int>& b, const ThemePalette& c, bool live) const {
+            const auto* snapshot = live && frame.autoLevel ? &*frame.autoLevel : nullptr;
+            const bool bypassed = ready && !enabled;
+            g.setColour(snapshot && !bypassed ? c.accent : c.muted);
+            g.drawText(bypassed ? "Status: Bypassed" : snapshot ? juce::String("Status: ") + autoLevelStatusText(snapshot->status)
+                : live ? "Status unavailable" : "No live monitor data", b.removeFromTop(19), juce::Justification::centredLeft);
+            juce::String value = "--";
+            if (snapshot && !bypassed && std::isfinite(snapshot->correctionDb)) {
+                const auto db = std::abs(snapshot->correctionDb) < .05f ? 0.f : snapshot->correctionDb;
+                value = (db > 0.f ? "+" : "") + juce::String(db, 1) + " dB";
+            }
+            g.setColour(c.text);
+            auto row = b.removeFromTop(18);
+            g.drawText(value, row.removeFromRight(78), juce::Justification::centredRight);
+            g.drawText("Correction (wet)", row, juce::Justification::centredLeft);
+        }
+        void paintAutoLevelHistory(juce::Graphics& g, juce::Rectangle<int> b, const ThemePalette& c, bool live) const {
+            g.setColour(c.muted);
+            g.drawText("4 s | Measured post-Mix gain (dB)", b.removeFromTop(16), juce::Justification::centredLeft);
+            const auto plot = b.withTrimmedLeft(26).withTrimmedRight(2).reduced(0, 6).toFloat();
+            const auto yFor = [&](float db) { return plot.getCentreY() - std::clamp(db / 24.f, -1.f, 1.f) * plot.getHeight() * .5f; };
+            for (int db : {24, 0, -24}) {
+                const auto y = int(yFor(float(db)));
+                g.setColour(c.border.withAlpha(db == 0 ? 1.f : .5f));
+                g.drawHorizontalLine(y, plot.getX(), plot.getRight());
+                g.setColour(c.muted);
+                g.drawText(db > 0 ? "+24" : juce::String(db), b.getX(), y - 6, 23, 12, juce::Justification::centredRight);
+            }
+            const auto& history = frame.utilityHistory;
+            const auto used = std::min(history.used, history.capacity);
+            juce::Path trace;
+            bool connected = false, any = false;
+            g.setColour(c.accent);
+            if (live) for (size_t i = history.capacity - used; i < history.capacity; ++i) {
+                const auto& bin = history.bins[i];
+                if (!bin.appliedGainValid || !std::isfinite(bin.appliedGainDb)) { connected = false; continue; }
+                const float age = float((history.capacity - 1 - i) * history.binSeconds / 4.);
+                const float x = plot.getRight() - age * plot.getWidth();
+                const float y = yFor(bin.appliedGainDb);
+                if (connected) trace.lineTo(x, y);
+                else { trace.startNewSubPath(x, y); g.fillEllipse(x - 1, y - 1, 2, 2); }
+                connected = any = true;
+            }
+            g.strokePath(trace, juce::PathStrokeType(1.25f));
+            if (!any) {
+                g.setColour(c.muted);
+                g.drawText("No measured gain yet", plot.toNearestInt(), juce::Justification::centred);
+            }
+        }
         void paintMeters(juce::Graphics& g, const ThemePalette& c) {
             auto b = getLocalBounds().reduced(8);
+            const bool autoLevel = panel.kind == UtilityKind::autoLevel;
+            const bool live = hasLiveFrame() && (!autoLevel || (!isStreamStalled() && frame.nodeKind == int(NodeType::autoLevel)));
             if (panel.kind == UtilityKind::stereo) paintStereo(g, b, c);
+            if (autoLevel) {
+                g.setFont(themeFont(componentTheme(*this, neon), 11.f));
+                paintAutoLevelStatus(g, b, c, live);
+            }
             g.setColour(c.text);
-            g.drawText(hasLiveFrame() ? "STEREO RMS | pre / post" : "No live pre / post monitor", b.removeFromTop(18), juce::Justification::centredLeft);
+            g.drawText(autoLevel ? "STEREO RMS | dBFS" : live ? "STEREO RMS | pre / post" : "No live pre / post monitor", b.removeFromTop(18), juce::Justification::centredLeft);
             for (int post = 0; post < 2; ++post) {
                 double power = 0;
-                if (hasLiveFrame()) for (const auto& channel : post ? frame.output : frame.input)
+                if (live) for (const auto& channel : post ? frame.output : frame.input)
                     for (float v : channel) power += double(v) * v;
                 const double rms = std::sqrt(power / double(2 * FxMonitorFrame::sampleCount));
                 const float db = float(20 * std::log10(std::max(1.e-12, rms)));
                 auto row = b.removeFromTop(22);
-                g.setColour(c.muted); g.drawText(post ? "POST" : "PRE", row.removeFromLeft(34), juce::Justification::centredLeft);
-                g.drawText(rms > 0 ? juce::String(db, 1) + " dBFS" : "-inf dBFS", row.removeFromRight(78), juce::Justification::centredRight);
+                g.setColour(c.muted);
+                g.drawText(autoLevel ? (post ? "OUTPUT" : "INPUT") : (post ? "POST" : "PRE"),
+                    row.removeFromLeft(autoLevel ? 54 : 34), juce::Justification::centredLeft);
+                g.drawText(autoLevel && !live ? "--" : rms > 0 ? juce::String(db, 1) + " dBFS" : "-inf dBFS",
+                    row.removeFromRight(78), juce::Justification::centredRight);
                 auto bar = row.toFloat().reduced(3, 7);
                 g.setColour(c.border); g.fillRect(bar);
                 g.setColour((post ? c.accent : c.secondary).withAlpha(opacity));
@@ -612,6 +693,8 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
                 auto bar = b.removeFromTop(5).toFloat(); g.setColour(c.border); g.fillRect(bar);
                 g.setColour(c.accent); g.fillRect(bar.withWidth(bar.getWidth() * juce::jlimit(0.f, 1.f, reduction / 96)));
                 b.removeFromTop(5); paintGateHistory(g, b, c);
+            } else if (autoLevel) {
+                b.removeFromTop(5); paintAutoLevelHistory(g, b, c, live);
             }
         }
         UtilityEffectPanel& panel;
@@ -641,7 +724,8 @@ public:
         overview.setText(description(kind), juce::dontSendNotification);
         overview.setFont(juce::Font(pixelFontOptions(11.5f))); overview.setJustificationType(juce::Justification::topLeft);
         overview.setInterceptsMouseClicks(false, false); content.addAndMakeVisible(overview);
-        addRow(fxParameterId(slot, "Mix"), kind == UtilityKind::gain ? "Wet (legacy)" : "Dry / Wet", "%", false, false, utilityParameterCount);
+        addRow(fxParameterId(slot, "Mix"), kind == UtilityKind::gain ? "Wet (legacy)"
+            : kind == UtilityKind::autoLevel ? "Mix" : "Dry / Wet", "%", false, false, utilityParameterCount);
         mixRow = rows.back().get();
         if (kind == UtilityKind::gain) {
             const juce::String help = "Legacy dry/wet blend retained from this state or automation. 100% Wet is normal Gain operation; hidden at 100%. No recalled value is reset.";
@@ -656,10 +740,27 @@ public:
             monoAudition.onClick = [this] { changed(); };
             content.addAndMakeVisible(monoAudition);
         }
-        for (size_t i = 0; i < utilityParameterCount; ++i) {
+        const auto addField = [this](size_t i) {
             const auto& d = utilityParameters[i];
-            if (d.kind == kind) addRow(utilityParameterId(slot, i), d.label, d.unit, d.discrete,
+            addRow(utilityParameterId(slot, i), d.label, d.unit, d.discrete,
                 i == size_t(UtilityParameter::xpMode) || i == size_t(UtilityParameter::synthMode), i);
+        };
+        if (kind == UtilityKind::autoLevel) {
+            using P = UtilityParameter;
+            for (auto field : {P::autoLevelTargetDb, P::autoLevelAverageMs, P::autoLevelResponseMs,
+                               P::autoLevelToleranceDb, P::autoLevelMaxBoostDb, P::autoLevelOutputTrimDb,
+                               P::autoLevelManualActivity, P::autoLevelAmount, P::autoLevelMaxCutDb, P::autoLevelActivityThresholdDb}) {
+                addField(size_t(field));
+                if (field == P::autoLevelManualActivity) manualActivityRow = rows.back().get();
+            }
+            advanced.setButtonText("Advanced"); advanced.setComponentID("autoLevelAdvanced");
+            advanced.setClickingTogglesState(true);
+            advanced.setTooltip("Show Amount, Max Cut and activity detection. Expanding or closing does not change the sound.");
+            advanced.onClick = [this] { updateAutoLevelRows(); };
+            content.addAndMakeVisible(advanced);
+        } else {
+            for (size_t i = 0; i < utilityParameterCount; ++i)
+                if (utilityParameters[i].kind == kind) addField(i);
         }
         // Count actual displayed continuous controls, including the slot dry/wet.
         const auto count = std::count_if(rows.begin(), rows.end(), [](const auto& row) { return row->slider.isVisible(); });
@@ -690,6 +791,7 @@ public:
             case UtilityKind::gate: return "Gate";
             case UtilityKind::xpFilter: return "XP Filter";
             case UtilityKind::synthFilter: return "Synth Filter";
+            case UtilityKind::autoLevel: return "Auto Level";
         }
         return {};
     }
@@ -700,6 +802,7 @@ public:
             case UtilityKind::gate: return "Stereo-linked downward expansion with opening attack, hold and closing release. Meter shows actual DSP gain reduction.";
             case UtilityKind::xpFilter: return "Cascaded state-variable filter. Response is the settled wet model; drive is a local small-signal approximation.";
             case UtilityKind::synthFilter: return "13 filter modes: digital, ladder, dirty, diode, analog, comb and four-formant morph. Cached finite-impulse estimate; nonlinear and moving-delay responses are approximate.";
+            case UtilityKind::autoLevel: return "Slow, stereo-linked gain staging toward an active RMS target. Does not mute silence or limit peaks.";
         }
         return {};
     }
@@ -708,15 +811,30 @@ public:
         overview.setColour(juce::Label::textColourId, themePalette(*this, neon).muted);
         for (auto& row : rows) row->setNeon(value);
         const auto c = themePalette(*this, neon);
-        monoAudition.setColour(juce::TextButton::buttonColourId, c.inset);
-        monoAudition.setColour(juce::TextButton::buttonOnColourId, c.accent);
-        monoAudition.setColour(juce::TextButton::textColourOffId, c.text);
-        monoAudition.setColour(juce::TextButton::textColourOnId, c.background);
+        for (auto* button : {static_cast<juce::TextButton*>(&monoAudition), &advanced}) {
+            button->setColour(juce::TextButton::buttonColourId, c.inset);
+            button->setColour(juce::TextButton::buttonOnColourId, c.accent);
+            button->setColour(juce::TextButton::textColourOffId, c.text);
+            button->setColour(juce::TextButton::textColourOnId, c.background);
+        }
         if (!getLocalBounds().isEmpty()) resized();
         repaint();
     }
-    void revealParameter(const juce::String& id) {
-        for (const auto& row : rows) if (row->id == id) viewport.setViewPosition(0, juce::jmax(0, row->getY() - 26));
+    juce::Component* revealParameter(const juce::String& id) {
+        for (const auto& row : rows) if (row->id == id) {
+            if (isAutoLevelAdvanced(row->field)) {
+                advanced.setToggleState(true, juce::dontSendNotification);
+                updateAutoLevelRows();
+            }
+            // Revealing the conditional control must not switch the detector mode.
+            auto* target = !row->isVisible() && row->field == size_t(UtilityParameter::autoLevelActivityThresholdDb)
+                ? manualActivityRow : row.get();
+            viewport.setViewPosition(0, juce::jmax(0, target->getY() - 26));
+            if (target->toggle.isVisible()) return &target->toggle;
+            if (target->combo.isVisible()) return &target->combo;
+            return &target->slider;
+        }
+        return nullptr;
     }
     void paint(juce::Graphics& g) override {
             const auto palette = themePalette(*this, neon);
@@ -732,7 +850,8 @@ public:
         const int controlX = wide ? 8 + visualWidth + 6 : 8;
         const int controlWidth = wide ? inner - visualWidth - 6 : inner;
         int y = 8;
-        const int visualHeight = isFilter() ? 238 : kind == UtilityKind::gate ? 292 : kind == UtilityKind::stereo ? 188 : 84;
+        const int visualHeight = isFilter() ? 238 : kind == UtilityKind::gate ? 292
+                    : kind == UtilityKind::autoLevel ? 202 : kind == UtilityKind::stereo ? 188 : 84;
         visual.setBounds(8, y, visualWidth, visualHeight); y += visualHeight + 6;
         juce::AttributedString descriptionText;
         descriptionText.append(overview.getText(), themeFont(overview, 11.5f));
@@ -743,12 +862,17 @@ public:
         const int visualBottom = y;
         if (wide) y = 8;
         if (kind == UtilityKind::stereo) { monoAudition.setBounds(controlX, y, controlWidth, 28); y += 34; }
-        constexpr int knobWidth = 82, knobHeight = 102, knobGap = 2;
+        constexpr int knobWidth = 82, dbfsKnobWidth = 108, knobHeight = 102, knobGap = 2;
         int x = controlX, rowHeight = 0;
         const auto flush = [&] {
             if (rowHeight != 0) { y += rowHeight + knobGap; x = controlX; rowHeight = 0; }
         };
         for (const auto& row : rows) {
+            if (row.get() == manualActivityRow) {
+                flush();
+                advanced.setBounds(controlX, y, juce::jmin(144, controlWidth), 28);
+                y += 30;
+            }
             if (!row->isVisible()) continue;
             if (row->combo.isVisible() || (row->slider.isVisible()
                             && row->slider.getSliderStyle() == juce::Slider::LinearHorizontal)) {
@@ -758,7 +882,10 @@ public:
                 row->setBounds(controlX, y, controlWidth, height); y += height + knobGap;
             } else {
                 const bool toggle = row->toggle.isVisible();
-                const int cellWidth = toggle ? 64 : knobWidth;
+                // Leave room for the signed value, both decimals and the dBFS suffix.
+                const bool dbfs = row->field == size_t(UtilityParameter::autoLevelTargetDb)
+                               || row->field == size_t(UtilityParameter::autoLevelActivityThresholdDb);
+                const int cellWidth = row.get() == manualActivityRow ? 144 : toggle ? 64 : dbfs ? dbfsKnobWidth : knobWidth;
                 const int cellHeight = toggle ? 28 : knobHeight;
                 // Keep switches out of tall knob rows, but let adjacent switches share a row.
                 if (rowHeight != 0 && (rowHeight != cellHeight || x + cellWidth > controlX + controlWidth)) flush();
@@ -772,6 +899,39 @@ public:
         viewport.setViewPosition(position);
     }
 private:
+    static bool isAutoLevelAdvanced(size_t field) {
+        using P = UtilityParameter;
+        return field == size_t(P::autoLevelManualActivity) || field == size_t(P::autoLevelAmount)
+            || field == size_t(P::autoLevelMaxCutDb) || field == size_t(P::autoLevelActivityThresholdDb);
+    }
+    static const char* autoLevelControlHelp(size_t field) {
+        if (field == utilityParameterCount)
+            return "Blend dry input with the corrected and trimmed signal. At 0% Wet the output is dry, but the enabled detector still tracks.";
+        switch (static_cast<UtilityParameter>(field)) {
+            case UtilityParameter::autoLevelTargetDb: return "Desired active-signal RMS level in dBFS. This is not a peak ceiling or a LUFS target.";
+            case UtilityParameter::autoLevelAverageMs: return "How much recent active audio contributes to the RMS estimate. Longer averaging follows sustained level rather than individual words.";
+            case UtilityParameter::autoLevelResponseMs: return "How quickly applied gain moves toward the correction. Boost responds more slowly than cut.";
+            case UtilityParameter::autoLevelToleranceDb: return "RMS error inside this band around Target requests no correction. Outside the band only the excess error is corrected.";
+            case UtilityParameter::autoLevelMaxBoostDb: return "Caps positive correction. Recent peaks can restrict boost further; this does not limit the output peaks.";
+            case UtilityParameter::autoLevelOutputTrimDb: return "Fixed gain applied to the wet signal after correction, before Mix. It does not change the detector's input or target.";
+            case UtilityParameter::autoLevelAmount: return "Scales the requested correction before the boost and cut limits. Unlike Mix, it does not blend in the dry signal.";
+            case UtilityParameter::autoLevelMaxCutDb: return "Caps how many dB of attenuation the controller can request.";
+            case UtilityParameter::autoLevelManualActivity: return "Use a custom activity threshold instead of the built-in -55 dBFS threshold. Activity affects measurement and correction, not muting.";
+            case UtilityParameter::autoLevelActivityThresholdDb: return "Input RMS floor for detecting active audio in Manual Activity mode. This changes what counts toward the estimate, not what passes through.";
+            default: return "";
+        }
+    }
+    void updateAutoLevelRows() {
+        if (!manualActivityRow || editing) return;
+        const bool expanded = advanced.getToggleState();
+        const bool manual = manualActivityRow->toggle.getToggleState();
+        bool layoutChanged = false;
+        for (const auto& row : rows) if (isAutoLevelAdvanced(row->field)) {
+            const bool visible = expanded && (row->field != size_t(UtilityParameter::autoLevelActivityThresholdDb) || manual);
+            if (row->isVisible() != visible) { row->setVisible(visible); layoutChanged = true; }
+        }
+        if (layoutChanged) resized();
+    }
     bool isFilter() const { return kind == UtilityKind::xpFilter || kind == UtilityKind::synthFilter; }
     size_t cutoffField() const { return size_t(kind == UtilityKind::xpFilter ? UtilityParameter::xpCutoff : UtilityParameter::synthCutoff); }
     size_t resonanceField() const { return size_t(kind == UtilityKind::xpFilter ? UtilityParameter::xpResonance : UtilityParameter::synthResonance); }
@@ -785,6 +945,7 @@ private:
     void end() {
         if (!editing) return;
         editing = false; if (onEndEdit) onEndEdit(); visual.refresh();
+        updateAutoLevelRows();
     }
     void changed() {
         // SliderAttachment has delivered the host value before this callback.
@@ -802,6 +963,7 @@ private:
     void timerCallback() override {
         for (auto& row : rows) row->refresh();
         visual.refresh();
+        updateAutoLevelRows();
         if (kind == UtilityKind::gain && mixRow && !editing) {
             // Reuse the visual's coherent target read; do not allocate another
             // complete modulation snapshot just to reveal the compatibility row.
@@ -821,6 +983,8 @@ private:
     juce::Label overview;
     std::vector<std::unique_ptr<Row>> rows;
     Row* mixRow = nullptr;
+    Row* manualActivityRow = nullptr;
+    juce::TextButton advanced;
     modulationui::Button monoAudition;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> monoLink;
 };
