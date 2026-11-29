@@ -371,14 +371,14 @@ State::ParameterLayout Processor::makeParameters() {
             for (size_t p = 0; p < spatialEqFieldsPerBand; ++p) {
                 const auto& d = processorRouting::spatialEqFields[p];
                 const auto id = spatialEqBandParameterId(slot, band, p);
-                const auto name = "FX " + juce::String(int(slot)) + " Spatial EQ Band " + juce::String(int(band + 1)) + " " + d.label;
+                const auto name = "FX " + juce::String(int(slot)) + " 3D EQ Band " + juce::String(int(band + 1)) + " " + d.label;
                 if (p == processorRouting::spatialShape)
                     layout.add(std::make_unique<SpatialEqShapeParameter>(juce::ParameterID{id, 1}, name));
                 else appendDescriptor(id, name, d);
             }
     for (size_t slot = 1; slot < 16; ++slot)
         for (size_t band = 0; band < SpatialEqSettings::bandCount; ++band) {
-            const auto name = "FX " + juce::String(int(slot)) + " Spatial EQ Band " + juce::String(int(band + 1)) + " Slope";
+            const auto name = "FX " + juce::String(int(slot)) + " 3D EQ Band " + juce::String(int(band + 1)) + " Slope";
             layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{spatialEqSlopeParameterId(slot, band), 1},
                 name, processorRouting::spatialEqSlopeNames, int(processorRouting::spatialEqDefaultSlopeIndex)));
         }
@@ -387,7 +387,7 @@ State::ParameterLayout Processor::makeParameters() {
             for (size_t p = 0; p < spatialEqDynamicFieldsPerBand; ++p) {
                 const auto& d = processorRouting::spatialEqDynamicFields[p];
                 const auto id = spatialEqDynamicParameterId(slot, band, p);
-                const auto prefix = "FX " + juce::String(int(slot)) + " Spatial EQ Band " + juce::String(int(band + 1)) + " Dynamics";
+                const auto prefix = "FX " + juce::String(int(slot)) + " 3D EQ Band " + juce::String(int(band + 1)) + " Dynamics";
                 if (p == processorRouting::dynamicMode)
                     layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{id, 1}, prefix,
                         processorRouting::spatialEqDynamicModeNames, int(d.initial)));
@@ -1773,7 +1773,7 @@ bool Processor::setModulationState(const ModulationState& state, juce::String& e
         for (size_t i = 0; i < parameterIds.size(); ++i) if (a.targetParameterId == parameterIds[i]) target = i;
         if (source == plan.modulatorCount || target == parameterIds.size()) return fail("Unknown modulation source or parameter ID");
         if (target >= fxVolumeMatchParameterStart) return fail("Match switches are host automation only, not modulation targets");
-        if (target >= spatialEqParameterStart) return fail("Spatial EQ controls are host automation only, not modulation targets");
+        if (target >= spatialEqParameterStart) return fail("3D EQ controls are host automation only, not modulation targets");
         if (target >= sidechainBlendParameterIndex) return fail("Sidechain controls are host automation only, not modulation targets");
         if (target >= vocalGlitchParameterStart) return fail("Vocal Glitch controls are host automation only, not modulation targets");
         if (target >= stereoMonoParameterStart) return fail("Mono Audition is host automation only, not a continuous modulation target");

@@ -22,6 +22,7 @@ constexpr int additionalVoiceScrollbarHeight = scrollbarMetrics::voiceStrip - 12
 // Reserve an assignment row below the main controls, even when not assigning.
 constexpr int stackAssignmentY = 338, assignmentRowHeight = 26;
 constexpr int stackPanelY = stackAssignmentY + assignmentRowHeight + 8;
+inline const juce::Rectangle<int> trueMixCaption{542, 306, 124, 23};
 constexpr int stackPanelHeight = voiceLayout::collapsedHeight;
 constexpr int stackRackY = stackPanelY + stackPanelHeight + 12;
 constexpr int stackBottomPadding = 12;

@@ -786,7 +786,7 @@ private:
         case NodeType::splitter: return "Splitter";
         case NodeType::waveshaper: return "WAVESHAPER " + juce::String(routingFxSlot(n.id));
         case NodeType::equalizer: return "EQ8 " + juce::String(routingFxSlot(n.id));
-        case NodeType::spatialEq: return "Spatial EQ " + juce::String(routingFxSlot(n.id));
+        case NodeType::spatialEq: return "3D EQ " + juce::String(routingFxSlot(n.id));
         case NodeType::crossover: return "MULTIBAND " + juce::String(routingFxSlot(n.id));
         case NodeType::gain:
         case NodeType::stereo:
@@ -2040,7 +2040,7 @@ private:
         {1, NodeType::chorale, "Chorale"},
         {4, NodeType::waveshaper, "Waveshaper"},
         {5, NodeType::equalizer, "EQ8"},
-        {65, NodeType::spatialEq, "Spatial EQ"},
+        {65, NodeType::spatialEq, "3D EQ"},
         {6, NodeType::crossover, "Multiband | 2 / 3 bands"},
         {50, NodeType::delay, "Delay | stereo / tempo sync"},
         {51, NodeType::reverb, "Reverb | space / ducking"},

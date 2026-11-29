@@ -77,23 +77,23 @@ T* descendant(juce::Component& root) {
     for (auto* child : root.getChildren()) if (auto* match = descendant<T>(*child)) return match;
     return nullptr;
 }
-struct WheelParameterGuard final : juce::AudioProcessorParameter::Listener {
-    explicit WheelParameterGuard(Processor& processor) : owner(processor) {
+struct ParameterEditGuard final : juce::AudioProcessorParameter::Listener {
+    explicit ParameterEditGuard(Processor& processor) : owner(processor) {
         for (auto* parameter : owner.getParameters()) {
             values.push_back(parameter->getValue());
             parameter->addListener(this);
         }
     }
-    ~WheelParameterGuard() override {
+    ~ParameterEditGuard() override {
         for (auto* parameter : owner.getParameters()) parameter->removeListener(this);
     }
     void parameterValueChanged(int, float) override { ++changes; }
     void parameterGestureChanged(int, bool) override { ++gestures; }
     void check() const {
-        expect(changes == 0 && gestures == 0, "editor hover wheel must not emit host values or gestures");
+        expect(changes == 0 && gestures == 0, "UI navigation must not emit host values or gestures");
         size_t index = 0;
         for (auto* parameter : owner.getParameters())
-            expect(parameter->getValue() == values[index++], "editor hover wheel must preserve every parameter");
+            expect(parameter->getValue() == values[index++], "UI navigation must preserve every parameter");
     }
     Processor& owner;
     std::vector<float> values;
@@ -126,7 +126,7 @@ void editorHitTestedWheelRegressions() {
         expect(stack->getViewedComponent()->getHeight() > stack->getViewHeight(), "Stack ancestor must have vertical overflow");
         expect(row->getViewedComponent()->getWidth() > row->getViewWidth(), "FX row must have horizontal overflow");
         std::vector<juce::Viewport*> viewports; collectViewports(editor, viewports);
-        WheelParameterGuard parameters(owner);
+        ParameterEditGuard parameters(owner);
         const auto routingBefore = processorRouting::encode(owner.getRoutingGraph(), "Graph").toXmlString();
         int cases = 0;
         const auto dispatch = [&](juce::Component& target, juce::Point<int> targetPoint, float deltaY,
@@ -174,18 +174,29 @@ void editorHitTestedWheelRegressions() {
         // or Slider::mouseWheelMove. Every point is hit-tested through the whole editor.
         expect(knobParameterIds.size() == 6, "cover all six main knobs");
         for (const auto* id : knobParameterIds) {
+            const bool inLead = id == knobParameterIds.front();
+            auto* toggle = dynamic_cast<juce::TextButton*>(find(editor, "collapseVoices"));
+            if (inLead) {
+                expect(toggle && toggle->onClick, "Gain Rider wheel test can open Lead");
+                toggle->onClick();
+            }
             auto* slider = dynamic_cast<juce::Slider*>(find(editor, id));
             expect(slider != nullptr, "main knob exists in real editor");
             auto* label = descendant<juce::Label>(*slider);
             expect(label && label->isVisible() && !label->getText().isEmpty(), "main knob has rendered numeric value label");
             expect(label->getCurrentTextEditor() == nullptr, "numeric wheel test starts without text entry");
-            stack->setViewPosition(0, 0);
+            const int labelY = stack->getViewedComponent()->getLocalPoint(label, label->getLocalBounds().getCentre()).y;
+            const int start = inLead ? juce::jmax(0, labelY - stack->getViewHeight() / 2) : 0;
+            stack->setViewPosition(0, start);
             centre(*label, -.3f, stack, juce::String(id) + " numeric label scrolls Stack down without click");
-            stack->setViewPosition(0, 80);
+            stack->setViewPosition(0, start + 80);
             centre(*label, .3f, stack, juce::String(id) + " numeric label scrolls Stack up without click");
-            stack->setViewPosition(0, 0);
-            centre(*label, .3f, nullptr, juce::String(id) + " numeric label at Stack top stays clamped");
+            if (!inLead) {
+                stack->setViewPosition(0, 0);
+                centre(*label, .3f, nullptr, juce::String(id) + " numeric label at Stack top stays clamped");
+            }
             expect(label->getCurrentTextEditor() == nullptr, "wheel never opens numeric text entry");
+            if (inLead) toggle->onClick();
         }
         for (size_t effect = 0; effect < creativeTypes.size(); ++effect) {
             auto* card = selectRackNode(editor, uint32_t(100 + effect));
@@ -249,6 +260,7 @@ void stackRackGeometry() {
         owner.setSkin(skin);
         Editor editor(owner);
         editor.setSize(940, 560);
+        editor.setVisible(true);
         auto* stack = dynamic_cast<juce::Viewport*>(find(editor, "stackViewport"));
         auto* rack = dynamic_cast<MainBusFxRackPanel*>(find(editor, "mainBusFxRack"));
         auto* voices = descendant<DoublerPanel>(editor);
@@ -271,38 +283,129 @@ void stackRackGeometry() {
         auto* leadTab = dynamic_cast<juce::TextButton*>(find(editor, "leadCardTab"));
         auto* voiceTab = dynamic_cast<juce::TextButton*>(find(editor, "voice1CardTab"));
         auto* on = dynamic_cast<juce::TextButton*>(find(editor, "leadOn"));
+        auto* voiceOn = dynamic_cast<juce::TextButton*>(find(editor, voiceParameterId(0, 0)));
         auto* collapse = dynamic_cast<juce::TextButton*>(find(editor, "collapseVoices"));
         auto* gainRider = find(editor, "gainRiderControls");
         auto* masterMatch = find(editor, "masterGainMatchControls");
-        expect(lead && voice && leadTab && voiceTab && on && collapse && gainRider && masterMatch,
+        auto* relearn = dynamic_cast<juce::TextButton*>(find(editor, "masterGainMatchRelearn"));
+        juce::TextButton* pasteButton = nullptr;
+        for (auto* child : canvas->getChildren())
+            if (auto* button = dynamic_cast<juce::TextButton*>(child); button && button->getButtonText() == "Paste")
+                pasteButton = button;
+        auto* tabRow = find(editor, "voiceTabs");
+        auto* voiceViewport = dynamic_cast<juce::Viewport*>(find(editor, "voiceTabStrip"));
+        expect(tabRow && voiceViewport && lead && voice && leadTab && voiceTab && on && voiceOn && collapse
+                   && gainRider && masterMatch && relearn && pasteButton,
                "Compact voice tabs and master controls exist");
+        const auto expectHit = [&](juce::Component& component) {
+            // The minimum-height fixture clips even the compact tab strip. Give the
+            // hit test enough vertical room without changing horizontal overflow.
+            const int height = editor.getHeight();
+            const auto stackPosition = stack->getViewPosition();
+            const int stripX = voiceViewport->getViewPositionX();
+            const int room = editorLayout::presetFooterHeight + voices->getY() + voiceLayout::collapsedHeight
+                + scrollbarMetrics::voiceStrip + 8;
+            editor.setSize(editor.getWidth(), juce::jmax(height, room));
+            stack->setViewPosition(0, 0);
+            voiceViewport->setViewPosition(stripX, 0);
+            const auto point = editor.getLocalPoint(&component, component.getLocalBounds().getCentre());
+            auto* hit = editor.getComponentAt(point);
+            if (hit != &component) {
+                const auto actual = hit == nullptr ? juce::String("<none>")
+                    : hit->getComponentID().isNotEmpty() ? hit->getComponentID() : "<unnamed: " + hit->getName() + ">";
+                throw std::runtime_error(("Stack hit target " + component.getComponentID() + " at "
+                    + point.toString() + " hit " + actual + " (skin " + juce::String(skin) + ", width "
+                    + juce::String(editor.getWidth()) + ")").toStdString());
+            }
+            editor.setSize(editor.getWidth(), height);
+            stack->setViewPosition(stackPosition);
+            voiceViewport->setViewPosition(stripX, 0);
+        };
+        const auto gainRiderShown = [&] {
+            for (auto* part = gainRider; part != &editor; part = part->getParentComponent())
+                if (part == nullptr || !part->isVisible()) return false;
+            return true;
+        };
         for (int width : {940, 1440}) {
             editor.setSize(width, 560);
-            const auto collapsed = [&] { return !lead->isVisible() && !voice->isVisible(); };
-            const auto expanded = [&] { return lead->isVisible() && voice->isVisible(); };
+            const auto relearnBounds = canvas->getLocalArea(relearn, relearn->getLocalBounds());
+            expect(masterMatch->isVisible() && relearn->isVisible() && !relearnBounds.isEmpty()
+                       && relearn->getParentComponent() == masterMatch
+                       && masterMatch->getBounds().contains(relearnBounds)
+                       && masterMatch->getX() > pasteButton->getRight()
+                       && masterMatch->getRight() < editorLayout::trueMixCaption.getX(),
+                   "Master Gain Match and its nonempty Relearn button fit between Paste and True Mix");
+            const auto collapsed = [&] { return tabRow->isVisible() && !lead->isVisible() && !voice->isVisible(); };
+            const auto expanded = [&] { return !tabRow->isVisible() && lead->isVisible() && voice->isVisible(); };
             expect(collapsed() && collapse->isEnabled() && collapse->getButtonText() == "Expand Voices",
                    "Stack starts compact and can expand from the header button");
             expect(leadTab->getParentComponent()->getWidth() == voiceLayout::tabWidth,
                    "Tabs keep a compact width at either window size");
-            const bool enabled = on->getToggleState();
-            on->setToggleState(!enabled, juce::sendNotificationSync);
-            expect(collapsed() && (owner.parameters.getRawParameterValue("leadOn")->load() > .5f) == !enabled,
-                   "Tab switch edits the voice without expanding the section");
-            on->setToggleState(enabled, juce::sendNotificationSync);
+            const auto checkSwitch = [&](juce::TextButton& button, juce::TextButton& other) {
+                expectHit(button);
+                auto* edited = owner.parameters.getRawParameterValue(button.getComponentID());
+                auto* untouched = owner.parameters.getRawParameterValue(other.getComponentID());
+                expect(edited && untouched, "Both voice switches have host bindings");
+                const float previousOther = untouched->load();
+                const bool enabled = button.getToggleState();
+                button.setToggleState(!enabled, juce::sendNotificationSync);
+                expect(collapsed() && (edited->load() > .5f) == !enabled && untouched->load() == previousOther,
+                       "Compact switch edits only its voice without expanding the section");
+                button.setToggleState(enabled, juce::sendNotificationSync);
+            };
+            checkSwitch(*on, *voiceOn);
+            checkSwitch(*voiceOn, *on);
+            ParameterEditGuard layoutParameters(owner);
             for (auto* trigger : {leadTab, voiceTab, collapse}) {
+                expectHit(*trigger);
                 trigger->onClick();
-                expect(expanded() && collapse->getButtonText() == "Collapse Voices" && gainRider->isVisible(),
+                expect(expanded() && collapse->getButtonText() == "Collapse Voices" && gainRiderShown(),
                        "Either tab body or the header button expands every card");
-                expect(lead->getWidth() == voiceLayout::cardWidth && lead->getWidth() < voices->getWidth()
-                           && !lead->getBounds().intersects(voice->getBounds()),
-                       "Expanded voices use separate cards, not a full-width selected panel");
+                expect(lead->getWidth() == 282 && lead->getHeight() == 278
+                           && voice->getWidth() == 172 && voice->getHeight() == 278
+                           && lead->getY() == voice->getY() && voice->getX() == lead->getRight() + 8,
+                       "Expanded cards restore the original dimensions and single-row spacing");
+                expect(gainRider->getParentComponent() == lead && on->getParentComponent() == lead,
+                       "Gain Rider stays inside Lead; the switch moves from tab to card");
+                voices->selectVoice(0);
+                expect(expanded() && gainRiderShown() && gainRider->getParentComponent() == lead,
+                       "Selecting another voice leaves Lead and Gain Rider open");
                 checkCanvas();
+                expectHit(*collapse);
                 collapse->onClick();
-                expect(collapsed() && collapse->getButtonText() == "Expand Voices", "Header button collapses every card");
+                expect(collapsed() && !gainRiderShown() && collapse->getButtonText() == "Expand Voices"
+                           && on->getParentComponent() == leadTab->getParentComponent()
+                           && voiceOn->getParentComponent() == voiceTab->getParentComponent(),
+                       "Header button replaces the cards with compact tabs and their switches");
             }
+            layoutParameters.check();
             expect(stack->getVerticalScrollBar().getRight() == stack->getWidth(), "Stack scrollbar stays against the right edge");
         }
         editor.setSize(940, 560);
+        while (!owner.settings().voiceSettings[7].present)
+            expect(owner.addVoice(), "Fill all eight generated voice slots for overflow coverage");
+        voices->sync();
+        auto* lastTab = dynamic_cast<juce::TextButton*>(find(editor, "voice8CardTab"));
+        expect(lastTab && lastTab->onClick && voiceViewport->getHorizontalScrollBar().isVisible(),
+               "Compact tabs scroll horizontally when all voices are present");
+        voiceViewport->setViewPosition(voiceViewport->getViewedComponent()->getWidth(), 0);
+        expectHit(*lastTab);
+        lastTab->onClick();
+        expect(voiceViewport->getHorizontalScrollBar().isVisible()
+                   && !voiceViewport->getVerticalScrollBar().isVisible(),
+               "Full-size voice cards scroll horizontally, not vertically");
+        auto* previous = lead;
+        for (int slot = 1; slot <= 8; ++slot) {
+            auto* card = find(editor, "voice" + juce::String(slot) + "Card");
+            expect(card && card->isVisible() && card->getParentComponent() == voiceViewport->getViewedComponent()
+                                   && card->getWidth() == 172 && card->getHeight() == 278
+                       && card->getY() == lead->getY() && card->getX() == previous->getRight() + 8,
+                   "Every generated voice stays on the same full-size row with 8 px gaps");
+            previous = card;
+        }
+        expect(voiceViewport->getViewPositionX() > 0 && voiceViewport->getViewArea().contains(previous->getBounds()),
+               "Opening the last tab scrolls far enough to reveal all of Voice 8");
+        collapse->onClick();
         checkCanvas();
         const int emptyHeight = rack->getHeight();
         expect(emptyHeight == MainBusFxRackPanel::emptyHeight && emptyHeight <= 50

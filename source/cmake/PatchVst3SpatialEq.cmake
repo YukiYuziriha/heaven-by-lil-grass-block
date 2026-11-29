@@ -1,4 +1,4 @@
-# Borrow Spatial EQ Gain/Depth queues for one callback. Keep JUCE's normal
+# Borrow 3D EQ Gain/Depth queues for one callback. Keep JUCE's normal
 # parameter notifications, original process context, and single MIDI/audio call.
 set(wrapper "${juce_SOURCE_DIR}/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp")
 file(READ "${wrapper}" contents)
@@ -6,7 +6,7 @@ file(READ "${wrapper}" contents)
 macro(vocalstack_replace_vst3_anchor)
     string(FIND "${contents}" "${before}" found)
     if(found EQUAL -1)
-        message(FATAL_ERROR "Pinned JUCE VST3 Spatial EQ automation anchor changed: ${before}")
+        message(FATAL_ERROR "Pinned JUCE VST3 3D EQ automation anchor changed: ${before}")
     endif()
     string(REPLACE "${before}" "${after}" contents "${contents}")
 endmacro()

@@ -150,7 +150,7 @@ private:
         if (isCreativeEffect(type)) return CreativeEffectPanel::effectName(creativeKind(type));
         if (isUtilityEffect(type)) return UtilityEffectPanel::effectName(utilityKind(type));
         if (type == NodeType::chorale) return "Chorale";
-        if (type == NodeType::spatialEq) return "Spatial EQ";
+        if (type == NodeType::spatialEq) return "3D EQ";
         return type == NodeType::equalizer ? "EQ8" : "Waveshaper";
     }
     class Card final : public juce::Component {

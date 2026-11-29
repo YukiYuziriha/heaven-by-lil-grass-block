@@ -796,15 +796,18 @@ inline void spatialEq() {
     for (bool neon : {false, true}) {
         ToneEffectPanel panel(*owner, 1, NodeType::spatialEq);
         panel.setNeon(neon);
-        auto* shape = find<juce::ComboBox>(panel, [](auto& c) { return c.getName() == "Spatial EQ band shape"; });
+        require(panel.getName() == "3D EQ inspector", "3D EQ inspector name");
+        require(find<juce::Label>(panel, [](auto& label) { return label.getText() == "3D EQ"; }) != nullptr,
+                "3D EQ inspector heading");
+        auto* shape = find<juce::ComboBox>(panel, [](auto& c) { return c.getName() == "3D EQ band shape"; });
         constexpr std::array<const char*, 7> names{"Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Band Pass"};
-        require(shape && shape->getNumItems() == int(names.size()), "Spatial EQ shape count");
+        require(shape && shape->getNumItems() == int(names.size()), "3D EQ shape count");
         for (size_t i = 0; i < names.size(); ++i)
-            require(shape->getItemText(int(i)) == names[i], "Spatial EQ shape order or label");
-        auto* slope = find<juce::ComboBox>(panel, [](auto& c) { return c.getName() == "Spatial EQ cut slope"; });
-        require(slope && slope->getNumItems() == 8, "Spatial EQ slope choices missing");
+            require(shape->getItemText(int(i)) == names[i], "3D EQ shape order or label");
+        auto* slope = find<juce::ComboBox>(panel, [](auto& c) { return c.getName() == "3D EQ cut slope"; });
+        require(slope && slope->getNumItems() == 8, "3D EQ slope choices missing");
         for (size_t i = 0; i < 8; ++i)
-            require(slope->getItemText(int(i)) == juce::String(processorRouting::spatialEqSlopes[i]) + " dB/oct", "Spatial EQ slope label");
+            require(slope->getItemText(int(i)) == juce::String(processorRouting::spatialEqSlopes[i]) + " dB/oct", "3D EQ slope label");
         panel.setSize(400, panel.preferredContentHeight(400));
         const auto shapeId = spatialEqBandParameterId(1, 0, processorRouting::spatialShape);
         const auto slopeId = spatialEqSlopeParameterId(1, 0);
@@ -820,7 +823,7 @@ inline void spatialEq() {
                 require(slider(panel, spatialEqBandParameterId(1, 0, processorRouting::spatialQ)).isEnabled() == (!cut || index != 0), "Wrong Q enablement");
             }
         }
-        auto* dynamics = find<juce::ComboBox>(panel, [](auto& c) { return c.getName() == "Spatial EQ internal dynamics"; });
+        auto* dynamics = find<juce::ComboBox>(panel, [](auto& c) { return c.getName() == "3D EQ internal dynamics"; });
         require(dynamics && dynamics->getNumItems() == 3 && dynamics->getItemText(0) == "Off"
             && dynamics->getItemText(1) == "Downward" && dynamics->getItemText(2) == "Upward", "Internal dynamics choices");
         const auto dynamicId = [](size_t band, size_t field) { return spatialEqDynamicParameterId(1, band, field); };
@@ -851,16 +854,16 @@ inline void spatialEq() {
             for (size_t band = 0; band < 8; ++band) {
                 const auto name = "Select EQ band " + juce::String(int(band + 1));
                 auto* button = find<juce::TextButton>(panel, [&](auto& b) { return b.getName() == name; });
-                require(button && button->onClick && !button->getBounds().isEmpty(), "Missing Spatial EQ band selector");
+                require(button && button->onClick && !button->getBounds().isEmpty(), "Missing 3D EQ band selector");
                 button->onClick();
                 const auto id = spatialEqBandParameterId(1, band, processorRouting::spatialDepth);
                 auto& depth = slider(panel, id);
-                require(!depth.getBounds().isEmpty() && !depth.getWantsKeyboardFocus(), "Spatial EQ Depth layout/focus");
+                require(!depth.getBounds().isEmpty() && !depth.getWantsKeyboardFocus(), "3D EQ Depth layout/focus");
                 depth.setValue(12.5 * double(band + 1), juce::sendNotificationSync);
                 near(read(*owner, id), 12.5f * float(band + 1), "Depth control is bound to the wrong band");
             }
         }
-        require(!find<toneui::EqGraph>(panel, [](auto&) { return true; }), "Spatial EQ showed the legacy response plot");
+        require(!find<toneui::EqGraph>(panel, [](auto&) { return true; }), "3D EQ showed the legacy response plot");
     }
     auto routing = std::make_unique<RoutingPanel>(*owner);
     const auto initial = owner->getRoutingGraph();
@@ -878,9 +881,9 @@ inline void spatialEq() {
     auto* undo = find<juce::TextButton>(*routing, [](auto& b) { return b.getButtonText() == "Undo"; });
     require(undo && undo->onClick, "Missing Routing undo");
     undo->onClick();
-    near(read(*owner, depth), 73, "Routing undo did not restore the deleted Spatial EQ's Depth");
-    near(read(*owner, slope), 7, "Routing undo did not restore the deleted Spatial EQ's slope");
-    near(read(*owner, threshold), -38, "Routing undo did not restore the deleted Spatial EQ's threshold");
-    require(owner->getRoutingGraph().nodes.size() == added.nodes.size(), "Routing undo did not restore Spatial EQ");
+    near(read(*owner, depth), 73, "Routing undo did not restore the deleted 3D EQ's Depth");
+    near(read(*owner, slope), 7, "Routing undo did not restore the deleted 3D EQ's slope");
+    near(read(*owner, threshold), -38, "Routing undo did not restore the deleted 3D EQ's threshold");
+    require(owner->getRoutingGraph().nodes.size() == added.nodes.size(), "Routing undo did not restore 3D EQ");
 }
 } // namespace vocalstack::toneUiTests

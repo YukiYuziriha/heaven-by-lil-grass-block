@@ -52,10 +52,10 @@ public:
     ToneEffectPanel(Processor& processor, size_t fxSlot, NodeType nodeType, bool panelMix = false)
         : owner(processor), slot(fxSlot), type(nodeType) {
         setName(isWave() ? "Waveshaper inspector" : isEq() ? "EQ8 inspector"
-                    : isSpatialEq() ? "Spatial EQ inspector" : "Band routing inspector");
+                    : isSpatialEq() ? "3D EQ inspector" : "Band routing inspector");
                 mode.setModulationOwner(owner); quality.setModulationOwner(owner);
                 bandOn.setModulationOwner(owner); adaptive.setModulationOwner(owner); raw.setModulationOwner(owner); levelMatch.setModulationOwner(owner);
-        heading.setText(isWave() ? "WAVESHAPER" : isEq() ? "EQ8" : isSpatialEq() ? "SPATIAL EQ" : "BAND ROUTING",
+        heading.setText(isWave() ? "WAVESHAPER" : isEq() ? "EQ8" : isSpatialEq() ? "3D EQ" : "BAND ROUTING",
                     juce::dontSendNotification);
         heading.setFont(juce::Font(pixelFontOptions(14.0f, juce::Font::bold)));
         heading.setInterceptsMouseClicks(false, false);
@@ -483,16 +483,16 @@ private:
     void setupSpatialEq() {
         setupBandChips();
         mode.addItemList(processorRouting::spatialEqShapeNames, 1);
-        mode.setName("Spatial EQ band shape");
+        mode.setName("3D EQ band shape");
         slope.addItemList(processorRouting::spatialEqSlopeNames, 1);
-        slope.setName("Spatial EQ cut slope");
+        slope.setName("3D EQ cut slope");
         slope.setTooltip("Slope applies only to Low Cut and High Cut. A 6 dB/oct cut ignores Q.");
         dynamicsLabel.setText("Internal dynamics", juce::dontSendNotification);
         dynamicsLabel.setFont(hint.getFont());
         dynamicsLabel.setInterceptsMouseClicks(false, false);
         content.addAndMakeVisible(dynamicsLabel);
         dynamicsMode.addItemList(processorRouting::spatialEqDynamicModeNames, 1);
-        dynamicsMode.setName("Spatial EQ internal dynamics");
+        dynamicsMode.setName("3D EQ internal dynamics");
         dynamicsMode.setTooltip("Bell and shelves only. Downward cuts and Upward boosts above threshold using the internal detector.");
         hint.setText("Depth is per band. At 0%, only the direct EQ is heard.", juce::dontSendNotification);
         selectBand(0);

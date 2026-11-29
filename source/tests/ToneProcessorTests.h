@@ -274,14 +274,14 @@ inline void spatialEq() {
     const auto id = [](size_t b, SpatialEqField field) { return spatialEqBandParameterId(1, b, field); };
     for (size_t b = 0; b < 8; ++b) {
         const auto* depth = p.parameters.getParameter(id(b, spatialDepth));
-        require(depth && depth->isAutomatable(), "Missing Spatial EQ Depth automation");
-        near(read(p, id(b, spatialDepth)), 0, "Spatial EQ Depth default must be zero");
+        require(depth && depth->isAutomatable(), "Missing 3D EQ Depth automation");
+        near(read(p, id(b, spatialDepth)), 0, "3D EQ Depth default must be zero");
     }
     juce::String error;
     write(p, eqBandParameterId(1, 7, "Gain"), -9.f);
     require(p.setRoutingGraph(g, error), error);
-    near(read(p, id(7, spatialDepth)), 25, "Spatial EQ creation did not seed Depth");
-    near(read(p, eqBandParameterId(1, 7, "Gain")), -9, "Spatial EQ overwrote EQ8 parameters");
+    near(read(p, id(7, spatialDepth)), 25, "3D EQ creation did not seed Depth");
+    near(read(p, eqBandParameterId(1, 7, "Gain")), -9, "3D EQ overwrote EQ8 parameters");
     for (size_t b = 0; b < 8; ++b) write(p, id(b, spatialDepth), 10.f * float(b + 1));
     auto cableOnly = g;
     cableOnly.links.clear();
@@ -291,13 +291,13 @@ inline void spatialEq() {
     for (size_t b = 0; b < settings.bands.size(); ++b)
         near(settings.bands[b].depth, .1f * float(b + 1), "Depth did not reach the correct DSP band");
     auto copy = std::make_unique<Processor>();
-    require(copy->pasteSettings(p.settingsText()), "Spatial EQ state round-trip failed");
-    require(copy->getRoutingGraph().nodes[1].type == NodeType::spatialEq, "Spatial EQ type not recalled");
+    require(copy->pasteSettings(p.settingsText()), "3D EQ state round-trip failed");
+    require(copy->getRoutingGraph().nodes[1].type == NodeType::spatialEq, "3D EQ type not recalled");
     for (size_t b = 0; b < 8; ++b)
-        near(read(*copy, id(b, spatialDepth)), 10.f * float(b + 1), "Spatial EQ state lost Depth");
+        near(read(*copy, id(b, spatialDepth)), 10.f * float(b + 1), "3D EQ state lost Depth");
     auto partial = state(p);
     partial.removeChild(partial.getChildWithProperty("id", id(7, spatialDepth)), nullptr);
-    require(copy->pasteSettings(partial.toXmlString()), "Spatial EQ graph fallback failed");
+    require(copy->pasteSettings(partial.toXmlString()), "3D EQ graph fallback failed");
     near(read(*copy, id(7, spatialDepth)), 25, "Missing Depth did not use graph-authored value");
 
     copy.reset();
@@ -321,7 +321,7 @@ inline void spatialEq() {
             p.processBlock(buffer, midi);
             for (int i = 0; i < frames; ++i) {
                 const auto l = buffer.getSample(0, i), r = buffer.getSample(1, i);
-                require(std::isfinite(l) && std::isfinite(r), "Spatial EQ rendered non-finite audio");
+                require(std::isfinite(l) && std::isfinite(r), "3D EQ rendered non-finite audio");
                 if (block >= 216) peak = std::max(peak, double(std::abs(l - r)));
             }
         }
@@ -331,11 +331,11 @@ inline void spatialEq() {
     require(renderSide(position) < 1.e-7, "Depth 0 colored the stereo difference on dual mono");
     write(p, id(7, spatialDepth), 100);
     require(renderSide(position) > 1.e-5, "Automating Depth did not generate stereo from dual mono");
-    require(p.getLatencySamples() == 0 && !p.routingRestartPending(), "Spatial EQ changed latency or requested reactivation");
+    require(p.getLatencySamples() == 0 && !p.routingRestartPending(), "3D EQ changed latency or requested reactivation");
     write(p, fxParameterId(1, "On"), 0);
-    require(renderSide(position) < 1.e-7, "Settled Spatial EQ bypass leaked the reflection return");
+    require(renderSide(position) < 1.e-7, "Settled 3D EQ bypass leaked the reflection return");
     write(p, fxParameterId(1, "On"), 1);
-    require(renderSide(position) > 1.e-5, "Spatial EQ did not resume after bypass");
+    require(renderSide(position) > 1.e-5, "3D EQ did not resume after bypass");
     p.releaseResources();
 
     auto legacy = std::make_unique<Processor>();
@@ -345,11 +345,11 @@ inline void spatialEq() {
     auto legacyState = state(*legacy);
     for (size_t i = spatialEqParameterStart; i < parameterIds.size(); ++i)
         legacyState.removeChild(legacyState.getChildWithProperty("id", parameterIds[i]), nullptr);
-    require(legacy->pasteSettings(legacyState.toXmlString()), "Legacy EQ8 state without Spatial EQ controls was rejected");
+    require(legacy->pasteSettings(legacyState.toXmlString()), "Legacy EQ8 state without 3D EQ controls was rejected");
     const auto recalled = legacy->getRoutingGraph().nodes[1];
     require(recalled.type == NodeType::equalizer && recalled.eq.bands[7].mode == 13, "Recall migrated or modified EQ8");
     near(read(*legacy, eqBandParameterId(1, 7, "Gain")), -9, "Legacy EQ8 gain changed on recall");
-    near(read(*legacy, id(7, spatialDepth)), 0, "Legacy state did not default Spatial EQ Depth to zero");
+    near(read(*legacy, id(7, spatialDepth)), 0, "Legacy state did not default 3D EQ Depth to zero");
 }
 
 inline void spatialEqSignedAudio() {
@@ -383,7 +383,7 @@ inline void spatialEqSignedAudio() {
             setBand(boostSlot, 0, hz * 1.1f, 7, .8f, 80);
         } else write(p, spatialEqBandParameterId(1, boostSlot, spatialOn), 0);
         p.prepareToPlay(rate, 256);
-        require(p.getLatencySamples() == 0, "Spatial EQ parity needs a zero-latency graph");
+        require(p.getLatencySamples() == 0, "3D EQ parity needs a zero-latency graph");
         SpatialEq direct;
         direct.setSettings(target);
         direct.prepare(rate);
@@ -417,7 +417,7 @@ inline void spatialEqSignedAudio() {
             p.processBlock(inOut, midi);
             for (int i = 0; i < frames; ++i) {
                 const auto left = inOut.getSample(0, i), right = inOut.getSample(1, i);
-                require(std::isfinite(left) && std::isfinite(right), "Signed Spatial EQ produced non-finite audio");
+                require(std::isfinite(left) && std::isfinite(right), "Signed 3D EQ produced non-finite audio");
                 peakError = std::max({peakError, std::abs(left - referenceLeft[size_t(i)]), std::abs(right - referenceRight[size_t(i)])});
                 rendered.push_back(left);
                 rendered.push_back(right);
@@ -478,8 +478,8 @@ inline void spatialEqShapesAndSlopes() {
             if (auto spatial = node.getChildWithName("SpatialEq"); spatial.getNumChildren() > 0)
                 spatial.getChild(0).removeProperty("Slope", nullptr);
     }
-    require(p.pasteSettings(legacyTree.toXmlString()), "Old Spatial EQ state without slope failed to load");
-    near(read(p, slopeId), 3, "Old Spatial EQ state did not default to 24 dB/oct");
+    require(p.pasteSettings(legacyTree.toXmlString()), "Old 3D EQ state without slope failed to load");
+    near(read(p, slopeId), 3, "Old 3D EQ state did not default to 24 dB/oct");
     for (size_t i = 0; i < spatialEqSlopes.size(); ++i) {
         write(p, slopeId, float(i));
         require(p.settings().fxSettings[1].spatialEq.bands[0].slopeDbPerOctave == spatialEqSlopes[i], "Slope choice did not map to dB/oct");
@@ -533,7 +533,7 @@ inline void spatialEqShapesAndSlopes() {
             p.processBlock(audio, midi);
             for (int i = 0; i < audio.getNumSamples(); ++i) {
                 const float l = audio.getSample(0, i), r = audio.getSample(1, i);
-                require(std::isfinite(l) && std::isfinite(r), "Spatial EQ filter output is not finite");
+                require(std::isfinite(l) && std::isfinite(r), "3D EQ filter output is not finite");
                 peakError = std::max({peakError, std::abs(l - oracle[size_t(i)].left), std::abs(r - oracle[size_t(i)].right)});
             }
         }

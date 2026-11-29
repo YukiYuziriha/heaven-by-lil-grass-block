@@ -142,10 +142,10 @@ int main() {
             const auto x = fixture(rate);
             checkModesAndTiming(x, rate);
             checkDepthAndPartition(x, rate);
-            std::cout << "Spatial EQ dynamics checks passed at " << rate << " Hz\n";
+            std::cout << "3D EQ dynamics checks passed at " << rate << " Hz\n";
         }
     } catch (const std::exception& error) {
-        std::cerr << "Spatial EQ dynamics: " << error.what() << '\n';
+        std::cerr << "3D EQ dynamics: " << error.what() << '\n';
         return 1;
     }
 }

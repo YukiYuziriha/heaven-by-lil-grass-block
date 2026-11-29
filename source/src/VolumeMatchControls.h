@@ -46,14 +46,15 @@ public:
             button->setColour(juce::TextButton::textColourOnId, palette.accent.contrasting());
         }
         status.setColour(juce::Label::textColourId, palette.text);
-        status.setFont(themeFont(*this, typography::caption));
+        fitStatus();
     }
 
     void resized() override {
         auto area = getLocalBounds();
-        toggle.setBounds(area.removeFromLeft(slot < 0 ? 94 : 114));
-        relearn.setBounds(area.removeFromRight(68));
+        toggle.setBounds(area.removeFromLeft(slot < 0 ? 82 : 114));
+        relearn.setBounds(area.removeFromRight(slot < 0 ? 58 : 68));
         status.setBounds(area);
+        fitStatus();
     }
 
 private:
@@ -66,12 +67,20 @@ private:
         else stopTimer();
     }
     void timerCallback() override { if (isShowing()) refresh(); }
+    void fitStatus() {
+        if (status.getWidth() <= 4 || status.getHeight() <= 0) return;
+        status.setFont(typography::fit(themeFont(*this, typography::caption), status.getText(),
+                                      status.getLocalBounds().reduced(3, 0)));
+    }
     void refresh() {
         const auto snapshot = slot < 0 ? owner.getMasterGainMatchSnapshot() : owner.getFxVolumeMatchSnapshot(size_t(slot));
         const auto db = juce::String(snapshot.trimDb > 0 ? "+" : "") + juce::String(snapshot.trimDb, 1) + " dB";
         const auto text = !toggle.getToggleState() ? juce::String("Off")
             : snapshot.status == VolumeMatchStatus::matched ? "Matched " + db : juce::String("Learning");
-        status.setText(text, juce::dontSendNotification);
+        if (text != status.getText()) {
+            status.setText(text, juce::dontSendNotification);
+            fitStatus();
+        }
         status.setTooltip(snapshot.status == VolumeMatchStatus::matched ? "Matched: " + db : text);
         relearn.setEnabled(toggle.getToggleState());
     }

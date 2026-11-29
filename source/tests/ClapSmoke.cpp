@@ -205,27 +205,27 @@ void checkHostControls(const clap_plugin_factory_t& factory) {
             constexpr std::array<std::string_view, 5> fields{"", " Threshold", " Range", " Attack", " Release"};
             const auto band = (i - 3297) / fields.size();
             const auto field = (i - 3297) % fields.size();
-            const auto name = "FX " + std::to_string(1 + band / 8) + " Spatial EQ Band " + std::to_string(1 + band % 8)
+            const auto name = "FX " + std::to_string(1 + band / 8) + " 3D EQ Band " + std::to_string(1 + band % 8)
                 + " Dynamics" + std::string(fields[field]);
-            expect(name == info.name, "Spatial EQ Dynamics parameter index or name changed");
+            expect(name == info.name, "3D EQ Dynamics parameter index or name changed");
             if (field == 0) {
                 char text[32]{};
                 expect(params.value_to_text(instance.plugin, info.id, info.default_value, text, sizeof(text))
-                    && std::string_view(text) == "Off", "Spatial EQ Dynamics must default to Off");
+                    && std::string_view(text) == "Off", "3D EQ Dynamics must default to Off");
             }
         }
         if (i >= 3177 && i < 3297) {
             const auto band = i - 3177;
-            const auto name = "FX " + std::to_string(1 + band / 8) + " Spatial EQ Band " + std::to_string(1 + band % 8) + " Slope";
+            const auto name = "FX " + std::to_string(1 + band / 8) + " 3D EQ Band " + std::to_string(1 + band % 8) + " Slope";
             char text[32]{};
             expect(name == info.name && params.value_to_text(instance.plugin, info.id, info.default_value, text, sizeof(text))
-                && std::string_view(text) == "24 dB/oct", "Spatial EQ Slope index, name, or default changed");
+                && std::string_view(text) == "24 dB/oct", "3D EQ Slope index, name, or default changed");
         }
         if (i >= 2457 && i < 3177 && (i - 2457) % 6 == 5) {
             const auto band = (i - 2457) / 6;
-            const auto name = "FX " + std::to_string(1 + band / 8) + " Spatial EQ Band " + std::to_string(1 + band % 8) + " Depth";
+            const auto name = "FX " + std::to_string(1 + band / 8) + " 3D EQ Band " + std::to_string(1 + band % 8) + " Depth";
             expect(name == info.name && info.default_value == info.min_value && (info.flags & CLAP_PARAM_IS_STEPPED) == 0,
-                   "Spatial EQ Depth name, default, or continuous automation changed");
+                   "3D EQ Depth name, default, or continuous automation changed");
         }
         if (i >= 11 && i < 43) {
             constexpr std::array<std::string_view, 8> fields{"Active", "Gain", "Pan", "Delay", "Detune", "Formant", "Depth", "Rate"};
@@ -579,23 +579,23 @@ void checkSpatialEqOffsets(const clap_plugin_factory_t& factory) {
             Instance instance(factory);
             const auto* plug = instance.plugin;
             expect(instance.get<clap_plugin_audio_ports_config_t>(CLAP_EXT_AUDIO_PORTS_CONFIG).select(plug, 0),
-                   "CLAP Spatial EQ stereo/no-sidechain layout rejected");
+                   "CLAP 3D EQ stereo/no-sidechain layout rejected");
             loadXml(instance, preset);
-            const auto param = getParameter(instance, "FX 1 Spatial EQ Band 1 " + field);
+            const auto param = getParameter(instance, "FX 1 3D EQ Band 1 " + field);
             const auto& params = instance.get<clap_plugin_params_t>(CLAP_EXT_PARAMS);
             const auto parse = [&](const char* text) {
                 double value = 0;
                 expect(params.text_to_value(plug, param.id, text, &value)
                     && value >= param.min_value && value <= param.max_value,
-                    "CLAP Spatial EQ fixture value conversion failed");
+                    "CLAP 3D EQ fixture value conversion failed");
                 return value;
             };
             const auto initial = parse(gain ? "-9" : "0");
             expect(std::abs(currentValue(instance, param.id) - initial) < 1.e-6,
-                   "CLAP Spatial EQ state did not seed the initial parameter");
+                   "CLAP 3D EQ state did not seed the initial parameter");
             const std::array values{parse(gain ? "12" : "100"), parse(gain ? "5" : "35"), parse(gain ? "-5" : "80")};
             expect(instance.get<clap_plugin_render_t>(CLAP_EXT_RENDER).set(plug, CLAP_RENDER_OFFLINE),
-                   "CLAP Spatial EQ offline mode rejected");
+                   "CLAP 3D EQ offline mode rejected");
             Audio result{};
             std::array<std::array<float, block>, 2> input{}, output{};
             std::array<float*, 2> ip{input[0].data(), input[1].data()}, op{output[0].data(), output[1].data()};
@@ -614,20 +614,20 @@ void checkSpatialEqOffsets(const clap_plugin_factory_t& factory) {
                     input[0][i] = float(.06 * std::sin(phase) + .02 * std::cos(1.31 * phase));
                     input[1][i] = float(.05 * std::cos(.83 * phase) - .02 * std::sin(1.17 * phase));
                 }
-                expect(plug->process(plug, &process) != CLAP_PROCESS_ERROR, "CLAP Spatial EQ process failed");
+                expect(plug->process(plug, &process) != CLAP_PROCESS_ERROR, "CLAP 3D EQ process failed");
                 events.items.clear();
                 if (start >= preroll) for (size_t c = 0; c < result.size(); ++c)
                     for (uint32_t i = 0; i < count; ++i) {
-                        expect(std::isfinite(output[c][i]), "CLAP Spatial EQ output is not finite");
+                        expect(std::isfinite(output[c][i]), "CLAP 3D EQ output is not finite");
                         result[c][start - preroll + i] = output[c][i];
                     }
             };
             AudioThread audio(instance);
-            expect(plug->activate(plug, rate, 1, block), "CLAP Spatial EQ activation failed");
+            expect(plug->activate(plug, rate, 1, block), "CLAP 3D EQ activation failed");
             const auto requestsBefore = instance.restartRequests.load();
             try {
                 audio.run([&] {
-                    expect(plug->start_processing(plug), "CLAP Spatial EQ processing start failed");
+                    expect(plug->start_processing(plug), "CLAP 3D EQ processing start failed");
                     try {
                         for (uint32_t start = 0; start < preroll; start += block)
                             processSpan(start, std::min(block, preroll - start));
@@ -654,7 +654,7 @@ void checkSpatialEqOffsets(const clap_plugin_factory_t& factory) {
                 });
                 pumpHost(instance);
                 expect(latency.get(plug) == 0 && instance.restartRequests.load() == requestsBefore,
-                       "CLAP Spatial EQ automation changed latency or requested restart");
+                       "CLAP 3D EQ automation changed latency or requested restart");
             } catch (...) { plug->deactivate(plug); throw; }
             plug->deactivate(plug);
             return result;
@@ -672,13 +672,13 @@ void checkSpatialEqOffsets(const clap_plugin_factory_t& factory) {
         const float earlyError = distance(queued, baseline, offsets.front());
         const float finalAtStart = distance(queued, render(Delivery::finalAtStart));
         const float lateLast = distance(queued, render(Delivery::lastOneSampleLate));
-        std::cout << "CLAP Spatial EQ " << field << " @73/297/511 queued/split=" << splitError
+        std::cout << "CLAP 3D EQ " << field << " @73/297/511 queued/split=" << splitError
                   << " no-op/no-change=" << noOpError << " pre-event/no-change=" << earlyError
                   << " queued/final-at-start=" << finalAtStart << " queued/last-one-sample-late=" << lateLast << '\n';
         expect(splitError <= match && noOpError <= match && earlyError <= match,
-               "CLAP Spatial EQ timestamps differ from explicit splits or the no-op control");
+               "CLAP 3D EQ timestamps differ from explicit splits or the no-op control");
         expect(finalAtStart > match && lateLast > match && distance(queued, baseline) > match,
-               "CLAP Spatial EQ fixture does not distinguish the tested timing errors");
+               "CLAP 3D EQ fixture does not distinguish the tested timing errors");
     }
 }
 

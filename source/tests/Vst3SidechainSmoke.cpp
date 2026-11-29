@@ -458,7 +458,7 @@ void spatialEqOffsets(IPluginFactory& factory, const TUID cid) {
                   "</RoutingGraph></VocalStack>");
             const auto render = [&](Delivery delivery) {
                 LatencyHost host(factory, cid, rate, 2, false, &preset);
-                const std::array ids{host.parameter("FX 1 Spatial EQ Band 1 Gain"), host.parameter("FX 1 Spatial EQ Band 1 Depth")};
+                const std::array ids{host.parameter("FX 1 3D EQ Band 1 Gain"), host.parameter("FX 1 3D EQ Band 1 Depth")};
                 std::array<ParamValue, 2> held{};
                 std::array<std::array<Points, 2>, 2> schedule;
                 for (size_t p = 0; p < ids.size(); ++p) {
@@ -562,7 +562,7 @@ void spatialEqOffsets(IPluginFactory& factory, const TUID cid) {
             const bool jumps = !fixture.ramp && !fixture.flush;
             const float preJumpError = jumps ? distance(queued.audio, unchanged.audio, 0, first) : 0;
             const float noOpError = jumps ? distance(render(Delivery::queuedNoOp).audio, unchanged.audio, 0, total) : 0;
-            std::cout << "VST3 Spatial EQ " << fixture.name << " read masks (Gain/Depth)="
+            std::cout << "VST3 3D EQ " << fixture.name << " read masks (Gain/Depth)="
                       << queued.reads[0][0] << '/' << queued.reads[0][1] << ',' << queued.reads[1][0] << '/' << queued.reads[1][1]
                       << " first/next/hold error=" << firstError << '/' << nextError << '/' << holdError
                       << " partition=" << partitionError << " reference/unchanged=" << effect
@@ -576,13 +576,13 @@ void spatialEqOffsets(IPluginFactory& factory, const TUID cid) {
             check(std::max({preJumpError, firstError, nextError, holdError}) <= match,
                   "queued audio did not match the explicit reference");
         } catch (const std::exception& error) {
-            std::cerr << "VST3 Spatial EQ " << fixture.name << ": " << error.what() << '\n';
+            std::cerr << "VST3 3D EQ " << fixture.name << ": " << error.what() << '\n';
             ++failures;
         }
     }
     if (failures != 0)
-        throw std::runtime_error("VST3 Spatial EQ offsets: " + std::to_string(failures) + " fixture(s) failed");
-    std::cout << "VST3 Spatial EQ offsets: all fixtures passed\n";
+        throw std::runtime_error("VST3 3D EQ offsets: " + std::to_string(failures) + " fixture(s) failed");
+    std::cout << "VST3 3D EQ offsets: all fixtures passed\n";
 }
 
 void automaticLatencyTransitions(IPluginFactory& factory, const TUID cid) {

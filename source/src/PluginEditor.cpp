@@ -261,7 +261,7 @@ Editor::Editor(Processor& processor)
 
     layoutCanvas.addChildComponent(advancedPanel);
     gainRiderControls.setComponentID("gainRiderControls");
-    layoutCanvas.addAndMakeVisible(gainRiderControls);
+    advancedPanel.setLeadExtra(gainRiderControls);
     advancedPanel.setSidechainExtra(sidechainBlendControls);
     advancedPanel.onPreferredHeightChanged = [this] { if (!routingVisible) layoutStackRack(); };
     advancedPanel.onVoiceSelected = [this](int slot) {
@@ -414,7 +414,6 @@ void Editor::resized() {
     }
     sidechainLabel.setBounds(0, 0, 104, 23);
     sidechainBlend.setBounds(2, 23, 100, 86);
-    gainRiderControls.setBounds(controlPlates[0].withTrimmedLeft(2).withWidth(100));
     switches[0].setBounds(10, 4, 80, 28);
     labels[0].setBounds(0, 37, 100, 24);
     knobs[0].setBounds(0, 65, 100, 116);
@@ -429,7 +428,8 @@ void Editor::resized() {
     reset.setBounds(24, 304, 72, 28);
     copy.setBounds(106, 304, 116, 28);
     paste.setBounds(232, 304, 72, 28);
-    masterMatch.setBounds(318, 305, 300, VolumeMatchControls::rowHeight);
+    const int matchLeft = paste.getRight() + 14;
+    masterMatch.setBounds(matchLeft, 305, trueMixCaption.getX() - 6 - matchLeft, VolumeMatchControls::rowHeight);
     meterPanel.setBounds(jmax(678, right - 244), 76, jmin(244, right - 678), 246);
 
     motion.setBounds(228, 14, 140, 46);
@@ -461,7 +461,6 @@ void Editor::syncDrawer() {
         knobs[i].setVisible(!routingVisible);
         labels[i].setVisible(!routingVisible);
     }
-    gainRiderControls.setVisible(!routingVisible);
     for (size_t i = 1; i < switches.size() - 1; ++i)
         switches[i].setVisible(!routingVisible);
     for (auto* button : {&theme, &reset, &copy, &paste})
@@ -623,6 +622,7 @@ void Editor::revealParameter(const String& id) {
     routingVisible = false;
     syncDrawer();
     if (sidechainBlendControls.isParentOf(target)) advancedPanel.openSidechain();
+    if (gainRiderControls.isParentOf(target)) advancedPanel.openLead();
     for (auto* part = target; part != nullptr && part != &layoutCanvas; part = part->getParentComponent())
         if (!part->isVisible()) return;
     const auto bounds = layoutCanvas.getLocalArea(target, target->getLocalBounds());
@@ -681,7 +681,7 @@ void Editor::drawCanvas(Graphics& g) {
 
     if (routingVisible) return;
 
-    for (size_t i = 0; i < controlPlates.size(); ++i) {
+    for (size_t i = 1; i < controlPlates.size(); ++i) {
         const auto& plate = controlPlates[i];
         controlBackgrounds[i].paint(g, plate, p.panel, p.accent, phase, 1.f, 24);
         g.setColour(p.border);
@@ -696,7 +696,7 @@ void Editor::drawCanvas(Graphics& g) {
         g.drawVerticalLine(x, 121.0f, 260.0f);
     g.drawHorizontalLine(298, 18.0f, 666.0f);
 
-    text(*this, g, "TRUE MIX", {542, 306, 124, 23}, p.muted, 12.0f, true, Justification::centredRight);
+    text(*this, g, "TRUE MIX", trueMixCaption, p.muted, 12.0f, true, Justification::centredRight);
 }
 
 void Editor::Style::drawRotarySlider(Graphics& g, int x, int y, int w, int h, float position,

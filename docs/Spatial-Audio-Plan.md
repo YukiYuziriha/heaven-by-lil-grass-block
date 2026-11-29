@@ -1,16 +1,16 @@
 # Spatial audio DSP and product notes
 
-**Status:** The research branch has an unreleased HEAVEN Spatial EQ node in CLAP and VST3 test builds. The independent C++ engine matches the tested Bell, Low Shelf, and High Shelf boosts, cuts, and live gain-sign crossings without captured impulse responses or fitted coefficients. The legacy EQ8 is unchanged. Strength is fixed at unity, with no control or parameter. Native VST3 and CLAP tests verify timed Spatial EQ Gain/Depth delivery. DAW validation and human listening remain open.
+**Status:** The research branch has an unreleased HEAVEN 3D EQ node in CLAP and VST3 test builds. The independent C++ engine matches the tested Bell, Low Shelf, and High Shelf boosts, cuts, and live gain-sign crossings without captured impulse responses or fitted coefficients. The legacy EQ8 is unchanged. Strength is fixed at unity, with no control or parameter. Native VST3 and CLAP tests verify timed 3D EQ Gain/Depth delivery. DAW validation and human listening remain open.
 
 Reference: [RFA Spatial EQ transcript notes](Spatial-EQ-RFA-Transcript-Notes.md) separate the speaker’s claims from open questions. The [reference measurements and offline tests](Spatial-EQ-Reference-Measurements.md) document the measured behavior and match limits.
 
 ## Shared direction
 
-Build an independently written, efficient spatial DSP engine informed by the behavioral trace and verified with offline comparisons. Keep reference binary analysis and decompiler output out of the product. Keep the engine independent of EQ bands and UI so multiple tools can reuse it.
+Build an independently written, efficient spatial DSP engine informed by the behavioral trace and verified with offline comparisons. Keep the engine independent of EQ bands and UI so multiple tools can reuse it.
 
 Core building blocks: decorrelation/width, short early reflections, damping of generated space, transient-aware ducking, and low-frequency protection. Use explicit source positioning/panning where required; side-only spatial generation is not a substitute for moving the direct source.
 
-## Product A: Spatial EQ
+## Product A: 3D EQ
 
 - One eight-band minimum-phase EQ node with per-band Depth, not a separate spatial node or enable switch. Depth at zero behaves like conventional EQ; skip spatial processing once all bands are at zero and any tails have faded. The direct path does not wait for reflections. Verify zero added host-reported latency in the HEAVEN build, including while moving Depth live.
 - Add a per-band **Strength** knob alongside Depth for supported boosts. Depth controls the character of the space; Strength is a linear amplitude trim on that band's generated space, after its reflection and Side processing, before summing with other bands and applying wet cuts. **0%** mutes that contribution, **50%** is unity and the default reference-match point, and **100%** is 2× amplitude (+6.02 dB on generated space only), not a promise of twice the perceived effect.
@@ -54,13 +54,13 @@ Design cautions:
 
 ## Native VST3 automation finding
 
-The native `vocalstack_vst3_sidechain_smoke` runner loads the built HEAVEN VST3 module and sends `ProcessData::inputParameterChanges` for Spatial EQ Gain and Depth. The focused `--spatial-eq-offsets` mode places jumps at samples 73 and 297 of a 512-sample block (48 kHz stereo), with adjacent old/new queue points for each jump. The reference is the same module with explicit `process()` splits at those offsets. A no-op queue matches an unqueued baseline.
+The native `vocalstack_vst3_sidechain_smoke` runner loads the built HEAVEN VST3 module and sends `ProcessData::inputParameterChanges` for 3D EQ Gain and Depth. The focused `--spatial-eq-offsets` mode places jumps at samples 73 and 297 of a 512-sample block (48 kHz stereo), with adjacent old/new queue points for each jump. The reference is the same module with explicit `process()` splits at those offsets. A no-op queue matches an unqueued baseline.
 
 Before the fix, the pinned JUCE wrapper read only the final point and rendered exactly as if that value was sent at sample 0. The regression now requires the queued waveform to match an explicit offset-zero per-sample oracle. At 48 kHz with 512-frame blocks, Gain and Depth jumps, separate and simultaneous ramps, implicit continuation across a block boundary, and a zero-sample flush all matched sample-for-sample. The same runner failed all five timed fixtures on the pre-fix binary. No-op queues and partition-only controls were exact; latency stayed unchanged.
 
 The native CLAP smoke test also offers `--spatial-eq-offsets`. At 48 kHz stereo, timestamped Gain and Depth events at 73, 297, and 511 of a 512-sample block matched explicit host splits exactly, including the one-sample final span. A no-op event list matched the unqueued baseline. Moving the final event to the next block changed the audio, confirming that the comparison detects a one-sample boundary error. This is native CLAP step-event coverage, not VST3 interpolation coverage.
 
-The scoped VST3 fix borrows validated host queues for one callback and uses fixed-capacity cursors. The existing sample loop evaluates normalized linear segments and drives the existing Spatial EQ control smoothing. There is no new processor split or change to MIDI/transport handling, and JUCE still commits final parameter values and processes zero-sample flushes normally. Timing support in this patch is restricted to Spatial EQ Gain and Depth; other parameters keep their existing delivery. Native smoke coverage is not a DAW playback or transport audition.
+The scoped VST3 fix borrows validated host queues for one callback and uses fixed-capacity cursors. The existing sample loop evaluates normalized linear segments and drives the existing 3D EQ control smoothing. There is no new processor split or change to MIDI/transport handling, and JUCE still commits final parameter values and processes zero-sample flushes normally. Timing support in this patch is restricted to 3D EQ Gain and Depth; other parameters keep their existing delivery. Native smoke coverage is not a DAW playback or transport audition.
 
 ## Performance and validation
 

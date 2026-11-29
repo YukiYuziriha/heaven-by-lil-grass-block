@@ -1,4 +1,4 @@
-"""Compare a built HEAVEN VST3's routed Spatial EQ against installed 0.7.0.
+"""Compare a built HEAVEN VST3's routed 3D EQ against installed 0.7.0.
 
 Uses Pedalboard 0.9.26, a local mono/stereo recording, and the same JUCE
 VST3 state representation used by Pedalboard. Exports an RMS-matched local
@@ -117,7 +117,7 @@ def heaven_capture(host, module, x, bands, *, split=None, gain_write=None):
     graph = saved.find("ActiveRoutingGraph")
     if graph is None or {n.get("id"): n.get("type") for n in graph.findall("Node")} != {
             "1": "0", "100": "28", "13": "5"}:
-        raise RuntimeError("HEAVEN did not recall the active Spatial EQ routing graph")
+        raise RuntimeError("HEAVEN did not recall the active 3D EQ routing graph")
     actual_links = {(n.get("source"), n.get("destination")) for n in graph.findall("Link")}
     if actual_links != {("1", "100"), ("100", "13")}:
         raise RuntimeError(f"unexpected active HEAVEN links: {actual_links}")
@@ -134,7 +134,7 @@ def heaven_capture(host, module, x, bands, *, split=None, gain_write=None):
         slot, gain = gain_write
         # Pedalboard 0.9.26: look up the exact native name to avoid building
         # Python metadata for all of HEAVEN's host parameters. Never reload state.
-        parameter = plugin._get_parameter(f"FX 1 Spatial EQ Band {slot} Gain")
+        parameter = plugin._get_parameter(f"FX 1 3D EQ Band {slot} Gain")
         if parameter is None or not parameter.is_automatable:
             raise RuntimeError(f"HEAVEN band {slot} Gain is missing or not automatable")
         parameter.raw_value = parameter.get_raw_value_for_text(str(gain))

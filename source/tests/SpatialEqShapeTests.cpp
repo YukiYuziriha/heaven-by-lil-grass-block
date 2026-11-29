@@ -171,7 +171,7 @@ int main() {
         nativeDirectFixtures();
         spatialBehavior();
         topologyReset();
-        std::cout << "Spatial EQ shape checks passed\n";
+        std::cout << "3D EQ shape checks passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

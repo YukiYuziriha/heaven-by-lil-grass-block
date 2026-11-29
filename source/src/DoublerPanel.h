@@ -116,11 +116,11 @@ class VoiceControls final : public juce::Component {
                 tabCell.setComponentID(getComponentID() + "TabCell");
                 tab.setComponentID(getComponentID() + "Tab");
                 tab.setButtonText(isSidechain() ? "Sidechain" : index == leadSlot ? "Lead" : "Voice " + juce::String(index + 1));
-                tab.setTooltip("Open " + tab.getButtonText() + " controls");
+                tab.setTooltip("Expand all voice cards");
                 tabCell.addAndMakeVisible(tab);
                 tabCell.addAndMakeVisible(enabled);
                 tab.onClick = [this] { if (onSelect) onSelect(); };
-                enabled.onStateChange = [this] { enabled.setButtonText(enabled.getToggleState() ? "On" : "Off"); };
+                enabled.onStateChange = [this] { updateEnableCaption(); };
                 enabled.onClick = [&owner, index] {
                     // The attachment has already recorded this explicit edit.
                     if (index >= 0 && !owner.settings().advanced) owner.setAdvancedEnabled(true);
@@ -171,7 +171,11 @@ class VoiceControls final : public juce::Component {
             auto area = getLocalBounds().reduced(8);
             auto header = area.removeFromTop(25);
             if (isStack()) {
-                if (voiceSlot >= 2) remove.setBounds(header.removeFromRight(76));
+                if (enabled.getParentComponent() == this) {
+                    auto switchArea = header.withTrimmedLeft(108);
+                    enabled.setBounds(switchArea.removeFromLeft(isSidechain() ? 76 : 44));
+                }
+                if (voiceSlot >= 2) remove.setBounds(getWidth() - 58, 35, 50, 18);
             } else {
                 if (!compact) remove.setBounds(header.removeFromRight(64));
                 else if (voiceSlot >= 2) remove.setBounds(getWidth() - 58, 35, 50, 18);
@@ -181,14 +185,15 @@ class VoiceControls final : public juce::Component {
             area.removeFromTop(5);
             std::array<ParameterKnob*, 8> controls{&pitch, fields[3].get(), fields[4].get(), fields[0].get(),
                 fields[1].get(), fields[2].get(), fields[5].get(), fields[6].get()};
-            const int columns = isStack() ? 4 : compact ? (isSidechain() ? 3 : 2) : 4;
-            if (compact && !isSidechain() && !isStack()) area.removeFromTop(14);
+            const int columns = isStack() || compact ? (isSidechain() ? 3 : 2) : 4;
+            if ((isStack() || compact) && !isSidechain()) area.removeFromTop(14);
             if (stackExtra != nullptr) {
-                stackExtra->setBounds(area.removeFromRight(104));
-                area.removeFromRight(8);
+                auto extra = area.removeFromRight(104);
+                stackExtra->setBounds(isSidechain() ? extra : extra.withTrimmedLeft(4));
+                area.removeFromRight(6);
             }
             const int width = area.getWidth() / columns;
-            const int height = isStack() ? area.getHeight() / 2 : 104;
+            const int height = isStack() ? (isSidechain() ? area.getHeight() / 3 : 54) : 104;
             for (size_t i = 0; i < controls.size(); ++i)
                 controls[i]->setBounds(area.getX() + int(i % size_t(columns)) * width,
                     area.getY() + int(i / size_t(columns)) * height, width, height);
@@ -231,10 +236,16 @@ class VoiceControls final : public juce::Component {
         }
         juce::Component& stackTab() { return tabCell; }
         const juce::Component& stackTab() const { return tabCell; }
+        void showStackCard(bool show) {
+            auto& destination = show ? static_cast<juce::Component&>(*this) : tabCell;
+            if (enabled.getParentComponent() != &destination) destination.addAndMakeVisible(enabled);
+            updateEnableCaption();
+        }
         void layoutStackTab(juce::Rectangle<int> bounds) {
             tabCell.setBounds(bounds);
             auto area = tabCell.getLocalBounds();
-            enabled.setBounds(area.removeFromRight(44));
+            const auto switchBounds = area.removeFromRight(44);
+            if (enabled.getParentComponent() == &tabCell) enabled.setBounds(switchBounds);
             area.removeFromRight(1);
             tab.setBounds(area);
         }
@@ -255,6 +266,10 @@ class VoiceControls final : public juce::Component {
         }
         std::function<void()> onSelect;
     private:
+        void updateEnableCaption() {
+            enabled.setButtonText(enabled.getParentComponent() == &tabCell
+                ? (enabled.getToggleState() ? "On" : "Off") : (isSidechain() ? "Process" : "On"));
+        }
         bool isSidechain() const { return voiceSlot == sidechainSlot; }
         bool isStack() const { return controlMode == ControlMode::stackSliders; }
         static const char* parameterId(int slot, size_t field) {
@@ -284,8 +299,9 @@ class VoiceControls final : public juce::Component {
 namespace voiceLayout {
 constexpr int actionsHeight = 26, monitorHeight = 100, tabHeight = 32;
 constexpr int gap = 6, tabWidth = 108, sidechainTabWidth = 142;
-constexpr int cardWidth = 252, sidechainCardWidth = 364, bodyHeight = 157;
-constexpr int collapsedHeight = actionsHeight + monitorHeight + tabHeight + 2 * gap;
+constexpr int voiceCardWidth = 172, fixedCardWidth = 282, cardGap = 8, bodyHeight = 278;
+constexpr int headerHeight = actionsHeight + monitorHeight + 2 * gap;
+constexpr int collapsedHeight = headerHeight + tabHeight;
 }
 
 class DoublerPanel final : public juce::Component {
@@ -313,7 +329,9 @@ public:
         addAndMakeVisible(monitor);
         monitor.onSelect = [this](size_t slot) { open(slot == VoiceMonitor::leadSlot ? VoiceControls::leadSlot : int(slot)); };
         viewport.setComponentID("voiceTabStrip");
-        viewport.setViewedComponent(&tabs, false);
+        viewport.setViewedComponent(&row, false);
+        tabs.setComponentID("voiceTabs");
+        row.addAndMakeVisible(tabs);
         viewport.setScrollBarsShown(false, true);
         viewport.setScrollBarThickness(scrollbarMetrics::voiceStrip);
         viewport.setScrollOnDragEnabled(false);
@@ -332,12 +350,21 @@ public:
 
     void sync() {
         const auto settings = owner.settings();
+        const bool showSidechain = owner.externalSidechainChannels() > 0;
+        const bool sidechainChanged = sidechain.stackTab().isVisible() != showSidechain;
+        const int previousViewX = viewport.getViewPositionX();
+        const auto* selectedCard = sidechainChanged ? forSlot(selectedSlot) : nullptr;
+        const auto regularBounds = [this](const VoiceControls& card) {
+            return expanded ? card.getBounds() : card.stackTab().getBounds();
+        };
+        const bool selectedWasRevealed = selectedCard != nullptr && selectedCard->stackTab().isVisible()
+            && viewport.getViewArea().contains(regularBounds(*selectedCard));
         bool changed = false;
         const auto showTab = [&](VoiceControls& card, bool visible) {
             changed |= card.stackTab().isVisible() != visible;
             card.stackTab().setVisible(visible);
         };
-        showTab(sidechain, owner.externalSidechainChannels() > 0);
+        showTab(sidechain, showSidechain);
         int count = 0;
         for (size_t i = 0; i < cards.size(); ++i) {
             const bool present = settings.voiceSettings[i].present;
@@ -350,6 +377,19 @@ public:
                 selectVoice(VoiceControls::leadSlot);
             updateCardVisibility();
             layoutChanged();
+            if (sidechainChanged) {
+                using namespace voiceLayout;
+                const int span = expanded ? fixedCardWidth + cardGap : sidechainTabWidth + gap;
+                // At the start of the strip, show the new leading card unless it would hide the revealed selection.
+                int x = previousViewX == 0 ? 0 : previousViewX + (showSidechain ? span : -span);
+                if (selectedWasRevealed && selectedCard->stackTab().isVisible()) {
+                    const auto bounds = regularBounds(*selectedCard);
+                    const int viewWidth = viewport.getViewWidth();
+                    if (viewWidth >= bounds.getWidth())
+                        x = juce::jlimit(bounds.getRight() - viewWidth, bounds.getX(), x);
+                }
+                viewport.setViewPosition(juce::jmax(0, x), 0);
+            }
         }
         monitor.update(owner.getVoiceSnapshots(), owner.getLeadSnapshot());
     }
@@ -373,6 +413,8 @@ public:
     }
     std::function<void(int)> onVoiceSelected;
     std::function<void()> onPreferredHeightChanged;
+    void setLeadExtra(juce::Component& extra) { lead.setStackExtra(extra); }
+    void openLead() { open(VoiceControls::leadSlot); }
     void setSidechainExtra(juce::Component& extra) { sidechain.setStackExtra(extra); }
     void openSidechain() { open(VoiceControls::sidechainSlot); }
 
@@ -384,13 +426,13 @@ public:
         selectedSlot = slot;
         card->setSelected(true);
         monitor.select(slot < 0 ? VoiceMonitor::leadSlot : size_t(slot));
-        if (reveal) revealTab(*card);
+        if (reveal) revealVoice(*card);
         if (notify && onVoiceSelected) onVoiceSelected(slot);
     }
     int preferredHeightForWidth(int width) const {
         using namespace voiceLayout;
-        return collapsedHeight + (minimumTabStripWidth() > width ? scrollbarMetrics::voiceStrip : 0)
-            + (expanded ? gap + layoutCards(*this, width, [](const auto&, auto) {}) : 0);
+        const int rowHeight = expanded ? bodyHeight : tabHeight;
+        return headerHeight + rowHeight + (rowWidth() > width ? scrollbarMetrics::voiceStrip : 0);
     }
     void resized() override {
         using namespace voiceLayout;
@@ -404,40 +446,28 @@ public:
         area.removeFromTop(gap);
         monitor.setBounds(area.removeFromTop(monitorHeight));
         area.removeFromTop(gap);
-        const int width = minimumTabStripWidth();
-        viewport.setBounds(area.removeFromTop(tabHeight + (width > getWidth() ? scrollbarMetrics::voiceStrip : 0)));
+        viewport.setBounds(area);
+        const int width = rowWidth();
+        const int height = expanded ? bodyHeight : tabHeight;
         int x = 0;
-        const auto place = [&](VoiceControls& card, int widthForTab) {
+        const auto place = [&](VoiceControls& card, int compactWidth, int expandedWidth) {
             if (!card.stackTab().isVisible()) return;
-            card.layoutStackTab({x, 0, widthForTab, tabHeight});
-            x += widthForTab + gap;
+            if (expanded) {
+                card.setBounds(x, 0, expandedWidth, height);
+                card.resized();
+                x += expandedWidth + cardGap;
+            } else {
+                card.layoutStackTab({x, 0, compactWidth, height});
+                x += compactWidth + gap;
+            }
         };
-        place(sidechain, sidechainTabWidth);
-        place(lead, tabWidth);
-        for (auto& card : cards) place(*card, tabWidth);
-        tabs.setSize(width, tabHeight);
-        if (expanded) layoutCards(*this, getWidth(), [&](VoiceControls& card, juce::Rectangle<int> bounds) {
-            card.setBounds(bounds.translated(0, area.getY() + gap));
-        });
+        place(sidechain, sidechainTabWidth, fixedCardWidth);
+        place(lead, tabWidth, fixedCardWidth);
+        for (auto& card : cards) place(*card, tabWidth, voiceCardWidth);
+        row.setSize(width, height);
+        if (!expanded) tabs.setBounds(row.getLocalBounds());
     }
 private:
-    template <typename Panel, typename Place>
-    static int layoutCards(Panel& panel, int width, Place place) {
-        using namespace voiceLayout;
-        int x = 0, y = 0;
-        const auto addCard = [&](auto& card, int preferredWidth) {
-            if (!card.stackTab().isVisible()) return;
-            const int w = juce::jmin(width, preferredWidth);
-            if (x != 0 && x + w > width) { x = 0; y += bodyHeight + gap; }
-            // Measure and lay out the same grid, without stretching a lone card.
-            place(card, juce::Rectangle<int>{x, y, w, bodyHeight});
-            x += w + gap;
-        };
-        addCard(panel.sidechain, sidechainCardWidth);
-        addCard(panel.lead, cardWidth);
-        for (const auto& card : panel.cards) addCard(*card, cardWidth);
-        return y + bodyHeight;
-    }
     VoiceControls* forSlot(int slot) {
         if (slot == VoiceControls::leadSlot) return &lead;
         if (slot == VoiceControls::sidechainSlot) return &sidechain;
@@ -446,13 +476,17 @@ private:
     int regularTabCount() const {
         return 1 + int(std::count_if(cards.begin(), cards.end(), [](const auto& card) { return card->stackTab().isVisible(); }));
     }
-    int minimumTabStripWidth() const {
+    int rowWidth() const {
         using namespace voiceLayout;
         const int count = regularTabCount();
-        return count * tabWidth + (count - 1) * gap + (sidechain.stackTab().isVisible() ? sidechainTabWidth + gap : 0);
+        const bool hasSidechain = sidechain.stackTab().isVisible();
+        if (expanded)
+            return fixedCardWidth + (count - 1) * (voiceCardWidth + cardGap)
+                + (hasSidechain ? fixedCardWidth + cardGap : 0);
+        return count * tabWidth + (count - 1) * gap + (hasSidechain ? sidechainTabWidth + gap : 0);
     }
     void install(VoiceControls& card, int slot) {
-        addChildComponent(card);
+        row.addChildComponent(card);
         tabs.addAndMakeVisible(card.stackTab());
         card.onSelect = [this, slot] { open(slot); };
     }
@@ -461,10 +495,14 @@ private:
         if (card == nullptr || !card->stackTab().isVisible()) return;
         if (slot != VoiceControls::sidechainSlot) selectVoice(slot, false);
         setExpanded(true);
-        revealTab(*card);
+        revealVoice(*card);
     }
     void updateCardVisibility() {
-        const auto update = [&](VoiceControls& card) { card.setVisible(expanded && card.stackTab().isVisible()); };
+        tabs.setVisible(!expanded);
+        const auto update = [&](VoiceControls& card) {
+            card.showStackCard(expanded);
+            card.setVisible(expanded && card.stackTab().isVisible());
+        };
         update(sidechain);
         update(lead);
         for (auto& card : cards) update(*card);
@@ -475,13 +513,14 @@ private:
         collapse.setButtonText(expanded ? "Collapse Voices" : "Expand Voices");
         updateCardVisibility();
         layoutChanged();
+        viewport.setViewPosition(0, 0);
     }
     void layoutChanged() {
         if (onPreferredHeightChanged) onPreferredHeightChanged();
         resized();
     }
-    void revealTab(VoiceControls& card) {
-        const auto bounds = card.stackTab().getBounds();
+    void revealVoice(VoiceControls& card) {
+        const auto bounds = expanded ? card.getBounds() : card.stackTab().getBounds();
         const int x = viewport.getViewPositionX();
         const int viewWidth = viewport.getViewArea().getWidth();
         if (bounds.getX() < x) viewport.setViewPosition(bounds.getX(), 0);
@@ -492,7 +531,7 @@ private:
     bool expanded = false;
     juce::TextButton reset, add, collapse;
     VoiceMonitor monitor;
-    juce::Component tabs;
+    juce::Component row, tabs;
     PassiveViewport viewport;
     VoiceControls lead, sidechain;
     std::array<std::unique_ptr<VoiceControls>, 8> cards;
