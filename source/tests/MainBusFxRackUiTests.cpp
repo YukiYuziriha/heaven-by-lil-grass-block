@@ -264,25 +264,42 @@ void stackRackGeometry() {
             expect(rack->getY() > voices->getBottom() && canvas->getLocalBounds().contains(rack->getBounds()),
                    "rack is after the complete voice section and inside the outer canvas");
         };
+        if (!owner.settings().voiceSettings[0].present) expect(owner.addVoice(), "Add Voice 1 for the tab fixture");
+        voices->sync();
         auto* lead = find(editor, "leadCard");
-        auto* tab = dynamic_cast<juce::TextButton*>(find(editor, "leadCardTab"));
+        auto* voice = find(editor, "voice1Card");
+        auto* leadTab = dynamic_cast<juce::TextButton*>(find(editor, "leadCardTab"));
+        auto* voiceTab = dynamic_cast<juce::TextButton*>(find(editor, "voice1CardTab"));
         auto* on = dynamic_cast<juce::TextButton*>(find(editor, "leadOn"));
         auto* collapse = dynamic_cast<juce::TextButton*>(find(editor, "collapseVoices"));
         auto* gainRider = find(editor, "gainRiderControls");
         auto* masterMatch = find(editor, "masterGainMatchControls");
-        expect(lead && tab && on && collapse && gainRider && masterMatch, "collapsed voices and master controls exist");
+        expect(lead && voice && leadTab && voiceTab && on && collapse && gainRider && masterMatch,
+               "Compact voice tabs and master controls exist");
         for (int width : {940, 1440}) {
             editor.setSize(width, 560);
-            expect(!lead->isVisible() && !collapse->isEnabled() && gainRider->isVisible(), "Stack starts compact with Gain Rider visible");
+            const auto collapsed = [&] { return !lead->isVisible() && !voice->isVisible(); };
+            const auto expanded = [&] { return lead->isVisible() && voice->isVisible(); };
+            expect(collapsed() && collapse->isEnabled() && collapse->getButtonText() == "Expand Voices",
+                   "Stack starts compact and can expand from the header button");
+            expect(leadTab->getParentComponent()->getWidth() == voiceLayout::tabWidth,
+                   "Tabs keep a compact width at either window size");
             const bool enabled = on->getToggleState();
             on->setToggleState(!enabled, juce::sendNotificationSync);
-            expect(!lead->isVisible() && (owner.parameters.getRawParameterValue("leadOn")->load() > .5f) == !enabled,
-                   "Tab switch edits the voice without opening it");
+            expect(collapsed() && (owner.parameters.getRawParameterValue("leadOn")->load() > .5f) == !enabled,
+                   "Tab switch edits the voice without expanding the section");
             on->setToggleState(enabled, juce::sendNotificationSync);
-            tab->onClick();
-            expect(lead->isVisible() && collapse->isEnabled() && gainRider->isVisible(), "Tab body opens controls without hiding Gain Rider");
-            collapse->onClick();
-            expect(!lead->isVisible() && !collapse->isEnabled(), "Collapse Voices closes controls");
+            for (auto* trigger : {leadTab, voiceTab, collapse}) {
+                trigger->onClick();
+                expect(expanded() && collapse->getButtonText() == "Collapse Voices" && gainRider->isVisible(),
+                       "Either tab body or the header button expands every card");
+                expect(lead->getWidth() == voiceLayout::cardWidth && lead->getWidth() < voices->getWidth()
+                           && !lead->getBounds().intersects(voice->getBounds()),
+                       "Expanded voices use separate cards, not a full-width selected panel");
+                checkCanvas();
+                collapse->onClick();
+                expect(collapsed() && collapse->getButtonText() == "Expand Voices", "Header button collapses every card");
+            }
             expect(stack->getVerticalScrollBar().getRight() == stack->getWidth(), "Stack scrollbar stays against the right edge");
         }
         editor.setSize(940, 560);
@@ -663,7 +680,7 @@ void tabbedInspectorsAndScreenshots(Processor& owner, const juce::File& output) 
         viewportIn(*reverb)->setViewPosition(0, 0);
         auto* reverbTab = find(rack, "mainBusFxTab101");
         auto* title = dynamic_cast<juce::TextButton*>(find(*reverbTab, "mainBusFxDrag"));
-        const auto titleFont = title->getLookAndFeel().getTextButtonFont(*title, title->getHeight());
+        const auto titleFont = themeFont(Theme::neon, 12.f, juce::Font::bold);
                 const float textWidth = juce::GlyphArrangement::getStringWidth(titleFont, title->getButtonText());
                 expect(title->getWidth() >= textWidth + 8 && title->getWidth() <= textWidth + 9,
                        "FX title has only four pixels of padding per side, without clipping");
@@ -704,6 +721,57 @@ void tabbedInspectorsAndScreenshots(Processor& owner, const juce::File& output) 
     expect(processorRouting::encode(owner.getRoutingGraph(), "Graph").toXmlString() == before, "layout and scrolling never publish topology");
     std::cout << "Rack row PNGs: " << output.getFullPathName() << std::endl;
 }
+void waveshaperVolumeMatchRecall() {
+    auto original = std::make_unique<Processor>();
+    auto graph = mainBusFx::add(defaultGraph(), NodeType::delay);
+    graph = mainBusFx::add(graph.graph, NodeType::waveshaper);
+    juce::String error;
+    expect(original->setRoutingGraph(graph.graph, error), "Publish Waveshaper match recall fixture");
+    constexpr auto slot = 2u;
+    const juce::String id = fxVolumeMatchParameterId(slot);
+    set(*original, id, 1.f);
+    juce::MemoryBlock data;
+    original->getStateInformation(data);
+    original.reset();
+    auto owner = std::make_unique<Processor>();
+    MainBusFxRackPanel rack(*owner);
+    rack.setSize(904, constrainedRackHeight);
+    owner->setStateInformation(data.getData(), int(data.getSize()));
+    rack.sync();
+    selectRackNode(rack, 100);
+    auto* card = selectRackNode(rack, 101);
+    auto* match = dynamic_cast<juce::TextButton*>(find(*card, id));
+    auto* status = dynamic_cast<juce::Label*>(find(*card, id + "Status"));
+    auto* relearn = dynamic_cast<juce::TextButton*>(find(*card, id + "Relearn"));
+    expect(match && status && relearn, "Waveshaper Volume Match controls exist after recall");
+    expect(match->getToggleState() && status->getText() == "Learning" && relearn->isEnabled(),
+           "Recalled On immediately shows Learning and enables Relearn after opening a hidden tab");
+    for (int skin = 0; skin < 4; ++skin) {
+        rack.getProperties().set(vocalstackThemeProperty, skin);
+        rack.setNeon(skin == 1);
+        expect(match->findColour(juce::TextButton::buttonOnColourId) == themePalette(rack).accent
+                   && match->findColour(juce::TextButton::buttonOnColourId) != match->findColour(juce::TextButton::buttonColourId),
+               "Match has a visible latched On fill in every skin");
+    }
+    match->setToggleState(false, juce::sendNotificationSync);
+    expect(status->getText() == "Off" && !relearn->isEnabled(), "Match Off updates the row without waiting for a timer");
+    match->setToggleState(true, juce::sendNotificationSync);
+    expect(status->getText() == "Learning" && relearn->isEnabled(), "Match On updates the row without waiting for a timer");
+    auto matchedState = juce::parseXML(owner->settingsText());
+    expect(matchedState != nullptr, "Read serialized patch for held-trim fixture");
+    matchedState->setAttribute(id + "TrimDb", -3.5);
+    expect(owner->pasteSettings(matchedState->toString()), "Recall saved match trim");
+    rack.sync();
+    selectRackNode(rack, 100);
+    card = selectRackNode(rack, 101);
+    status = dynamic_cast<juce::Label*>(find(*card, id + "Status"));
+    relearn = dynamic_cast<juce::TextButton*>(find(*card, id + "Relearn"));
+    expect(status && relearn && status->getText() == "Matched -3.5 dB" && relearn->isEnabled(),
+           "Reopening the Waveshaper tab shows the recalled correction");
+    relearn->onClick();
+    expect(status->getText() == "Learning", "Relearn remains active while awaiting signal");
+}
+
 void run(const juce::File& output) {
     auto storage = std::make_unique<Processor>(); auto& owner = *storage;
     juce::String error;
@@ -787,6 +855,8 @@ int main(int argc, char** argv) {
         const auto output = argc > 1 ? juce::File::getCurrentWorkingDirectory().getChildFile(argv[1])
             : juce::File::getCurrentWorkingDirectory().getChildFile("mainbus-rack-screenshots");
         expect(output.createDirectory().wasOk(), "create rack screenshot directory");
+        waveshaperVolumeMatchRecall();
+        std::cout << "Waveshaper Volume Match recall passed" << std::endl;
         run(output);
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

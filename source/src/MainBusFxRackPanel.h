@@ -164,7 +164,8 @@ private:
             void paintButton(juce::Graphics& g, bool hover, bool down) override {
                 auto& style = getLookAndFeel();
                 style.drawButtonBackground(g, *this, findColour(juce::TextButton::buttonColourId), hover, down);
-                g.setFont(style.getTextButtonFont(*this, getHeight()));
+                g.setFont(typography::fit(style.getTextButtonFont(*this, getHeight()), getButtonText(),
+                                          getLocalBounds().reduced(4, 0)));
                 g.setColour(findColour(getToggleState() ? juce::TextButton::textColourOnId
                                                        : juce::TextButton::textColourOffId));
                 g.drawText(getButtonText(), getLocalBounds().reduced(4, 0), juce::Justification::centredLeft);
@@ -277,7 +278,7 @@ private:
         }
         ~Card() override { cancelEditing(); bodyViewport.setViewedComponent(nullptr, false); }
                 int preferredTabWidth() {
-                    const auto font = handle.getLookAndFeel().getTextButtonFont(handle, 28);
+                    const auto font = themeFont(Theme::neon, 12.f, juce::Font::bold);
                     return int(std::ceil(juce::GlyphArrangement::getStringWidth(font, handle.getButtonText()))) + 62;
                 }
         int preferredHeightForWidth(int cardWidth) {
@@ -352,6 +353,7 @@ private:
                 button->setColour(juce::TextButton::textColourOnId, p.accent.contrasting());
             }
             syncTabState();
+            if (volumeMatch) volumeMatch->refreshTheme();
             for (auto& knob : knobs) knob->setNeon(neon);
             if (auto* spectral = dynamic_cast<SpectralMorphPanel*>(fullPanel.get())) spectral->setNeon(value);
             if (auto* panel = dynamic_cast<CreativeEffectPanel*>(fullPanel.get())) panel->setNeon(neon);
@@ -377,6 +379,7 @@ private:
         void showSelected(bool selected) {
             if (!selected && isVisible()) cancelEditing();
             setVisible(selected);
+            if (volumeMatch) volumeMatch->setVisible(selected);
             handle.setToggleState(selected, juce::dontSendNotification);
             tab.repaint();
         }

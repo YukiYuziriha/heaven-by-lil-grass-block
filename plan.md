@@ -23,6 +23,13 @@ An unreleased Spatial EQ test build is available on the research branch; it has 
 - [ ] Keep reusable DSP modules composable for related and experimental effects without building a speculative general-purpose framework. Use preallocated bounded processing, smoothed controls and inactive-branch bypass; benchmark CPU rather than assuming the reference plugin's slowdown is DSP-related.
 - [ ] Validate mono fold-down, frequency localization, reflection timing, transient preservation, bass leakage, automation stability and CPU across sample rates/block sizes before visual polish. Linear Phase and additional channel modes are outside this build.
 
+## 1.15.3 — Voice strip, match status and font follow-up
+
+- [x] Keep compact voice tabs at fixed widths; any tab opens all present cards. The shared header button expands and collapses them; the separate On/Off switches never expand the section.
+- [x] Show the active match accent, current status and Relearn availability immediately on toggle or when the Waveshaper tab is reopened after recall.
+- [x] Normalize the visible glyph heights of Device, Spectral and Grass to Neon while keeping their typefaces. FX tab widths use Neon metrics in every skin.
+- [x] Pass Stack Rack UI, Typography and Volume Match tests and CLAP Spatial EQ offset smoke; build, package, and hash-verify the installed 1.15.3 CLAP and VST3.
+
 ## 1.15.2 test build — shared UI, Stack review, and Volume Match
 
 ### Shared UI rules
@@ -37,8 +44,8 @@ An unreleased Spatial EQ test build is available on the research branch; it has 
 - [x] Default **Motion** to 100% for fresh or missing settings without overwriting a saved value.
 - [x] Keep **Gain Rider** visible regardless of which card is selected.
 - [ ] Place **Sidechain** immediately left of Lead. Show it only when connected. Give it a narrow collapsed tab that opens its controls when clicked.
-- [x] Default the voice area to a compact browser-style tab strip. Put **Collapse Voices** beside **Add Voice** and **Reset to Basic** so FX can be reached without scrolling past expanded voices.
-- [x] Keep each collapsed tab's **On/Off** switch independently clickable: clicking the switch changes the voice state without expanding it; clicking the rest of the tab opens that card's controls. Collapse and expand do not change audio settings.
+- [x] Default the voice area to a compact browser-style tab strip. Put an **Expand Voices / Collapse Voices** toggle beside **Add Voice** and **Reset to Basic** so FX can be reached without scrolling past expanded voices.
+- [x] Keep each collapsed tab's **On/Off** switch independently clickable: clicking the switch changes the voice state without expanding it; clicking any tab body expands all present cards together. Collapse and expand do not change audio settings.
 - [x] Let the Stack voice row and scrollable content consume the available width as the window grows. Anchor the scrollbar to the far right and preserve Routing's current resize behavior.
 
 ### FX review

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "VisualTheme.h"
 
 namespace vocalstack {
 
@@ -14,6 +15,9 @@ public:
         toggle.setButtonText(slot < 0 ? "Gain Match" : "Volume Match");
         toggle.setTooltip("Learn a fixed output trim for level-matched A/B; Off preserves the learned trim.");
         toggle.setClickingTogglesState(true);
+        toggle.onClick = [this] { refresh(); };
+        relearn.setComponentID(juce::String(id) + "Relearn");
+        status.setComponentID(juce::String(id) + "Status");
         relearn.setButtonText("Relearn");
         relearn.setTooltip("Measure a new trim from the next stretch of active audio.");
         relearn.onClick = [this] {
@@ -33,6 +37,18 @@ public:
 
     static constexpr int rowHeight = 26;
 
+    void refreshTheme() {
+        const auto palette = themePalette(*this);
+        for (auto* button : {&toggle, &relearn}) {
+            button->setColour(juce::TextButton::buttonColourId, palette.panel);
+            button->setColour(juce::TextButton::buttonOnColourId, palette.accent);
+            button->setColour(juce::TextButton::textColourOffId, palette.text);
+            button->setColour(juce::TextButton::textColourOnId, palette.accent.contrasting());
+        }
+        status.setColour(juce::Label::textColourId, palette.text);
+        status.setFont(themeFont(*this, typography::caption));
+    }
+
     void resized() override {
         auto area = getLocalBounds();
         toggle.setBounds(area.removeFromLeft(slot < 0 ? 94 : 114));
@@ -41,16 +57,15 @@ public:
     }
 
 private:
-    void visibilityChanged() override { updateTimer(); }
-    void parentHierarchyChanged() override { updateTimer(); }
-    void updateTimer() {
-        if (isShowing()) { refresh(); startTimerHz(10); }
+    void visibilityChanged() override { updatePolling(); }
+    void parentHierarchyChanged() override { updatePolling(); }
+    void updatePolling() {
+        // A hidden ancestor does not notify this component on reappearance.
+        // The Stack card explicitly hides inactive rows; keep visible rows armed.
+        if (isVisible() && getParentComponent() != nullptr) { refresh(); startTimerHz(10); }
         else stopTimer();
     }
-    void timerCallback() override {
-        if (!isShowing()) { stopTimer(); return; }
-        refresh();
-    }
+    void timerCallback() override { if (isShowing()) refresh(); }
     void refresh() {
         const auto snapshot = slot < 0 ? owner.getMasterGainMatchSnapshot() : owner.getFxVolumeMatchSnapshot(size_t(slot));
         const auto db = juce::String(snapshot.trimDb > 0 ? "+" : "") + juce::String(snapshot.trimDb, 1) + " dB";

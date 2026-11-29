@@ -492,6 +492,7 @@ public:
         neon = value;
         const auto theme = componentTheme(*this, neon);
         const auto palette = themePalette(theme);
+        if (volumeMatch) volumeMatch->refreshTheme();
         status.setFont(themeFont(theme, 12.0f));
         inspectorTitle.setFont(themeFont(theme, 14.0f, juce::Font::bold));
         inspectorInfo.setFont(themeFont(theme, (tonePanel || spectralPanel || creativePanel || utilityPanel) ? 11.0f : 12.0f));

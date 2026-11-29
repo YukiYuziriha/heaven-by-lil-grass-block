@@ -343,6 +343,7 @@ void Editor::applyTheme() {
     assignmentBanner.setFont(themeFont(*this, 12.f, Font::bold));
     assignmentBanner.setColour(Label::textColourId, usePalette ? palette.accent : rgb(0xb798ff));
     meterPanel.setNeon(style.flash);
+    masterMatch.refreshTheme();
     advancedPanel.setNeon(style.flash);
     mainBusFxRack.setNeon(style.flash);
     routingPanel.setNeon(style.flash);

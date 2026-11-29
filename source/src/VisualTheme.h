@@ -2,6 +2,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <BinaryData.h>
+#include <array>
 #include <cmath>
 #include <optional>
 #include <utility>
@@ -62,7 +63,7 @@ inline juce::Typeface::Ptr oxaniumTypeface(bool semibold) {
     return semibold ? heading : medium;
 }
 
-inline juce::FontOptions optionsAtHeight(Theme theme, float height, int flags) {
+inline juce::FontOptions unscaledOptions(Theme theme, float height, int flags) {
     juce::Typeface::Ptr face;
     if (theme == Theme::grass)
         face = pixelTypeface();
@@ -87,6 +88,42 @@ inline juce::FontOptions optionsAtHeight(Theme theme, float height, int flags) {
         if (hasBahnschrift) return juce::FontOptions("Bahnschrift", height, flags);
     }
     return juce::FontOptions(juce::Font::getSystemUIFontName(), height, flags);
+}
+
+inline float glyphInkHeight(const juce::Font& font, const char* sample) {
+    juce::GlyphArrangement glyphs;
+    glyphs.addLineOfText(font, sample, 0.f, 0.f);
+    juce::Path outline;
+    glyphs.createPath(outline);
+    return outline.getBounds().getHeight();
+}
+
+inline float opticalScale(Theme theme, int flags) {
+    // Match visible cap/numeral and lowercase heights, not just line boxes.
+    // Measure the actual resolved faces, including system-font fallbacks.
+    static const auto scales = [] {
+        std::array<std::array<float, 4>, 2> result{};
+        for (size_t weight = 0; weight < result.size(); ++weight) {
+            const auto style = weight ? juce::Font::bold : juce::Font::plain;
+            const juce::Font reference(unscaledOptions(Theme::neon, 100.f, style));
+            const auto opticalHeight = [](const juce::Font& font) {
+                return std::sqrt(glyphInkHeight(font, "H0") * glyphInkHeight(font, "x"));
+            };
+            const float target = opticalHeight(reference);
+            for (size_t i = 0; i < result[weight].size(); ++i) {
+                const juce::Font face(unscaledOptions(static_cast<Theme>(i), 100.f, style));
+                const float actual = opticalHeight(face);
+                result[weight][i] = actual > 0.f && target > 0.f ? target / actual : 1.f;
+            }
+            result[weight][size_t(Theme::neon)] = 1.f;
+        }
+        return result;
+    }();
+    return scales[(flags & juce::Font::bold) != 0][size_t(theme)];
+}
+
+inline juce::FontOptions optionsAtHeight(Theme theme, float height, int flags) {
+    return unscaledOptions(theme, height * opticalScale(theme, flags), flags);
 }
 
 inline std::optional<Theme> fontTheme(const juce::Font& font) {
@@ -151,14 +188,17 @@ public:
         const auto theme = componentTheme(label);
         const auto storedTheme = typography::fontTheme(font);
         if (storedTheme == theme) {
+            // Legacy Pixelify labels have not yet been optically normalized.
             if (theme == Theme::grass && font.getHorizontalScale() != typography::grassGlyphScale)
-                return font.withHorizontalScale(typography::grassGlyphScale);
+                return juce::Font(typography::optionsAtHeight(theme, font.getHeight(), font.getStyleFlags()));
             return font;
         }
 
         // Explicit theme/legacy pixel fonts already include the readability increase.
         const bool alreadyScaled = storedTheme.has_value() || font.getTypefaceName() == juce::Font::getSystemUIFontName();
-        const float height = alreadyScaled ? font.getHeight() : typography::readableHeight(font.getHeight());
+        float height = alreadyScaled ? font.getHeight() : typography::readableHeight(font.getHeight());
+        if (storedTheme && (*storedTheme != Theme::grass || font.getHorizontalScale() == typography::grassGlyphScale))
+            height /= typography::opticalScale(*storedTheme, font.getStyleFlags());
         return juce::Font(typography::optionsAtHeight(theme, height, font.getStyleFlags()));
     }
     juce::Font getSliderPopupFont(juce::Slider& slider) override {

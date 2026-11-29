@@ -1,13 +1,13 @@
 {
-  "base_commit_not_producing_revision": "c4b29baadee7491e9b3bcd2c88813e9ea0239111",
+  "base_commit_not_producing_revision": "a09fb2d45ede11fb5894cb5d50b974c67c9b02c5",
   "build_directory": "source/build",
   "build_exit_code": 0,
-  "build_log": "source/build/ui-checkpoint-build.utf8.log",
-  "build_log_sha256": "0a2d3ecb32194d9ed75f93b3de78359e54c42e97151016e0efe9eec951d0c452",
-  "observed_utc": "2026-11-28T18:20:08.252030+00:00",
+  "build_log": "source/build/voice-toggle-build.utf8.log",
+  "build_log_sha256": "ac4f6abe2a0acef51fe1f2bfe17a9dd3c39ce89511f3e27625749e6bc2bb2e06",
+  "observed_utc": "2026-11-29T07:01:44.663204+00:00",
   "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "2237a1d70f1e60085d64a9458a0e89c91658fc0c142089d033e7c7c724fe85b8",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "ce189e10348f6f66c30268d9c2f26b00967e26ea16d29897e76fb9362421bbb6"
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "583185acf45adf48946d58627e28d523075ae834958c907b3274e391632330f9",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "4437530af2008f4b70606000edbd6f005c4b811337a4ebfa6851636898aa94ce"
   },
   "source_inputs_sha256": {
     "ThirdParty/CLAP-Helpers.txt": "da7cee3f00825d45db7cad8e0c65abf150faad60f4acb0ab46137887ba536abe",
@@ -51,7 +51,7 @@
     "ThirdParty/Vital/src/synthesis/framework/utils.h": "03ab20657db95414fe8f4710413921cd0af6bf9cc06dc081d9ec054c4c5ebd74",
     "ThirdParty/Vital/src/synthesis/lookups/lookup_table.h": "f9a517b8a4443722f3b48557ac2178a204cec1f4f910525e7e313d956e882de4",
     "ThirdParty/Vital/src/synthesis/lookups/memory.h": "a74ac243b4b1a6c2b114c203ef247eb018b9bef61eec7d30d28eaf4343935b97",
-    "source/CMakeLists.txt": "f1b1d497c8c8f6a567417199f1c58f72b1bf2e65fb629d81da7ab5bb5f74eaf8",
+    "source/CMakeLists.txt": "b82c245cf3df2fce6ebc5c1813cc030b6cc28fd58f6ce156d9c4ce477b0dc4bf",
     "source/assets/OxaniumMedium.ttf": "d0676de4894cd22591b4bb538dae5b8e06c44e0fb943300a7cff3945fe643689",
     "source/assets/OxaniumSemiBold.ttf": "e2d77ec4ee67b0152166adf5d6393360550a012c2066e0d4589053e14a733cdc",
     "source/assets/PixelifySans.ttf": "9ba86cd010a4de309d263ceff8e8044092c9db7efda869620cb9ff1c4389e8a5",
@@ -67,7 +67,7 @@
     "source/src/CreativeEffectPanel.h": "43ca9a81328755eb4d584d804a6d220b43dd3b6e680a226d03bd85739730c5b0",
     "source/src/CreativeEffectVisual.h": "fcf0f7544e138e7b2b073ed66ed22f9fabf2ac116b033f000cc5e622e305c18c",
     "source/src/CreativeEffects.h": "251d69c6b12e498cf3b5afb3bf08fb879199b9acee9e8cb6a3a85c4b35b83ea2",
-    "source/src/DoublerPanel.h": "1dc1169adae291f1a3a218f3eb5e6c0f6645543da7b4a488dfd11892c1a48e6f",
+    "source/src/DoublerPanel.h": "ba3a5557c3b97a03a7a42cb1f56642e3117c90b3df34761806650364db8677fc",
     "source/src/DoublerSettings.h": "e31bbf325e64fe62c51e8e72b62e47ee0b460d286d7e0a0352d5f8e43c4c32a8",
     "source/src/Equalizer.h": "89b3a2c66e16bf04003f02afb0e517e3fd6adb4e92a61c2582cdbed6884346c2",
     "source/src/ExpandedFactoryPresets.h": "c9c555345859631aeab7328393557623b55da6ad6c538e6f1ea9a743331c96b8",
@@ -77,7 +77,7 @@
     "source/src/FxVisuals.h": "6267898a64a2db54893020cb1890791f04201584ffd962157dd8dc794845f3cf",
     "source/src/HarmonyShifter.h": "f7bedfa5ce31ddedb6e4b4587f79f0d77dac826d69a4b2f27238ee76adb9c47e",
     "source/src/MainBusFxRack.h": "b484394c1db9450e44fbb41f015419e836c67271b55c0b48341d087feecc15d5",
-    "source/src/MainBusFxRackPanel.h": "e2a501c5fd9707c16b7848fb108ec72c79cbc73da0a2edfd8c3aa8b5036ffc5f",
+    "source/src/MainBusFxRackPanel.h": "b86cd00324629d9d817a0f1b123307d297a126858256db425c166c3abd999f22",
     "source/src/MeterBridge.h": "53f3075109d98bc894c2305a949192b762eabc9292d2606e071bacc900b73547",
     "source/src/MeterPanel.cpp": "026897bb4d73be1adc8a49c20fa4e2b1660a68086eb4710f3360272c1a16a0a7",
     "source/src/MeterPanel.h": "0f988f0be70ef6327e72014dfc1bd252d12a576ebe8397d3a901127e15c9371f",
@@ -87,7 +87,7 @@
     "source/src/ModulationUI.h": "f5dd6902e0bb6b33f34c7017f182792a168016a6d7dabd0c0310f10f77727cdd",
     "source/src/Multiband.h": "ec956049c3abbd502f09f9ed23230721e66976ce310483b5095310e7d4969d99",
     "source/src/ParameterKnob.h": "f3599ac61e6716277c76896670d327eddae9f068cee7270730ce6b060efa3f5e",
-    "source/src/PluginEditor.cpp": "937f905d9475fe3b274e4ae051e92fe05fa5342141dff2f428c6f546e7322357",
+    "source/src/PluginEditor.cpp": "71e44826bc21831e5872123af8db1c98b13528c7e1c879a28ab3a26f331d4913",
     "source/src/PluginEditor.h": "1bcc396b07045194dd0253bb91ff67a72f5cb5c0cee94a957c332b2bfacbd2cd",
     "source/src/PluginProcessor.cpp": "38eccb71f0760884661fb93000cc53faeed94af58b28b391e73e94d1214d456d",
     "source/src/PluginProcessor.h": "8957062a8ef15d9296d7999b25bbbe923c51d1a1eaa5306cd6a439934a5d6c77",
@@ -96,7 +96,7 @@
     "source/src/ReactiveFxVisualModels.h": "b3512340e0e4938da45fd56d9469d69422dd9a20e6032c059e637881cab36712",
     "source/src/ReactiveMaterial.h": "1b3af30dcbae621e84a7e9673dc23dd0ceb8d7f8c3b7a2a52fe05beda7627491",
     "source/src/Routing.h": "cc13978110dbf6aa66e4ec3240abe022a6e7d002d64d4d9f5753a731e2420c70",
-    "source/src/RoutingPanel.h": "614b0440b36363a4abf6e80679bb9d2aa151b6f5c44bdc464b0c56ceee268afa",
+    "source/src/RoutingPanel.h": "acdf5f6fcac0914176e8dd38b2bedadc5627781812ae090ae4eb711d2ec485ff",
     "source/src/SpatialEq.cpp": "41d7d3df026764b29d5e96b385f19a2203a444f5abfe8b91f2a5e62c7729857e",
     "source/src/SpatialEq.h": "5bd526c46888cd2a69ef5762e57d07c95c68cf602a9f9d22ec47271bfc4d64c5",
     "source/src/SpectralMorph.h": "38c7aba399d853fb429b0b35703c7b4e8eb0314f8323e119dbb22825b4da0bf7",
@@ -107,7 +107,7 @@
     "source/src/UtilityEffectPanel.h": "34cbada664a61951451c8465f0322d43bb612d0b8cdbaa475d75a111dffa020a",
     "source/src/UtilityFilters.h": "a3bc60ff7f7023d141200556a946f110d184763582f7ed1a63342c52fc6c6322",
     "source/src/UtilityTelemetry.h": "b70563fb40618aa29bfbc1dd02fd692c9dbb5c9ecb96d035ec94d53a18413716",
-    "source/src/VisualTheme.h": "7016c66cb70095f9dbc1f8c8b8a83808edbe7c875b1de9d55b4da6567657c79d",
+    "source/src/VisualTheme.h": "0ef999fa54d78f5a074ebb029bd8a46a80c101696db8e468a80a75a0f94713b8",
     "source/src/VitalFilterDSP.h": "def897917262084098bd88394e37d6b5104fe41f448456e783d392f0af9c27d2",
     "source/src/VocalEngine.cpp": "a1ab4bf341bda711fbe767a3c89eff1a174656cc5f9461920d07f938157b99fe",
     "source/src/VocalEngine.h": "eb3c79d8b58a9efd8e48cc43fb5f248dae0c1baf1f9891eb017f234cd53dac30",
@@ -115,11 +115,11 @@
     "source/src/VoiceBridge.h": "99814f40c0094008b9e0ca374968d6be12d3404eb343eef98ad00e1d69351f98",
     "source/src/VoiceMonitor.h": "ffb8850b8b60a80c359adfb309d57e66db4b2c106e04e725b863167d915930e8",
     "source/src/VolumeMatch.h": "f6a0ad5c674acd4a70938c2069a831a48085afafefcb485e96c5753716b857a7",
-    "source/src/VolumeMatchControls.h": "3b304d663d5da2f646bdff2d960010812be2a24113dc10639e18b77d9f21e723",
+    "source/src/VolumeMatchControls.h": "7995e528f7af2957db115b579b576d03941e03172bc4a59b2ee121fb3a526103",
     "source/src/Vst3SpatialEqAutomation.h": "117cc2d77cca15095114b2b9a5d8c1001dc0a801a735243ef8b860437ed8d274",
     "source/src/Waveshaper.h": "2e98576a2e9bb38864a7675629fce399b51cf3166daa840cb6fe385b17f47050",
     "source/src/WetPinConnections.h": "3bec2e7ba70a73d3ac3da1d5b32e72c7bc2229f0956a05b38042e5c6b035cfe4"
   },
   "source_mode": "uncommitted-working-tree",
-  "version": "1.15.2"
+  "version": "1.15.3"
 }
