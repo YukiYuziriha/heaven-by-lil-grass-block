@@ -1,4 +1,5 @@
 #include "MeterPanel.h"
+#include "VolumeMatchControls.h"
 #include <algorithm>
 #include <cmath>
 
@@ -17,6 +18,13 @@ void text(Theme theme, Graphics& g, const String& value, Rectangle<float> area, 
 
 constexpr float floorDb = -60.0f, ceilingDb = 6.0f;
 constexpr std::array<int, 9> scaleDb{-60, -48, -36, -24, -18, -12, -6, 0, 6};
+constexpr int panelWidth = 244, panelHeight = 246;
+const Rectangle<int> gainMatchArea{8, 215, panelWidth - 16, VolumeMatchControls::rowHeight};
+
+AffineTransform panelScale(const Component& panel) {
+    return AffineTransform::scale(static_cast<float>(panel.getWidth()) / panelWidth,
+                                 static_cast<float>(panel.getHeight()) / panelHeight);
+}
 
 float sampleDb(float gain) {
     return std::isfinite(gain) && gain > 0.0f
@@ -42,12 +50,27 @@ MeterPanel::MeterPanel() {
                "MAX = highest sample peak in the active channels since reset. "
                "Red CLIP = latched sample overload. MONO uses one M lane, stereo uses L/R.\n"
 
-               "Click anywhere here to request clearing "
+               "Click the meters to request clearing "
                "held peaks, maximum peaks and clip latches. Live RMS/PK continue.");
     setOpaque(true);
     setMouseCursor(MouseCursor::PointingHandCursor);
     setWantsKeyboardFocus(false);
     setMouseClickGrabsKeyboardFocus(false);
+}
+
+void MeterPanel::setGainMatch(Component& controls) {
+    if (auto* previous = gainMatch.getComponent(); previous != nullptr && previous != &controls
+        && previous->getParentComponent() == this)
+        removeChildComponent(previous);
+
+    gainMatch = &controls;
+    addAndMakeVisible(controls);
+    resized();
+}
+
+void MeterPanel::resized() {
+    if (auto* controls = gainMatch.getComponent(); controls != nullptr && controls->getParentComponent() == this)
+        controls->setBounds(gainMatchArea.toFloat().transformedBy(panelScale(*this)).toNearestInt());
 }
 
 void MeterPanel::setMeters(const Meters& snapshot) {
@@ -83,18 +106,18 @@ void MeterPanel::paint(Graphics& g) {
     const auto overload = rgb(0xff726e);
     const auto track = selectedTheme == Theme::neon ? p.background : p.inset;
 
-    // One geometry for all skins. The editor supplies a 244 x 246 panel.
+    // Share the reference geometry between the painted meter and the child row.
     Graphics::ScopedSaveState state(g);
-    g.addTransform(AffineTransform::scale(static_cast<float>(getWidth()) / 244.0f,
-                                         static_cast<float>(getHeight()) / 246.0f));
-    const Rectangle<float> frame{0.5f, 0.5f, 243.0f, 245.0f};
+    g.addTransform(panelScale(*this));
+    const Rectangle<float> frame{0.5f, 0.5f, panelWidth - 1.0f, panelHeight - 1.0f};
     frameMaterial.paint(g, frame.toNearestInt(), background, p.accent, fluidAnimationSeconds(*this), .35f);
     g.setColour(hasKeyboardFocus(false) ? good : border);
     g.drawRect(frame, hasKeyboardFocus(false) ? 2.0f : 1.0f);
     g.setColour(selectedTheme == Theme::spectral ? p.border : good);
     g.fillRect(6.0f, 1.0f, 232.0f, selectedTheme == Theme::spectral ? 1.0f : 2.0f);
 
-    constexpr float top = 66.0f, bottom = 190.0f;
+    constexpr float top = 66.0f, bottom = 169.0f;
+    constexpr float clipY = 177.0f, legendY = 194.0f;
     const auto yForDb = [](float db) {
         return bottom - (jlimit(floorDb, ceilingDb, db) - floorDb)
                         / (ceilingDb - floorDb) * (bottom - top);
@@ -165,29 +188,28 @@ void MeterPanel::paint(Graphics& g) {
             }
         }
 
-        const Rectangle<float> clipBadge{x + 24, 197, 48, 16};
+        const Rectangle<float> clipBadge{x + 24, clipY, 48, 16};
         g.setColour(clipped ? overload : track);
         g.fillRect(clipBadge);
         text(selectedTheme, g, "CLIP", clipBadge, clipped ? rgb(0x17171c) : muted, 10.0f, true);
     };
     drawGroup(meters.input, meters.inputChannels, 4.0f, "IN");
     drawGroup(meters.output, meters.outputChannels, 144.0f, "OUT");
-    text(selectedTheme, g, "CLEAR", {99, 197, 46, 16}, muted, 9.5f, true);
+    text(selectedTheme, g, "CLEAR", {99, clipY, 46, 16}, muted, 9.5f, true);
 
     g.setColour(good);
-    g.fillRect(13.0f, 218.0f, 8.0f, 8.0f);
-    text(selectedTheme, g, "RMS", {24, 214, 34, 16}, muted, 10.0f);
+    g.fillRect(13.0f, legendY + 4.0f, 8.0f, 8.0f);
+    text(selectedTheme, g, "RMS", {24, legendY, 34, 16}, muted, 10.0f);
     g.setColour(foreground);
-    g.drawLine(65.0f, 222.0f, 76.0f, 222.0f, 1.4f);
-    text(selectedTheme, g, "PK", {80, 214, 25, 16}, muted, 10.0f);
+    g.drawLine(65.0f, legendY + 8.0f, 76.0f, legendY + 8.0f, 1.4f);
+    text(selectedTheme, g, "PK", {80, legendY, 25, 16}, muted, 10.0f);
     g.setColour(holdColour);
-    g.drawLine(114.0f, 222.0f, 130.0f, 222.0f, 2.0f);
-    text(selectedTheme, g, "HOLD 1.5s", {133, 214, 97, 16}, muted, 10.0f);
+    g.drawLine(114.0f, legendY + 8.0f, 130.0f, legendY + 8.0f, 2.0f);
+    text(selectedTheme, g, "HOLD 1.5s", {133, legendY, 97, 16}, muted, 10.0f);
 
     g.setColour(border);
-    g.drawHorizontalLine(231, 8.0f, 236.0f);
-    text(selectedTheme, g, "RMS / SAMPLE PEAK", {8, 231, 228, 15},
-         foreground, 10.5f, true);
+    g.drawHorizontalLine(gainMatchArea.getY() - 4, static_cast<float>(gainMatchArea.getX()),
+                         static_cast<float>(gainMatchArea.getRight()));
 }
 
 } // namespace vocalstack

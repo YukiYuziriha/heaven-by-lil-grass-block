@@ -365,7 +365,8 @@ public:
             juce::Slider::SliderLayout layout;
             if (bool(slider.getProperties()["vocalstackSeparateBarValue"])) {
                 auto area = slider.getLocalBounds();
-                layout.textBoxBounds = area.removeFromTop(22);
+                if (slider.getTextBoxPosition() != juce::Slider::NoTextBox)
+                    layout.textBoxBounds = area.removeFromTop(22);
                 layout.sliderBounds = area.reduced(4, 0);
                 return layout;
             }
@@ -503,7 +504,7 @@ public:
             if (bool(slider.getProperties()["vocalstackSeparateBarValue"])) {
                 const auto id = slider.getComponentID();
                 const auto caption = id == "outputGain" || id == "globalOutput" ? "Output"
-                    : id == "double" ? "Blend" : "Mix";
+                    : id == "double" ? "Blend" : id == "globalMix" ? "MIX" : "Mix";
                 g.setFont(themeFont(slider, controlFontSize));
                 g.setColour(palette.text);
                 g.drawText(caption, track.reduced(4, 0), juce::Justification::centred, false);

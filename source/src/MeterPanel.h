@@ -10,9 +10,11 @@ namespace vocalstack {
 class MeterPanel final : public juce::Component, public juce::SettableTooltipClient {
 public:
     MeterPanel();
+    void setGainMatch(juce::Component& controls);
     void setMeters(const Meters&);
     void setNeon(bool);
     void paint(juce::Graphics&) override;
+    void resized() override;
     void mouseDown(const juce::MouseEvent&) override;
 
     void focusGained(FocusChangeType) override { repaint(); }
@@ -22,7 +24,8 @@ public:
 
 private:
     FluidBackground frameMaterial;
-        Meters meters{};
+    juce::Component::SafePointer<juce::Component> gainMatch;
+    Meters meters{};
     bool neon = false;
 };
 

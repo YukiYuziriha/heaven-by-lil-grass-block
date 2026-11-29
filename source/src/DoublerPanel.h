@@ -439,22 +439,24 @@ public:
     int preferredHeightForWidth(int width) const {
         using namespace voiceLayout;
         const int rowHeight = expanded ? bodyHeight : tabHeight;
-        return headerHeight + rowHeight + (rowWidth() > width ? scrollbarMetrics::voiceStrip : 0);
+        const int viewportWidth = expanded ? width : fixedSectionWidth(width);
+        return headerHeight + rowHeight + (rowWidth() > viewportWidth ? scrollbarMetrics::voiceStrip : 0);
     }
     void resized() override {
         using namespace voiceLayout;
         auto area = getLocalBounds();
-        const int fixedWidth = headerWidth > 0 ? juce::jmin(headerWidth, area.getWidth()) : area.getWidth();
-        auto actions = area.removeFromTop(actionsHeight).withWidth(fixedWidth);
+        const int fixedWidth = fixedSectionWidth(area.getWidth());
+        const int headerX = (area.getWidth() - fixedWidth) / 2;
+        auto actions = area.removeFromTop(actionsHeight).withX(headerX).withWidth(fixedWidth);
         reset.setBounds(actions.removeFromRight(116));
         actions.removeFromRight(gap);
         add.setBounds(actions.removeFromRight(116));
         actions.removeFromRight(gap);
         collapse.setBounds(actions.removeFromRight(144));
         area.removeFromTop(gap);
-        monitor.setBounds(area.removeFromTop(monitorHeight).withWidth(fixedWidth));
+        monitor.setBounds(area.removeFromTop(monitorHeight).withX(headerX).withWidth(fixedWidth));
         area.removeFromTop(gap);
-        viewport.setBounds(area);
+        viewport.setBounds(expanded ? area : area.withX(headerX).withWidth(fixedWidth));
         const int width = rowWidth();
         const int height = expanded ? bodyHeight : tabHeight;
         int x = 0;
@@ -476,6 +478,9 @@ public:
         if (!expanded) tabs.setBounds(row.getLocalBounds());
     }
 private:
+    int fixedSectionWidth(int availableWidth) const {
+        return headerWidth > 0 ? juce::jmin(headerWidth, availableWidth) : availableWidth;
+    }
     VoiceControls* forSlot(int slot) {
         if (slot == VoiceControls::leadSlot) return &lead;
         if (slot == VoiceControls::sidechainSlot) return &sidechain;

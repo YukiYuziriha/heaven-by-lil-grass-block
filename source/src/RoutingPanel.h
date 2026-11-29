@@ -503,7 +503,7 @@ public:
             selected && selected->type == NodeType::sidechain ? sidechainColour() : palette.text);
         inspectorInfo.setColour(juce::Label::textColourId, palette.muted);
         status.setColour(juce::Label::textColourId, error.isEmpty() ? palette.secondary : palette.accent);
-        for (auto* b : std::initializer_list<juce::TextButton*>{&add, &undo, &redo, &remove, &bypass, &fit, &zoomOut, &zoomIn, &fxOn, &disconnect, &addModulator, &assignmentBanner, &expandAll, &collapseAll, &inspectorToggle, &modulationToggle}) {
+        for (auto* b : std::initializer_list<juce::TextButton*>{&fxOn, &disconnect, &addModulator, &assignmentBanner, &modulationToggle}) {
             b->setColour(juce::TextButton::buttonColourId, palette.panel);
             b->setColour(juce::TextButton::buttonOnColourId, palette.accent);
             b->setColour(juce::TextButton::textColourOffId, palette.text);
@@ -547,16 +547,14 @@ public:
                    12, hintTop, getWidth() - 24, 22, juce::Justification::centredLeft);
     }
     void resized() override {
-        constexpr int inset = 12, gap = 6, rowHeight = ActionTextButton::rowHeight;
+        constexpr int inset = 12, gap = actionButtonStyle::gap, rowHeight = FooterActionButton::rowHeight;
         const int right = getWidth() - inset;
         inspectorToggle.setButtonText(inspectorVisible ? ">" : "<");
         inspectorToggle.setTooltip(inspectorVisible ? "Hide inspector (sticky)" : "Show inspector");
         const int toggleWidth = juce::jmax(32, inspectorToggle.widthToFit());
         inspectorToggle.setBounds(right - toggleWidth, inset, toggleWidth, rowHeight);
 
-        const auto bypassFont = bypass.actionFont();
-        const int bypassWidth = int(std::ceil(juce::jmax(juce::GlyphArrangement::getStringWidth(bypassFont, "Bypass FX"),
-                                                        juce::GlyphArrangement::getStringWidth(bypassFont, "Enable FX")))) + 16;
+        const int bypassWidth = juce::jmax(bypass.widthToFit("Bypass FX"), bypass.widthToFit("Enable FX"));
         int buttonX = inset, rowY = inset, rowRight = inspectorToggle.getX() - gap;
         for (auto* button : {&add, &undo, &redo, &remove, &bypass, &fit, &zoomOut, &zoomIn, &expandAll, &collapseAll}) {
             const int width = juce::jmax(rowHeight, button == &bypass ? bypassWidth : button->widthToFit());
@@ -2675,7 +2673,7 @@ private:
     uint64_t lastStateRevision = 0;
     std::vector<EditState> undoStates, redoStates;
     EditState dragBefore;
-    ActionTextButton add, undo, redo, remove, bypass, fit, zoomOut, zoomIn, expandAll, collapseAll, inspectorToggle;
+    FooterActionButton add, undo, redo, remove, bypass, fit, zoomOut, zoomIn, expandAll, collapseAll, inspectorToggle;
     juce::TextButton disconnect;
         modulationui::Button fxOn;
         std::unique_ptr<VolumeMatchControls> volumeMatch;

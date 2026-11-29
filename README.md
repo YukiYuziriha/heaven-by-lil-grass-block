@@ -4,7 +4,7 @@
 
 **Build a vocal stack. Split it into parallel effects. Or run just the delay.**
 
-HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn one take into **up to eight generated voices plus an independent Lead**, shape each branch, and bring it all back together in a modular effects graph. Stack and Routing are two views of the same patch.
+HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn one take into **up to eight generated voices plus an independent Lead**, shape each branch, and bring it all back together in a modular effects graph. Stack, Routing and FX Only are three views of the same patch.
 
 [Download the latest release](https://github.com/YukiYuziriha/plug1/releases/latest) · [Install](#download--install) · [First patch](#first-patch) · [Routing](#routing-in-neon) · [Grass Block](#grass-block-theme)
 
@@ -51,8 +51,8 @@ Close hosts that have HEAVEN loaded before replacing it. Add the install locatio
 
 1. Insert HEAVEN on a vocal track. For generated doubles, turn on **DOUBLE**, dial in **Human** and **Width**, then balance Lead against the voices with **Lead / Stack**. Leave DOUBLE off to suspend generated voices; Lead and Sidechain still work.
 2. Click any voice tab or **Expand Voices** to open the full row. Each voice switch remembers its setting independently of DOUBLE.
-3. Use **+ FX** for main-bus effects, or open **Routing** to build per-voice, multiband or sidechain paths.
-4. Set **Global Mix** to blend the original input with the whole patch, trim **Output**, and save a preset.
+3. Use **+ FX** for main-bus effects. Open **FX Only** to work on just that rack, or open **Routing** to build per-voice, multiband or sidechain paths.
+4. Set the header **MIX** slider to blend the original input with the whole patch, trim **Output**, and save a preset.
 
 [Getting Started](docs/Getting-Started.md) · [Build from source](docs/Building.md) · [Report an issue](https://github.com/YukiYuziriha/plug1/issues)
 

@@ -62,6 +62,8 @@ private:
     void updateSidechainAppearance(bool available);
     void syncDrawer();
     void layoutStackRack();
+    enum class View { stack, routing, fxOnly };
+    void openView(View);
     void openRouting();
     void drawCanvas(juce::Graphics&);
     void rememberWindow();
@@ -81,7 +83,7 @@ private:
     std::array<FluidBackground, 4> controlBackgrounds;
     DecorativeMotion decorativeMotion;
     ModulationSlider motion;
-    ParameterKnob::Style motionStyle, outputStyle, leadMixStyle, sidechainMixStyle;
+    ParameterKnob::Style motionStyle, outputStyle, leadMixStyle;
 
     double lastBackgroundFrame = -1.0;
     PassiveViewport stackViewport;
@@ -98,9 +100,9 @@ private:
     juce::TextButton endAssignment;
     std::array<juce::Label, knobParameterIds.size()> labels;
     std::array<modulationui::Button, switchParameterIds.size()> switches;
-    juce::TextButton theme, reset, copy, paste, stackTab, routingTab;
+    juce::TextButton theme, reset, copy, paste, stackTab, routingTab, fxOnlyTab;
     RoutingPanel routingPanel;
-    bool routingVisible = false;
+    View view = View::stack;
     bool routingOpened = false;
     DoublerPanel advancedPanel;
     MainBusFxRackPanel mainBusFxRack;

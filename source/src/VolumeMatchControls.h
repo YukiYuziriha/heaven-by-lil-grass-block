@@ -26,6 +26,7 @@ public:
             refresh();
         };
         status.setJustificationType(juce::Justification::centred);
+        if (slot < 0) status.setBorderSize({0, 3, 0, 3});
         for (auto* child : {static_cast<juce::Component*>(&toggle), static_cast<juce::Component*>(&relearn), static_cast<juce::Component*>(&status)}) {
             child->setWantsKeyboardFocus(false);
             child->setMouseClickGrabsKeyboardFocus(false);
@@ -51,8 +52,17 @@ public:
 
     void resized() override {
         auto area = getLocalBounds();
-        toggle.setBounds(area.removeFromLeft(slot < 0 ? 82 : 114));
-        relearn.setBounds(area.removeFromRight(slot < 0 ? 58 : 68));
+        if (slot < 0) {
+            constexpr int gap = 4;
+            const int contentWidth = juce::jmax(0, area.getWidth() - 2 * gap);
+            toggle.setBounds(area.removeFromLeft(contentWidth * 34 / 100));
+            relearn.setBounds(area.removeFromRight(contentWidth * 25 / 100));
+            area.removeFromLeft(gap);
+            area.removeFromRight(gap);
+        } else {
+            toggle.setBounds(area.removeFromLeft(114));
+            relearn.setBounds(area.removeFromRight(68));
+        }
         status.setBounds(area);
         fitStatus();
     }

@@ -177,10 +177,24 @@ public:
     static constexpr int rowHeight = 30;
 
     juce::Font actionFont() const { return themeFont(*this, typography::control, juce::Font::bold); }
-    int widthToFit() const {
-        return int(std::ceil(juce::GlyphArrangement::getStringWidth(actionFont(), getButtonText()))) + 16;
+    int widthToFit() const { return widthToFit(getButtonText()); }
+    int widthToFit(const juce::String& text) const {
+        return int(std::ceil(juce::GlyphArrangement::getStringWidth(actionFont(), text))) + 16;
     }
 };
+
+namespace actionButtonStyle {
+constexpr int gap = 4;
+constexpr int textInset = 4;
+
+inline void drawText(juce::Graphics& g, const juce::TextButton& button,
+                     const juce::Font& font, juce::Colour colour) {
+    g.setFont(font);
+    g.setColour(colour.withMultipliedAlpha(button.isEnabled() ? 1.f : .5f));
+    g.drawText(button.getButtonText(), button.getLocalBounds().reduced(textInset, 0),
+               juce::Justification::centred, true);
+}
+}
 
 class PixelLookAndFeel : public juce::LookAndFeel_V4 {
 public:
@@ -237,11 +251,9 @@ public:
         g.drawRect(label.getLocalBounds());
     }
     void drawButtonText(juce::Graphics& g, juce::TextButton& button, bool, bool) override {
-        g.setFont(getTextButtonFont(button, button.getHeight()));
-        g.setColour(button.findColour(button.getToggleState() ? juce::TextButton::textColourOnId
-            : juce::TextButton::textColourOffId).withMultipliedAlpha(button.isEnabled() ? 1.f : .5f));
-        g.drawText(button.getButtonText(), button.getLocalBounds().reduced(4, 0),
-                   juce::Justification::centred, true);
+        actionButtonStyle::drawText(g, button, getTextButtonFont(button, button.getHeight()),
+            button.findColour(button.getToggleState() ? juce::TextButton::textColourOnId
+                                                     : juce::TextButton::textColourOffId));
     }
     void drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour& background,
                               bool hover, bool down) override {
@@ -382,6 +394,44 @@ inline ThemePalette themePalette(Theme theme) {
 inline ThemePalette themePalette(const juce::Component& component, bool legacyNeon = false) {
     return themePalette(componentTheme(component, legacyNeon));
 }
+
+// Preset footer actions use the editor's inset, clipped button face rather
+// than the generic PixelLookAndFeel face. Keep that paint path with the control
+// so Routing can use it even with its own LookAndFeel.
+class FooterActionButton final : public ActionTextButton {
+public:
+    using ActionTextButton::ActionTextButton;
+
+private:
+    void paintButton(juce::Graphics& g, bool hover, bool down) override {
+        const auto bounds = getLocalBounds();
+        const auto area = bounds.toFloat().reduced(0.7f);
+        const auto theme = componentTheme(*this);
+        const auto palette = themePalette(theme);
+        const bool device = theme == Theme::device;
+        const bool focused = hasKeyboardFocus(false);
+        const bool lit = getToggleState();
+        const auto accent = device ? juce::Colour(0xffe3a15e) : palette.accent;
+        auto fill = lit ? accent : device ? juce::Colour(0xff333733) : palette.panel;
+        if (hover) fill = fill.brighter(0.12f);
+        if (down) fill = fill.darker(0.12f);
+        {
+            juce::Graphics::ScopedSaveState state(g);
+            juce::Path clip;
+            clip.addRectangle(area);
+            g.reduceClipRegion(clip);
+            material.paint(g, *this, bounds, fill, palette.accent);
+        }
+        g.setColour(device ? (lit ? accent.brighter(0.13f) : juce::Colour(0xff515850))
+                           : (lit || focused ? accent : palette.border));
+        g.drawRect(area, focused ? 2.0f : 1.0f);
+
+        const auto font = typography::fit(actionFont(), getButtonText(), bounds.reduced(actionButtonStyle::textInset, 0));
+        actionButtonStyle::drawText(g, *this, font, lit ? findColour(juce::TextButton::textColourOnId) : palette.text);
+    }
+
+    ButtonFluidBackground material;
+};
 
 inline const juce::Component* popupThemeSource(const juce::PopupMenu::Options& options) {
     if (auto* target = options.getTargetComponent()) return target;
