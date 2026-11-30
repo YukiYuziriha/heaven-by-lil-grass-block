@@ -1,13 +1,13 @@
 {
-  "base_commit_not_producing_revision": "6a55dc732c15a4b4bf5492d1edd9ae23ebc6a490",
+  "base_commit_not_producing_revision": "b371613b1ddc818937a8fd81871f4719affd6c34",
   "build_directory": "source/build",
   "build_exit_code": 0,
-  "build_log": "source/build/heaven-1163-build.utf8.log",
-  "build_log_sha256": "5839b4bf716574a7a743c4293bc5aa77ab9e1f6970e81c7ea834d509193446dc",
-  "observed_utc": "2026-11-29T13:36:11.130200+00:00",
+  "build_log": "source/build/heaven-1164-build.utf8.log",
+  "build_log_sha256": "5defde06e872bc66f52f2a63d96d1e2fcc2b25e1b024c57fbc944b554af5df35",
+  "observed_utc": "2026-11-30T08:23:05.740542+00:00",
   "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "073fba66e32df88564f6ba83f2a3fc6a0e6ac483e66b5f035c70b277d09708da",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "c39faedf50a42e5094a7a88ce662a67c33535c9b7719cae7f7e310b5ac9c4105"
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "6acc9782f5d18e138415feef1dcea38f7e95b117ec17e375d24b65728794dbd1",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "fab527840a8da3ba1e93d4099e59e0b437c3bd92c0f081579e6c3dfd3b4ec6c3"
   },
   "source_inputs_sha256": {
     "ThirdParty/CLAP-Helpers.txt": "da7cee3f00825d45db7cad8e0c65abf150faad60f4acb0ab46137887ba536abe",
@@ -51,7 +51,7 @@
     "ThirdParty/Vital/src/synthesis/framework/utils.h": "03ab20657db95414fe8f4710413921cd0af6bf9cc06dc081d9ec054c4c5ebd74",
     "ThirdParty/Vital/src/synthesis/lookups/lookup_table.h": "f9a517b8a4443722f3b48557ac2178a204cec1f4f910525e7e313d956e882de4",
     "ThirdParty/Vital/src/synthesis/lookups/memory.h": "a74ac243b4b1a6c2b114c203ef247eb018b9bef61eec7d30d28eaf4343935b97",
-    "source/CMakeLists.txt": "d47d0efef6f77e362bd06eb48b5a96fe38ec240f82482089fa9d3cebfc7a92be",
+    "source/CMakeLists.txt": "ba2cc08f76cbb2d3c38a3abaa376fbae3b67ae47e6b7a1378b2407ee48aa630c",
     "source/assets/OxaniumMedium.ttf": "d0676de4894cd22591b4bb538dae5b8e06c44e0fb943300a7cff3945fe643689",
     "source/assets/OxaniumSemiBold.ttf": "e2d77ec4ee67b0152166adf5d6393360550a012c2066e0d4589053e14a733cdc",
     "source/assets/PixelifySans.ttf": "9ba86cd010a4de309d263ceff8e8044092c9db7efda869620cb9ff1c4389e8a5",
@@ -88,8 +88,8 @@
     "source/src/ModulationUI.h": "f5dd6902e0bb6b33f34c7017f182792a168016a6d7dabd0c0310f10f77727cdd",
     "source/src/Multiband.h": "ec956049c3abbd502f09f9ed23230721e66976ce310483b5095310e7d4969d99",
     "source/src/ParameterKnob.h": "36662fa77aa820d6df21820ed353b4d790bc9c3b298fc811a1f09d619efa63fa",
-    "source/src/PluginEditor.cpp": "530c5af4403330698f5b92de05f64a36c2330c8303dbfb547a745f6a79e572bb",
-    "source/src/PluginEditor.h": "a51ab2a0a029be77a24da49dd15b91f0a104e7a72d2458d172cbd77677e5db66",
+    "source/src/PluginEditor.cpp": "c97482890d56ce35b4aab1989de9a479e2c09c76fd6b748e72c93a1668d501a1",
+    "source/src/PluginEditor.h": "75c682ec59a2e4d60777332d3635e74bb83311b3c8118943e72e003170837d38",
     "source/src/PluginProcessor.cpp": "b809fff87868dcc4034634d2855a4f14878a264ad965dafd43170c22d73ea12b",
     "source/src/PluginProcessor.h": "3f58068f8e15760d63ecd0d708e0e0a4bb1df5fae70d2cc8b1b7ef15c07deaa0",
     "source/src/PresetManager.h": "f1718ac868b736287bd73b1c7fd6603d40c0de7433036b5d612042026eb1a917",
@@ -100,6 +100,8 @@
     "source/src/RoutingPanel.h": "a034df858ac0b134dc4f5f7fa180f2681d99504d126af4bf8bea5616d6c31562",
     "source/src/SpatialEq.cpp": "41d7d3df026764b29d5e96b385f19a2203a444f5abfe8b91f2a5e62c7729857e",
     "source/src/SpatialEq.h": "5bd526c46888cd2a69ef5762e57d07c95c68cf602a9f9d22ec47271bfc4d64c5",
+    "source/src/SpatialEqView.cpp": "e887757a500e9f754adae9bdfbe400cccff7fce2dac7db1eef869976047bfeae",
+    "source/src/SpatialEqView.h": "57d40f16b151624e1b2b5859c5208b717387ef8970c9d07cc4d7932054e9669e",
     "source/src/SpectralMorph.h": "38c7aba399d853fb429b0b35703c7b4e8eb0314f8323e119dbb22825b4da0bf7",
     "source/src/SpectralMorphBridge.h": "04f82118810ff883bb8bbc3a9a52d3c914f8772304bacc8cc1bdd7c91c258506",
     "source/src/SpectralMorphVisual.h": "96841cf43fb378d7094549eddef33643d971cc6f57563ca5f25adbb9e1c8c2e6",
@@ -122,5 +124,5 @@
     "source/src/WetPinConnections.h": "3bec2e7ba70a73d3ac3da1d5b32e72c7bc2229f0956a05b38042e5c6b035cfe4"
   },
   "source_mode": "uncommitted-working-tree",
-  "version": "1.16.3"
+  "version": "1.16.4"
 }

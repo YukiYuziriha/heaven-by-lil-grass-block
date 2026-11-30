@@ -66,6 +66,7 @@ private:
     void openView(View);
     void openRouting();
     void drawCanvas(juce::Graphics&);
+    void rememberView();
     void restoreViewWindow();
     void rememberWindow();
     void revealParameter(const juce::String&);

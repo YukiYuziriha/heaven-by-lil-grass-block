@@ -288,10 +288,13 @@ Editor::Editor(Processor& processor)
     meterPanel.setGainMatch(masterMatch);
     meterPanel.onReset = [this] { owner.requestMeterReset(); };
     meterPanel.setMeters(owner.getMeters());
+    const auto savedView = owner.getRoutingLayout().getProperty("editorView").toString();
+    view = savedView == "routing" ? View::routing : savedView == "fxOnly" ? View::fxOnly : View::stack;
     syncDrawer();
     applyTheme();
     restoreViewWindow();
     restoringWindow = false;
+    if (view == View::routing) openRouting();
     bypassUiLink = std::make_unique<ParameterAttachment>(*owner.parameters.getParameter("bypass"),
         [this](float value) { updateBypassControls(value); }, nullptr);
     bypassUiLink->sendInitialUpdate();
@@ -308,6 +311,7 @@ Editor::~Editor() {
     bypassUiLink.reset();
     sidechainOnUiLink.reset();
     rememberWindow();
+    rememberView();
     tips.setLookAndFeel(nullptr);
     setLookAndFeel(nullptr);
 }
@@ -317,6 +321,7 @@ void Editor::openView(View next) {
     rememberWindow();
     if (next == View::fxOnly && owner.modulationAssignmentId() != 0) owner.endModulationAssignment();
     view = next;
+    rememberView();
     stackViewport.setViewPosition(0, 0);
     restoreViewWindow();
     syncDrawer();
@@ -664,6 +669,15 @@ void Editor::revealParameter(const String& id) {
                 themeFont(*this, 12.f), Colours::white);
     revealBubble.showAt(target, text, 1600, true, false);
     leaveKeyboardToHost(revealBubble);
+}
+
+void Editor::rememberView() {
+    auto layout = owner.getRoutingLayout();
+    const String name = view == View::routing ? "routing" : view == View::fxOnly ? "fxOnly" : "stack";
+    if (layout.getProperty("editorView", "stack").toString() != name) {
+        layout.setProperty("editorView", name, nullptr);
+        owner.setRoutingLayout(layout);
+    }
 }
 
 void Editor::restoreViewWindow() {
