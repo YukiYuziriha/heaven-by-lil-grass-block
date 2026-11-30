@@ -9,32 +9,40 @@ endif()
 include(FetchContent)
 option(VOCALSTACK_BUILD_PLUGIN "Build the CLAP and VST3 plugins" ON)
 option(VOCALSTACK_BUILD_TESTS "Build the DSP and host validation tests" ON)
+option(VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW "Build the standalone Spatial EQ GUI preview" OFF)
 
-FetchContent_Declare(signalsmith-linear
-    GIT_REPOSITORY https://github.com/Signalsmith-Audio/linear.git
-    GIT_TAG 7bb1c8f36794d6980080ce817c91f8da8fe56a66)
-FetchContent_Declare(signalsmith-stretch
-    GIT_REPOSITORY https://github.com/Signalsmith-Audio/signalsmith-stretch.git
-    GIT_TAG 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da
-    GIT_SUBMODULES "")
-FetchContent_MakeAvailable(signalsmith-linear signalsmith-stretch)
+# Preserve the DSP library-only configuration when all optional targets are off.
+if(VOCALSTACK_BUILD_PLUGIN OR VOCALSTACK_BUILD_TESTS OR NOT VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW)
+    FetchContent_Declare(signalsmith-linear
+        GIT_REPOSITORY https://github.com/Signalsmith-Audio/linear.git
+        GIT_TAG 7bb1c8f36794d6980080ce817c91f8da8fe56a66)
+    FetchContent_Declare(signalsmith-stretch
+        GIT_REPOSITORY https://github.com/Signalsmith-Audio/signalsmith-stretch.git
+        GIT_TAG 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da
+        GIT_SUBMODULES "")
+    FetchContent_MakeAvailable(signalsmith-linear signalsmith-stretch)
 
-add_library(vocalstack_dsp STATIC src/VocalEngine.cpp src/SpatialEq.cpp)
-set_target_properties(vocalstack_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(vocalstack_dsp PUBLIC src)
-target_link_libraries(vocalstack_dsp PUBLIC signalsmith-stretch)
+    add_library(vocalstack_dsp STATIC src/VocalEngine.cpp src/SpatialEq.cpp)
+    set_target_properties(vocalstack_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(vocalstack_dsp PUBLIC src)
+    target_link_libraries(vocalstack_dsp PUBLIC signalsmith-stretch)
+endif()
 
-if(VOCALSTACK_BUILD_PLUGIN)
+if(VOCALSTACK_BUILD_PLUGIN OR VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW)
     FetchContent_Declare(JUCE
         URL https://codeload.github.com/juce-framework/JUCE/tar.gz/refs/tags/8.0.12
         URL_HASH SHA256=dec1a8baee5aaec4502b717a421b850e257ab7e9c2efd03766185ec1957cf102)
+    FetchContent_MakeAvailable(JUCE)
+endif()
+
+if(VOCALSTACK_BUILD_PLUGIN)
     FetchContent_Declare(clap_juce
         GIT_REPOSITORY https://github.com/free-audio/clap-juce-extensions.git
         GIT_TAG 6bde108329ff9fc24404b79b8b397261a75cf6a8
         PATCH_COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRECTORY=<SOURCE_DIR>
             -DPATCH_FILE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/clap-ports.patch
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchClap.cmake)
-    FetchContent_MakeAvailable(JUCE clap_juce)
+    FetchContent_MakeAvailable(clap_juce)
     include(cmake/PatchClapTail.cmake)
     include(cmake/PatchClapSidechain.cmake)
     include(cmake/PatchClapGlitchClock.cmake)
@@ -74,6 +82,17 @@ if(VOCALSTACK_BUILD_PLUGIN)
             APPEND DEPENDS "${vocalstack_version_info}/Info.txt")
         target_sources(VocalStack_CLAP PRIVATE $<TARGET_OBJECTS:VocalStack_rc_lib>)
     endif()
+endif()
+
+if(VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW)
+    juce_add_gui_app(SpatialEqPreview PRODUCT_NAME "SpatialEqPreview")
+    target_sources(SpatialEqPreview PRIVATE
+        tools/SpatialEqPreview.cpp tools/SpatialEqPreviewAudio.cpp src/SpatialEqView.cpp)
+    target_include_directories(SpatialEqPreview PRIVATE src)
+    target_compile_definitions(SpatialEqPreview PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(SpatialEqPreview PRIVATE
+        juce::juce_gui_basics juce::juce_opengl juce::juce_audio_formats juce::juce_dsp
+        juce::juce_recommended_config_flags)
 endif()
 
 if(VOCALSTACK_BUILD_TESTS)
