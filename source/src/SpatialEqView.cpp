@@ -27,6 +27,8 @@ constexpr float halfDepth = 1.35f;
 constexpr float floorY = -1.32f;
 constexpr float dbLimit = 24.0f;
 constexpr float dbScale = 0.048f;
+constexpr float markerRadius = 0.063f, selectedMarkerRadius = 0.090f;
+constexpr int dragThreshold = 3;
 
 
 float finiteOr(float value, float fallback = 0.0f)
@@ -43,6 +45,8 @@ float sampleX(int i) { return static_cast<float>(i) / (columns - 1); }
 float worldX(float x) { return (2.0f * x - 1.0f) * halfWidth; }
 float worldZ(float depth) { return (1.0f - 2.0f * depth) * halfDepth; }
 float responseY(float db) { return std::clamp(db, -dbLimit, dbLimit) * dbScale; }
+float positionAt(float x) { return std::clamp(0.5f * (x / halfWidth + 1.0f), 0.0f, 1.0f); }
+float gainAt(float y) { return std::clamp(y / dbScale, -dbLimit, dbLimit); }
 float mix(float a, float b, float t) { return a + (b - a) * t; }
 
 float proximity(float distance, float radius)
@@ -69,6 +73,11 @@ float bandHeightAt(const Band& band, float sample)
 {
     const auto i = std::min(static_cast<int>(sample), columns - 2);
     return std::lerp(responseY(band.responseDb[i]), responseY(band.responseDb[i + 1]), sample - i);
+}
+
+Vec3 markerPoint(const Band& band, float depth)
+{
+    return { worldX(band.position), bandHeightAt(band, band.position * (columns - 1)), worldZ(depth) };
 }
 
 Vec3 rgb(juce::Colour c) { return { c.getFloatRed(), c.getFloatGreen(), c.getFloatBlue() }; }
@@ -204,6 +213,7 @@ struct Camera
 {
     float yaw = 0.23f;
     float pitch = 0.49f;
+    float zoom = 1.5f;
 
     std::array<float, 16> matrix(float aspect) const
     {
@@ -213,13 +223,51 @@ struct Camera
         const auto cp = std::cos(pitch), sp = std::sin(pitch);
         const Vec3 right { cy, 0.0f, -sy }, up { -sy * sp, cp, -cy * sp }, back { sy * cp, sp, cy * cp };
         const auto eye = pivot + back * distance;
-        const float py = distance / std::max(2.28f, 3.24f / aspect), px = py / aspect;
+        const float py = zoom * distance / std::max(2.28f, 3.24f / aspect), px = py / aspect;
         constexpr float dz = -(farPlane + nearPlane) / (farPlane - nearPlane);
         constexpr float dw = -2.0f * farPlane * nearPlane / (farPlane - nearPlane);
         return { px * right.x, py * up.x, dz * back.x, -back.x,
                  px * right.y, py * up.y, dz * back.y, -back.y,
                  px * right.z, py * up.z, dz * back.z, -back.z,
                  -px * right.dot(eye), -py * up.dot(eye), dw - dz * back.dot(eye), back.dot(eye) };
+    }
+};
+
+struct PlotProjection
+{
+    juce::Point<float> size;
+    std::array<float, 16> matrix;
+
+    float clipW(Vec3 point) const
+    {
+        return matrix[3] * point.x + matrix[7] * point.y + matrix[11] * point.z + matrix[15];
+    }
+
+    juce::Point<float> project(Vec3 point) const
+    {
+        const auto w = clipW(point);
+        const auto x = (matrix[0] * point.x + matrix[4] * point.y + matrix[8] * point.z + matrix[12]) / w;
+        const auto y = (matrix[1] * point.x + matrix[5] * point.y + matrix[9] * point.z + matrix[13]) / w;
+        return { (x + 1.0f) * 0.5f * size.x, (1.0f - y) * 0.5f * size.y };
+    }
+
+    std::optional<Vec3> unproject(juce::Point<float> pixel, float z) const
+    {
+        const auto x = 2.0f * pixel.x / size.x - 1.0f;
+        const auto y = 1.0f - 2.0f * pixel.y / size.y;
+        // At fixed Z, clipX = x * clipW and clipY = y * clipW form a 2x2 system.
+        const auto w = matrix[11] * z + matrix[15];
+        const auto a = matrix[0] - x * matrix[3], b = matrix[4] - x * matrix[7];
+        const auto c = matrix[1] - y * matrix[3], d = matrix[5] - y * matrix[7];
+        const auto u = x * w - matrix[8] * z - matrix[12];
+        const auto v = y * w - matrix[9] * z - matrix[13];
+        const auto det = a * d - b * c;
+        if (std::abs(det) < 1.0e-5f)
+            return {};
+        const Vec3 point { (d * u - b * v) / det, (a * v - c * u) / det, z };
+        if (!std::isfinite(point.x) || !std::isfinite(point.y) || clipW(point) <= 0.0f)
+            return {};
+        return point;
     }
 };
 
@@ -234,36 +282,20 @@ constexpr auto vertexShader = R"glsl(
     in vec4 aColour;
     uniform mat4 uCamera;
     out vec4 vColour;
-    out vec2 vWorldXZ;
+    out float vWorldZ;
     void main()
     {
         vColour = aColour;
-        vWorldXZ = aPoint.xz;
+        vWorldZ = aPoint.z;
         gl_Position = uCamera * vec4(aPoint, 1.0);
     }
 )glsl";
 
 constexpr auto fragmentShader = R"glsl(
     in vec4 vColour;
-    in vec2 vWorldXZ;
-    uniform vec4 uSpectrumSlices; // front Z, slice spacing, reference fill amount, motion seconds
+    in float vWorldZ;
+    uniform vec3 uSpectrumSlices; // front Z, slice spacing (zero for other meshes), reference fade flag
     out vec4 fragColour;
-
-    float cellNoise(vec2 cell)
-    {
-        vec3 p = fract(cell.xyx * 0.1031);
-        p += dot(p, p.yzx + 33.33);
-        return fract((p.x + p.y) * p.z);
-    }
-
-    float flowNoise(vec2 p)
-    {
-        vec2 cell = floor(p);
-        vec2 f = fract(p);
-        vec2 w = f * f * (3.0 - 2.0 * f);
-        return mix(mix(cellNoise(cell), cellNoise(cell + vec2(1.0, 0.0)), w.x),
-                   mix(cellNoise(cell + vec2(0.0, 1.0)), cellNoise(cell + vec2(1.0)), w.x), w.y);
-    }
 
     void main()
     {
@@ -271,32 +303,14 @@ constexpr auto fragmentShader = R"glsl(
         // Shade the profiles on the fill itself so they cannot fight it for depth.
         if (uSpectrumSlices.y > 0.0)
         {
-            float fromFront = uSpectrumSlices.x - vWorldXZ.y;
+            float fromFront = uSpectrumSlices.x - vWorldZ;
             float slice = fromFront / uSpectrumSlices.y;
             float footprint = max(fwidth(slice), 0.0001);
             float baseAlpha = vColour.a;
             if (uSpectrumSlices.z > 0.0)
             {
-                vec2 cell = vec2(vWorldXZ.x, fromFront) / vec2(0.042, 0.065);
-                vec2 cellFootprint = fwidth(cell);
-                float resolved = 1.0 - smoothstep(0.65, 1.35, max(cellFootprint.x, cellFootprint.y));
                 float depth = fromFront / (2.0 * uSpectrumSlices.x);
-                float amount = uSpectrumSlices.z * smoothstep(0.06, 0.26, depth) * resolved;
-                // Drift broad strata through fixed world pixels. Soften tone transitions in time,
-                // not cell edges in space, so the texture stays chunky without flashing.
-                vec2 texel = floor(cell) + 0.5;
-                vec2 p = texel * vec2(0.14, 0.19);
-                float time = uSpectrumSlices.w;
-                vec2 flow = p - time * vec2(0.26, 0.20)
-                            + 0.28 * sin(vec2(0.63 * p.y, 0.81 * p.x) + time * vec2(0.24, -0.19));
-                float broad = flowNoise(flow);
-                float strata = 0.5 + 0.5 * sin(2.4 * flow.y + 0.66 * flow.x + 3.0 * broad);
-                float field = 0.73 * broad + 0.19 * strata + 0.08 * cellNoise(texel);
-                float tone = 4.0 * smoothstep(0.18, 0.82, field);
-                float stepped = 0.25 * (floor(tone) + smoothstep(0.25, 0.75, fract(tone)));
-                float textureAlpha = mix(1.0, mix(0.35, 1.4, stepped), amount);
-                float depthFade = 1.0 - smoothstep(0.34, 1.0, depth);
-                baseAlpha *= textureAlpha * depthFade;
+                baseAlpha *= 1.0 - smoothstep(0.34, 1.0, depth);
                 fragColour.a = baseAlpha;
             }
             float nearest = floor(slice + 0.5);
@@ -397,7 +411,7 @@ public:
         ui.spread = nextSpread;
         if (changed)
         {
-            ui.spectrumHasSignal = std::any_of(nextLevel.begin(), nextLevel.end(), [](float level) { return level > 0.0f; });
+
             ++ui.spectrumVersion;
             requestFrame();
         }
@@ -413,14 +427,6 @@ public:
         }
     }
 
-    void setSpectrumMotionEnabled(bool enabled)
-    {
-        if (spectrumMotionEnabled != enabled)
-        {
-            spectrumMotionEnabled = enabled;
-            refreshScheduling();
-        }
-    }
 
     void setReferenceStyle(bool enabled)
     {
@@ -451,6 +457,79 @@ public:
         }
     }
 
+    std::size_t bandCount() const { return ui.bands->size(); }
+
+    void setSelectedBand(int index)
+    {
+        if (index != ui.selectedBand)
+        {
+            ui.selectedBand = index;
+            requestFrame();
+        }
+    }
+
+    struct MarkerHit
+    {
+        int index;
+        juce::Point<float> centre;
+        float z;
+    };
+
+    std::optional<MarkerHit> hitMarker(juce::Point<float> pixel) const
+    {
+        const auto projection = plotProjection();
+        if (!projection || !owner.getLocalBounds().toFloat().contains(pixel))
+            return {};
+
+        std::optional<MarkerHit> hit;
+        float bestDistance = 0.0f, bestW = 0.0f;
+        bool bestInside = false;
+        for (std::size_t i = 0; i < bandCount(); ++i)
+        {
+            const auto index = static_cast<int>(i);
+            const auto point = markerPoint((*ui.bands)[i], ui.depths[i]);
+            const auto centre = projection->project(point);
+            const auto offset = pixel - centre;
+            const auto distance = offset.x * offset.x + offset.y * offset.y;
+            const auto planePoint = projection->unproject(pixel, point.z);
+            const auto radius = ui.selectedBand == index ? selectedMarkerRadius : markerRadius;
+            const bool inside = planePoint && std::abs(planePoint->x - point.x)
+                                             + std::abs(planePoint->y - point.y) <= radius;
+            if (!inside && distance > 8.0f * 8.0f)
+                continue;
+
+            // Prefer a visible diamond to hit slop. Overlapping diamonds are depth-tested.
+            const auto w = projection->clipW(inside ? *planePoint : point);
+            if (hit && (bestInside != inside ? bestInside
+                       : !inside && distance != bestDistance ? bestDistance < distance
+                       : bestW < w))
+                continue;
+
+            hit = MarkerHit { index, centre, point.z };
+            bestDistance = distance;
+            bestW = w;
+            bestInside = inside;
+        }
+        return hit;
+    }
+
+    std::optional<Vec3> pointOnPlane(juce::Point<float> pixel, float z) const
+    {
+        if (const auto projection = plotProjection())
+            return projection->unproject(pixel, z);
+        return {};
+    }
+
+    std::optional<Vec3> pointInPlot(juce::Point<float> pixel) const
+    {
+        if (!owner.getLocalBounds().toFloat().contains(pixel))
+            return {};
+        const auto point = pointOnPlane(pixel, worldZ(0.0f));
+        if (point && std::abs(point->x) <= halfWidth && std::abs(point->y) <= responseY(dbLimit))
+            return point;
+        return {};
+    }
+
     Camera camera() const { return ui.camera; }
 
     void orbit(Camera start, juce::Point<int> delta)
@@ -459,7 +538,18 @@ public:
         const auto pitch = std::clamp(start.pitch + 0.007f * static_cast<float>(delta.y), 0.12f, 1.10f);
         if (yaw != ui.camera.yaw || pitch != ui.camera.pitch)
         {
-            ui.camera = { yaw, pitch };
+            ui.camera.yaw = yaw;
+            ui.camera.pitch = pitch;
+            requestFrame();
+        }
+    }
+
+    void zoom(float delta)
+    {
+        const auto next = std::clamp(ui.camera.zoom + delta * 0.5f, 1.0f, 1.5f);
+        if (next != ui.camera.zoom)
+        {
+            ui.camera.zoom = next;
             requestFrame();
         }
     }
@@ -468,6 +558,13 @@ public:
     Camera dragStart;
 
 private:
+    std::optional<PlotProjection> plotProjection() const
+    {
+        const auto size = owner.getLocalBounds().getBottomRight().toFloat();
+        if (size.x <= 0.0f || size.y <= 0.0f)
+            return {};
+        return PlotProjection { size, ui.camera.matrix(size.x / size.y) };
+    }
 
     struct Frame
     {
@@ -476,9 +573,9 @@ private:
         Samples spectrum{}, spread{};
         Palette palette;
         Camera camera;
+        int selectedBand = -1;
         float spectrumSliceSpacing = defaultSpectrumSliceSpacing;
-        double spectrumMotionSeconds = 0.0;
-        bool referenceStyle = false, spectrumHasSignal = false;
+        bool referenceStyle = false;
         std::uint64_t bandVersion = 1, spectrumVersion = 1, paletteVersion = 1;
     };
 
@@ -486,8 +583,7 @@ private:
     static constexpr int fallbackMs = 17;
     static constexpr double cappedInterval = 1.0 / 100.0;
 
-    bool spectrumMotionActive() const { return spectrumMotionEnabled && ui.referenceStyle && ui.spectrumHasSignal; }
-    bool hasWork() const { return dirty || depthMoving || spectrumMotionActive(); }
+    bool hasWork() const { return dirty || depthMoving; }
     bool canSchedule() const { return owner.isShowing() && !owner.getLocalBounds().isEmpty(); }
 
     void requestFrame()
@@ -498,8 +594,6 @@ private:
 
     void refreshScheduling()
     {
-        if (!spectrumMotionActive())
-            lastSpectrumTick.reset();
         if (!canSchedule())
         {
             stopScheduling();
@@ -517,7 +611,6 @@ private:
     {
         stopTimer();
         vblank.reset();
-        lastSpectrumTick.reset();
         usingFallback = false;
         lastDisplayTimestamp.reset();
         nextDisplayDeadline.reset();
@@ -587,15 +680,8 @@ private:
     {
         if (depthMoving)
             advanceDepth(now);
-        const auto animateSpectrum = spectrumMotionActive();
-        if (!dirty && !animateSpectrum)
+        if (!dirty)
             return;
-        if (animateSpectrum)
-        {
-            if (lastSpectrumTick)
-                ui.spectrumMotionSeconds += std::chrono::duration<double>(now - *lastSpectrumTick).count();
-            lastSpectrumTick = now;
-        }
 
         {
             const juce::ScopedLock lock(frameLock);
@@ -679,6 +765,7 @@ private:
 
         grid.create(static_cast<GLuint>(pos), static_cast<GLuint>(colour));
         outlines.create(static_cast<GLuint>(pos), static_cast<GLuint>(colour));
+        markers.create(static_cast<GLuint>(pos), static_cast<GLuint>(colour));
         relief.create(static_cast<GLuint>(pos), static_cast<GLuint>(colour));
         spectrum.create(static_cast<GLuint>(pos), static_cast<GLuint>(colour));
         spectrum.indexGrid(3);
@@ -692,6 +779,7 @@ private:
     {
         grid.release();
         outlines.release();
+        markers.release();
         spectrum.release();
         spectrumFront.release();
         relief.release();
@@ -721,7 +809,8 @@ private:
         const bool bandsChanged = seenBand != frame.bandVersion;
         const bool referenceBandsChanged = frame.referenceStyle && (bandsChanged || !seenReferenceStyle);
         if (paletteChanged) buildGrid();
-        if (bandsChanged || paletteChanged) buildOutlines();
+        if (bandsChanged || paletteChanged || seenSelectedBand != frame.selectedBand)
+            buildOutlines();
         if (referenceBandsChanged)
             buildSpectrumPlacement();
         if (frame.referenceStyle && (referenceBandsChanged || paletteChanged))
@@ -730,6 +819,7 @@ private:
             buildSpectrum();
         seenReferenceStyle = frame.referenceStyle;
         seenBand = frame.bandVersion;
+        seenSelectedBand = frame.selectedBand;
         seenSpectrum = frame.spectrumVersion;
         seenPalette = frame.paletteVersion;
 
@@ -747,25 +837,37 @@ private:
         // Bias the fills, not the outlines, at their shared edges.
         glEnable(GL_POLYGON_OFFSET_FILL);
         glPolygonOffset(1.0f, 1.0f);
-        if (frame.referenceStyle && relief.count != 0)
-            drawTranslucentSurface(relief, GL_TRIANGLES);
-
         if (spectrum.count != 0)
         {
-            glUniform4f(spectrumSlicesUniform, halfDepth, 2.0f * halfDepth * frame.spectrumSliceSpacing,
-                        frame.referenceStyle ? 0.85f : 0.0f, static_cast<float>(frame.spectrumMotionSeconds));
+            glUniform3f(spectrumSlicesUniform, halfDepth, 2.0f * halfDepth * frame.spectrumSliceSpacing,
+                        frame.referenceStyle ? 1.0f : 0.0f);
             drawTranslucentSurface(spectrum, GL_TRIANGLES);
-            glUniform4f(spectrumSlicesUniform, 0.0f, 0.0f, 0.0f, 0.0f);
+            glUniform3f(spectrumSlicesUniform, 0.0f, 0.0f, 0.0f);
         }
         glDisable(GL_POLYGON_OFFSET_FILL);
         spectrumFront.draw(GL_LINE_STRIP);
+
+        // The EQ relief may tint the spectrum, but its transparent edges must not cut it out.
+        if (frame.referenceStyle && relief.count != 0)
+        {
+            glEnable(GL_POLYGON_OFFSET_FILL);
+            drawTranslucentSurface(relief, GL_TRIANGLES, GL_ONE);
+            glDisable(GL_POLYGON_OFFSET_FILL);
+        }
+        // Markers are UI handles: ignore scene depth but preserve depth between handles.
+        if (markers.count != 0)
+        {
+            glClear(GL_DEPTH_BUFFER_BIT);
+            markers.draw(GL_TRIANGLES);
+        }
         glDisable(GL_DEPTH_TEST);
         glBindVertexArray(0);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         glUseProgram(0);
     }
 
-    static void drawTranslucentSurface(const Mesh& mesh, GLenum primitive)
+    static void drawTranslucentSurface(const Mesh& mesh, GLenum primitive,
+                                       GLenum destinationBlend = GL_ONE_MINUS_SRC_ALPHA)
     {
         // Blend only the nearest face of this surface where slopes overlap in projection.
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -774,7 +876,7 @@ private:
         glDepthMask(GL_FALSE);
         glDepthFunc(GL_EQUAL);
         glEnable(GL_BLEND);
-        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glBlendFuncSeparate(GL_SRC_ALPHA, destinationBlend, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         mesh.draw(primitive);
         glDisable(GL_BLEND);
         glDepthFunc(GL_LEQUAL);
@@ -823,31 +925,48 @@ private:
     void buildOutlines()
     {
         scratch.clear();
+        markerVertices.clear();
 
         const auto bg = rgb(frame.palette.background);
         for (std::size_t bandIndex = 0; bandIndex < frame.bands->size(); ++bandIndex)
         {
             const auto& band = (*frame.bands)[bandIndex];
-            const auto z = worldZ(frame.depths[bandIndex]);
+            const auto [x, y, z] = markerPoint(band, frame.depths[bandIndex]);
+            const bool selected = frame.selectedBand == static_cast<int>(bandIndex);
             const auto ink = rgb(band.colour);
             const auto muted = mix(bg, ink, 0.58f);
             const auto point = [&band, z](int i) { return bandPoint(band, i, z); };
-            const auto x = worldX(band.position);
-            const auto y = bandHeightAt(band, band.position * (columns - 1));
             appendQuad(scratch, { x - 0.004f, 0.0f, z }, { x + 0.004f, 0.0f, z },
                        { x + 0.004f, y, z }, { x - 0.004f, y, z }, mix(bg, ink, 0.40f));
             appendResponseTrace(scratch, point, 0.006f, muted);
 
-            const auto diamond = [&](float radius, Vec3 colour)
+            const auto diamond = [&](float radius) -> std::array<Vec3, 4>
             {
-                appendQuad(scratch, { x, y + radius, z }, { x + radius, y, z },
-                           { x, y - radius, z }, { x - radius, y, z }, colour);
+                return {{ { x, y + radius, z }, { x + radius, y, z },
+                          { x, y - radius, z }, { x - radius, y, z } }};
             };
-            diamond(0.063f, bg);
-            diamond(0.048f, ink);
-            diamond(0.023f, muted);
+            const auto ring = [&](float outer, float inner, Vec3 colour)
+            {
+                const auto a = diamond(outer), b = diamond(inner);
+                for (std::size_t i = 0; i < a.size(); ++i)
+                {
+                    const auto next = (i + 1) % a.size();
+                    appendQuad(markerVertices, a[i], a[next], b[next], b[i], colour);
+                }
+            };
+            if (selected)
+            {
+                ring(selectedMarkerRadius, 0.076f, bg);
+                ring(0.076f, 0.048f, { 1.0f, 1.0f, 1.0f });
+            }
+            else
+                ring(markerRadius, 0.048f, bg);
+            ring(0.048f, 0.023f, ink);
+            const auto centre = diamond(0.023f);
+            appendQuad(markerVertices, centre[0], centre[1], centre[2], centre[3], muted);
         }
         outlines.upload(scratch);
+        markers.upload(markerVertices);
 
     }
 
@@ -875,7 +994,8 @@ private:
             return;
         }
 
-        constexpr float shoulderDepth = 0.12f * (2.0f * halfDepth);
+        constexpr float falloffRate = 0.80f;
+        constexpr float shoulderDepth = 0.12f / falloffRate * (2.0f * halfDepth);
         const auto frontZ = depthZ(reliefOrder.front()), backZ = depthZ(reliefOrder.back());
         const auto frontTipZ = std::min(halfDepth, frontZ + shoulderDepth);
         const auto backTipZ = std::max(-halfDepth, backZ - shoulderDepth);
@@ -903,12 +1023,10 @@ private:
                 previous = current;
             }
         };
-        if (frontTipZ > frontZ)
-            addCrossings(nullptr, frontBand);
+        for (const auto band : reliefOrder)
+            addCrossings(&bands[band], nullptr);
         for (std::size_t span = 1; span < reliefOrder.size(); ++span)
             addCrossings(&bands[reliefOrder[span - 1]], &bands[reliefOrder[span]]);
-        if (backZ > backTipZ)
-            addCrossings(backBand, nullptr);
         std::sort(reliefSamples.begin(), reliefSamples.end());
         reliefSamples.erase(std::unique(reliefSamples.begin(), reliefSamples.end()), reliefSamples.end());
 
@@ -917,17 +1035,29 @@ private:
         {
             const auto frontInk = rgb((front != nullptr ? front : back)->colour);
             const auto backInk = rgb((back != nullptr ? back : front)->colour);
+            const auto smooth = [](float t) { return t * t * (3.0f - 2.0f * t); };
+            const auto slope = [](float t) { return 6.0f * t * (1.0f - t); };
+            const auto gap = (z0 - z1) / (2.0f * halfDepth);
+            // Nearby bands share a bridge; wide gaps get two local shoulders with a flat middle.
+            const auto separate = front != nullptr && back != nullptr
+                                ? smooth(std::clamp((gap - 0.12f) / 0.20f, 0.0f, 1.0f)) : 0.0f;
+            const auto reach = std::min(0.5f, 0.14f / (falloffRate * gap));
             for (int row = scratch.empty() ? 0 : 1; row <= steps; ++row)
             {
                 const auto t = static_cast<float>(row) / steps;
-                const auto blend = t * t * (3.0f - 2.0f * t);
+                const auto blend = smooth(t);
+                const auto nearFront = std::min(t / reach, 1.0f);
+                const auto nearBack = std::min((1.0f - t) / reach, 1.0f);
+                const auto frontWeight = std::lerp(1.0f - blend, 1.0f - smooth(nearFront), separate);
+                const auto backWeight = std::lerp(blend, 1.0f - smooth(nearBack), separate);
+                const auto frontSlope = -std::lerp(slope(t), slope(nearFront) / reach, separate);
+                const auto backSlope = std::lerp(slope(t), slope(nearBack) / reach, separate);
                 const auto z = std::lerp(z0, z1, t);
                 const auto ink = mix(frontInk, backInk, blend);
-                const auto fade = front == nullptr ? blend : (back == nullptr ? 1.0f - blend : 1.0f);
-                const auto slopeZ = (6.0f * t * (1.0f - t)) / (z1 - z0);
+                const auto fade = front == nullptr ? backWeight : (back == nullptr ? frontWeight : 1.0f);
                 const auto y = [&](float sample)
                 {
-                    return std::lerp(bandY(front, sample), bandY(back, sample), blend);
+                    return bandY(front, sample) * frontWeight + bandY(back, sample) * backWeight;
                 };
                 for (const auto sample : reliefSamples)
                 {
@@ -935,7 +1065,7 @@ private:
                     const auto right = std::min(static_cast<float>(columns - 1), sample + 1.0f);
                     const auto height = y(sample);
                     const auto dx = (y(right) - y(left)) * (columns - 1) / (2.0f * halfWidth * (right - left));
-                    const auto dz = (bandY(back, sample) - bandY(front, sample)) * slopeZ;
+                    const auto dz = (bandY(front, sample) * frontSlope + bandY(back, sample) * backSlope) / (z1 - z0);
                     const auto light = std::clamp((0.32f * dx + 0.84f - 0.44f * dz)
                                                  / std::sqrt(1.0f + dx * dx + dz * dz), 0.0f, 1.0f);
                     const auto opacity = 0.50f * fade * std::clamp((std::abs(height) / dbScale - 0.10f) / 12.0f, 0.0f, 1.0f);
@@ -983,7 +1113,7 @@ private:
     void buildSpectrum()
     {
         scratch.clear();
-        if (frame.spectrumHasSignal)
+        if (std::any_of(frame.spectrum.begin(), frame.spectrum.end(), [](float level) { return level > 0.0f; }))
         {
             scratch.resize(3 * columns);
             const auto ink = rgb(frame.palette.spectrum);
@@ -1033,9 +1163,7 @@ private:
     std::optional<juce::VBlankAttachment> vblank;
     std::optional<double> lastDisplayTimestamp, nextDisplayDeadline;
     Clock::time_point lastVBlankArrival, lastDepthTick;
-    std::optional<Clock::time_point> lastSpectrumTick;
     bool dirty = false, depthMoving = false, usingFallback = false, allowHighRefreshRate = false;
-    bool spectrumMotionEnabled = true;
 
     // The context thread owns meshes, staging memory and the rendered snapshot.
     Frame frame;
@@ -1043,8 +1171,10 @@ private:
     std::unique_ptr<juce::OpenGLShaderProgram> program;
     GLint cameraUniform = -1, spectrumSlicesUniform = -1;
     bool seenReferenceStyle = false;
+    int seenSelectedBand = -1;
     Samples spectrumPlacement{};
-    Mesh grid, outlines, spectrum, spectrumFront, relief;
+    Mesh grid, outlines, spectrum, spectrumFront, relief, markers;
+    std::vector<Vertex> markerVertices;
     std::vector<std::size_t> reliefOrder;
     std::vector<float> reliefSamples;
     std::vector<Vertex> scratch;
@@ -1063,7 +1193,22 @@ SpatialEqView::~SpatialEqView() = default;
 void SpatialEqView::setBands(const std::vector<Band>& bands)
 {
     JUCE_ASSERT_MESSAGE_THREAD
+    if (bands.size() != renderer->bandCount())
+        edit = {};
     renderer->setBands(bands);
+}
+
+void SpatialEqView::setBandEditCallbacks(BandEditCallbacks callbacks)
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+    edit = {};
+    bandEdits = std::move(callbacks);
+}
+
+void SpatialEqView::setSelectedBand(int index)
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+    renderer->setSelectedBand(index);
 }
 
 void SpatialEqView::setSpectrum(const Samples& level, const Samples& spread)
@@ -1078,11 +1223,6 @@ void SpatialEqView::setSpectrumSliceSpacing(float spacing)
     renderer->setSpectrumSliceSpacing(spacing);
 }
 
-void SpatialEqView::setSpectrumMotionEnabled(bool enabled)
-{
-    JUCE_ASSERT_MESSAGE_THREAD
-    renderer->setSpectrumMotionEnabled(enabled);
-}
 
 void SpatialEqView::setReferenceStyle(bool enabled)
 {
@@ -1109,20 +1249,123 @@ void SpatialEqView::paint(juce::Graphics& g)
 
 void SpatialEqView::mouseDown(const juce::MouseEvent& event)
 {
+    const auto firstClickBand = edit.firstClickBand;
+    edit = {};
     renderer->orbiting = event.mods.isMiddleButtonDown()
                          && !event.mods.isLeftButtonDown() && !event.mods.isRightButtonDown();
     if (renderer->orbiting)
+    {
         renderer->dragStart = renderer->camera();
+        return;
+    }
+    if (!event.mods.isLeftButtonDown() || event.mods.isMiddleButtonDown() || event.mods.isRightButtonDown())
+        return;
+    if (!bandEdits.add && !bandEdits.select && !bandEdits.remove && !bandEdits.move)
+        return;
+
+    const auto hit = renderer->hitMarker(event.position);
+    if (event.getNumberOfClicks() != 1)
+    {
+        // A click that created a band cannot be the first click of a removal.
+        if (event.getNumberOfClicks() == 2 && hit && hit->index == firstClickBand)
+            edit.doubleClickBand = hit->index;
+        return;
+    }
+    if (!hit)
+    {
+        edit.pendingAdd = bandEdits.add && renderer->pointInPlot(event.position).has_value();
+        return;
+    }
+
+    edit.firstClickBand = hit->index;
+    if (bandEdits.move)
+    {
+        edit.dragBand = hit->index;
+        edit.planeZ = hit->z;
+        edit.grabOffset = event.position - hit->centre;
+    }
+    if (bandEdits.select || bandEdits.move || bandEdits.remove)
+    {
+        setSelectedBand(hit->index);
+        if (auto select = bandEdits.select)
+            select(static_cast<std::size_t>(hit->index));
+    }
 }
 
 void SpatialEqView::mouseDrag(const juce::MouseEvent& event)
 {
-    if (renderer->orbiting && event.mods.isMiddleButtonDown()
-        && !event.mods.isLeftButtonDown() && !event.mods.isRightButtonDown())
-        renderer->orbit(renderer->dragStart, event.getOffsetFromDragStart());
+    if (renderer->orbiting)
+    {
+        if (event.mods.isMiddleButtonDown() && !event.mods.isLeftButtonDown() && !event.mods.isRightButtonDown())
+            renderer->orbit(renderer->dragStart, event.getOffsetFromDragStart());
+        return;
+    }
+    if (!event.mods.isLeftButtonDown() || event.mods.isMiddleButtonDown() || event.mods.isRightButtonDown())
+    {
+        edit = {};
+        return;
+    }
+    if (!edit.dragging && event.getDistanceFromDragStart() < dragThreshold)
+        return;
+
+    edit.pendingAdd = false;
+    edit.firstClickBand = edit.doubleClickBand = -1;
+    if (edit.dragBand < 0)
+        return;
+
+    edit.dragging = true;
+    if (const auto point = renderer->pointOnPlane(event.position - edit.grabOffset, edit.planeZ))
+        if (auto move = bandEdits.move)
+            move(static_cast<std::size_t>(edit.dragBand), positionAt(point->x), gainAt(point->y));
 }
 
-void SpatialEqView::mouseUp(const juce::MouseEvent&)
+void SpatialEqView::mouseUp(const juce::MouseEvent& event)
 {
     renderer->orbiting = false;
+    edit.dragging = false;
+    edit.dragBand = -1;
+    const bool dragged = event.getDistanceFromDragStart() >= dragThreshold;
+    if (dragged)
+        edit.firstClickBand = edit.doubleClickBand = -1;
+    if (!std::exchange(edit.pendingAdd, false) || dragged || event.getNumberOfClicks() != 1
+        || renderer->hitMarker(event.position))
+        return;
+
+    if (const auto point = renderer->pointInPlot(event.position))
+        if (auto add = bandEdits.add)
+            add(positionAt(point->x), gainAt(point->y));
+}
+
+void SpatialEqView::mouseDoubleClick(const juce::MouseEvent& event)
+{
+    const auto band = std::exchange(edit.doubleClickBand, -1);
+    if (band < 0 || event.getDistanceFromDragStart() >= dragThreshold)
+        return;
+    if (const auto hit = renderer->hitMarker(event.position); hit && hit->index == band)
+        if (auto remove = bandEdits.remove)
+        {
+            setSelectedBand(-1);
+            remove(static_cast<std::size_t>(band));
+        }
+}
+
+void SpatialEqView::mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel)
+{
+    if (event.mods.isAltDown() && std::isfinite(wheel.deltaY) && wheel.deltaY != 0.0f
+        && !renderer->orbiting && edit.dragBand < 0 && !edit.pendingAdd)
+    {
+        if (auto adjustQ = bandEdits.adjustQ)
+            if (const auto hit = renderer->hitMarker(event.position))
+            {
+                adjustQ(static_cast<std::size_t>(hit->index), wheel.deltaY);
+                return;
+            }
+    }
+    if (!event.mods.isAltDown() && std::isfinite(wheel.deltaY) && wheel.deltaY != 0.0f
+        && !renderer->orbiting && edit.dragBand < 0 && !edit.pendingAdd)
+    {
+        renderer->zoom(wheel.deltaY);
+        return;
+    }
+    juce::Component::mouseWheelMove(event, wheel);
 }

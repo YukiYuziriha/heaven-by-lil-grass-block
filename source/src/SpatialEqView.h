@@ -3,6 +3,8 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <array>
+#include <cstddef>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -29,13 +31,24 @@ public:
     void setBands(const std::vector<Band>& bands);
     void setSpectrum(const Samples& level, const Samples& spread);
 
+    struct BandEditCallbacks
+    {
+        std::function<void(float position, float gainDb)> add;
+        std::function<void(std::size_t)> select, remove;
+        std::function<void(std::size_t, float position, float gainDb)> move;
+        std::function<void(std::size_t, float delta)> adjustQ;
+    };
+
+    // Message thread only. All callbacks are optional; add requests a bell at depth 0.
+    // Position is normalized on the log axis; gain is in dB; Q delta is the signed wheel delta.
+    // Indices refer to setBands order. The caller applies edits and supplies updated snapshots.
+    void setBandEditCallbacks(BandEditCallbacks callbacks);
+    void setSelectedBand(int index); // -1 clears the highlight; does not call select.
+
     // Message thread only. Interior spectrum profiles are spaced by a fraction of the full depth.
     // Defaults to 0.04 and clamps to [0.025, 0.25].
     void setSpectrumSliceSpacing(float spacing);
 
-    // Message thread only. Freeze or resume reference spectrum motion without resetting its phase.
-    // Motion is enabled by default; call this when the spectrum source pauses or resumes.
-    void setSpectrumMotionEnabled(bool enabled);
 
     void setPalette(juce::Colour background, juce::Colour grid, juce::Colour spectrum);
 
@@ -51,6 +64,17 @@ private:
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
+    void mouseDoubleClick(const juce::MouseEvent&) override;
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+    BandEditCallbacks bandEdits;
+    struct EditGesture
+    {
+        int firstClickBand = -1, doubleClickBand = -1, dragBand = -1;
+        bool pendingAdd = false, dragging = false;
+        float planeZ = 0.0f;
+        juce::Point<float> grabOffset;
+    } edit;
 
     class Renderer;
     std::unique_ptr<Renderer> renderer;
