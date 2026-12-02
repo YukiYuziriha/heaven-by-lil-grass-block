@@ -6,7 +6,17 @@
 
 HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn one take into **up to eight generated voices plus an independent Lead**, shape each branch, and bring it all back together in a modular effects graph. Stack, Routing and FX Only are three views of the same patch. The editor reopens in the last selected view. Each view remembers its own window size: Stack and FX Only resize vertically, and Routing can resize both ways without going smaller than Stack.
 
-[Download the latest release](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/latest) · [Install](#download--install) · [First patch](#first-patch) · [Routing](#routing-in-neon) · [Grass Block](#grass-block-theme)
+[Download the latest release](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/latest) · [3D EQ](#3d-eq) · [Install](#download--install) · [First patch](#first-patch) · [Routing](#routing-in-neon) · [Grass Block](#grass-block-theme)
+
+## 3D EQ
+
+**Frequency and gain are just the first two dimensions.** Give any of the eight bands its own **Depth**: leave a surgical cut at 0% for direct EQ only, then push a different band back for a spatial effect. The live input spectrum runs beneath the band curves, so you can see where your signal sits as you shape it.
+
+![HEAVEN’s 3D EQ in the Main Bus FX rack, with two colored band curves above the live input spectrum and Frequency, Gain, Q, and Depth controls beside the plot](docs/showcase/3d-eq-1.16.8.png)
+
+Drag the diamonds to shape your bands, middle-drag to orbit the plot, or switch to **Top** or **Front** when you want a flat view. Add **3D EQ** in the Main Bus FX rack, or drop it anywhere in your Routing patch and open the graph in a resizable window from the Routing inspector.
+
+*The curves show each band’s settled direct EQ response, not the spatial return or live dynamics. Windows x64 CLAP and VST3 builds for v1.16.8 are in [`Windows-x64`](Windows-x64/).*
 
 ## Routing in Neon
 
@@ -30,7 +40,7 @@ Grass Block gives Stack pixel lettering and blocky textures without changing how
 
 - **Doubles and layered harmonies.** Shape pitch, fine detune, formant, gain, pan, delay and motion per generated voice, with independent Lead edits. Start clean or pick from [30 factory presets](docs/Factory-Presets.md).
 - **Parallel and multiband effects.** Give voices their own FX, split signals into two or three bands, and recombine branches with Dry/Wet mixers. Main Bus FX tabs edit the same nodes as Routing.
-- **3D EQ.** Eight bands with per-band Depth and an interactive 3D, Top, or Front view over the live input spectrum. The curves show each band’s settled direct EQ, not the spatial return or live dynamics. The Routing inspector can expand the graph into a resizable window.
+- **[3D EQ](#3d-eq).** Shape each band in frequency, gain, and depth over a live input spectrum.
 - **Auto Level.** Set a sustained RMS target for a vocal or bus, watch the gain correction, and blend it in with the shared Mix slider. No lookahead or added latency.
 - **Spectral crossbreeds.** Blend a donor’s spectrum into your vocal with Spectral Morph’s **MAIN** and **DONOR** inputs, Magnitude and Envelope modes, and donor Freeze. Feed it an internal branch or the raw mono/stereo host sidechain, independent of the Sidechain card.
 - **Recorded doubles.** [Blend a host sidechain into the Lead](docs/Getting-Started.md#blend-a-recorded-double-with-sidechain), raw or shaped independently with the Sidechain card.
