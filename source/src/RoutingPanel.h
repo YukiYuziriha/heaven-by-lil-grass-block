@@ -142,6 +142,11 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
                 if (utility && utility->onEndEdit) utility->onEndEdit();
             }
         }
+       #if JUCE_WINDOWS
+        void setRoutingDragPreview(bool enabled) {
+            if (tone) tone->setRoutingDragPreview(enabled);
+        }
+       #endif
         void resized() override {
             auto body = getLocalBounds();
             if (enabled.getParentComponent()) { enabled.setBounds(body.removeFromTop(28).withWidth(150)); body.removeFromTop(4); }
@@ -1161,6 +1166,10 @@ private:
             const auto size = bodySize(n);
             card->setBounds(0, 0, size.x, size.y);
             const auto screen = toScreen(b.getTopLeft() + juce::Point<float>(8, bodyTop(n)));
+           #if JUCE_WINDOWS
+            if (draggingNode == n.id && n.type == NodeType::spatialEq && positions[n.id] != startNode)
+                card->setRoutingDragPreview(true);
+           #endif
             card->setTransform(juce::AffineTransform::scale(zoom).translated(screen.x, screen.y));
             // ComboBox::parentHierarchyChanged recreates its internal Label.
             // Apply this after mounting/layout, not only in the card constructor;
@@ -1571,11 +1580,19 @@ private:
             undoStates.push_back(std::move(dragBefore)); limitHistory(); redoStates.clear(); updateButtons();
         } else if (draggingNode) positions[draggingNode] = startNode;
         if (!cableEdit && !spliced) saveLayout();
+       #if JUCE_WINDOWS
+        if (const auto* n = node(draggingNode); n && n->type == NodeType::spatialEq)
+            syncNodeCards(); // Set the final card bounds before restoring its native window.
+       #endif
         cancelCanvasGesture();
         if (cableEdit || spliced) rebuildInspector();
         canvas.repaint();
     }
     void cancelCanvasGesture() {
+       #if JUCE_WINDOWS
+        if (const auto it = nodeCards.find(draggingNode); it != nodeCards.end())
+            it->second->setRoutingDragPreview(false);
+       #endif
         connecting = {}; draggingNode = 0; rewiringLink = -1; rewiringSource = false; panning = false;
         nodeDragMoved = false; spliceHighlight = -1;
     }

@@ -67,20 +67,33 @@ struct Vec3
     float dot(Vec3 b) const { return x * b.x + y * b.y + z * b.z; }
 };
 
-Vec3 bandPoint(const Band& band, int i, float z)
+float responseDbAt(const Band& band, float sample)
 {
-    return { worldX(sampleX(i)), responseY(band.responseDb[i]), z };
+    const auto offset = band.measuredPosition.value_or(band.position) - band.position;
+    const auto index = std::clamp(sample + offset * (columns - 1), 0.0f, float(columns - 1));
+    const auto i = std::min(static_cast<int>(index), columns - 2);
+    return std::lerp(band.responseDb[i], band.responseDb[i + 1], index - i);
 }
 
 float bandHeightAt(const Band& band, float sample)
 {
-    const auto i = std::min(static_cast<int>(sample), columns - 2);
-    return std::lerp(responseY(band.responseDb[i]), responseY(band.responseDb[i + 1]), sample - i);
+    return responseY(responseDbAt(band, sample));
 }
 
 Vec3 markerPoint(const Band& band, float depth)
 {
     return { worldX(band.position), bandHeightAt(band, band.position * (columns - 1)), worldZ(depth) };
+}
+
+// Include the exact handle frequency between grid samples. This keeps the
+// visible line and hit-test path on the diamond even on very narrow peaks.
+Vec3 bandTracePoint(const Band& band, int i, float z)
+{
+    const auto handle = band.position * (columns - 1);
+    const auto insertion = std::min(columns - 1, static_cast<int>(handle) + 1);
+    if (i == insertion) return { worldX(band.position), bandHeightAt(band, handle), z };
+    const auto sample = i - int(i > insertion);
+    return { worldX(sampleX(sample)), bandHeightAt(band, float(sample)), z };
 }
 
 Vec3 rgb(juce::Colour c) { return { c.getFloatRed(), c.getFloatGreen(), c.getFloatBlue() }; }
@@ -248,7 +261,6 @@ struct Camera
     float yaw = 0.23f;
     float pitch = 0.49f;
     float zoom = maxCameraZoom;
-    bool compactFraming = false;
 
     float perspectiveAmount() const
     {
@@ -284,35 +296,11 @@ struct Camera
         const auto farW = std::lerp(1.0f, farPlane / distance, perspective);
         const auto dz = -(farW + nearW) / (farPlane - nearPlane);
         const auto zAtPivot = -nearW + dz * (nearPlane - distance);
-        std::array<float, 16> result { px * right.x, py * up.x, dz * back.x, dw * back.x,
+        return { px * right.x, py * up.x, dz * back.x, dw * back.x,
                  px * right.y, py * up.y, dz * back.y, dw * back.y,
                  px * right.z, py * up.z, dz * back.z, dw * back.z,
                  -px * right.dot(pivot), -py * up.dot(pivot),
                  zAtPivot - dz * back.dot(pivot), 1.0f - dw * back.dot(pivot) };
-        if (compactFraming)
-        {
-            // Fit the whole volume, including grid ticks, without changing the
-            // projection type. Fit at maximum zoom so wheel travel stays usable.
-            const float edgeX = std::max(0.55f, 1.0f - 2.0f * (selectedMarkerRadius + 2.0f) / screen.x);
-            const float edgeY = std::max(0.55f, 1.0f - 2.0f * (selectedMarkerRadius + 2.0f) / screen.y);
-            float fit = 1.0f;
-            const auto maxZoomScale = maxCameraZoom / zoom;
-            for (float x : {-halfWidth - .12f, halfWidth + .12f})
-                for (float y : {floorY, dbLimit * dbScale})
-                    for (float z : {-halfDepth - .085f, halfDepth + .085f})
-                    {
-                        const auto w = result[3] * x + result[7] * y + result[11] * z + result[15];
-                        const auto cx = std::abs(result[0] * x + result[4] * y + result[8] * z + result[12]);
-                        const auto cy = std::abs(result[1] * x + result[5] * y + result[9] * z + result[13]);
-                        fit = std::min({fit, edgeX * w / std::max(.0001f, cx * maxZoomScale),
-                                            edgeY * w / std::max(.0001f, cy * maxZoomScale)});
-                    }
-            for (int i = 0; i < 16; i += 4) {
-                result[i] *= fit;
-                result[i + 1] *= fit;
-            }
-        }
-        return result;
     }
 };
 
@@ -447,6 +435,51 @@ public:
     void attach() { context.attachTo(owner); }
     juce::Colour background() const { return ui.palette.background; }
 
+   #if JUCE_WINDOWS
+    juce::Image suspendForRoutingDrag()
+    {
+        juce::Image snapshot;
+        if (context.isAttached())
+        {
+            // Read back once, before the card moves. Subsequent drag frames are
+            // painted by JUCE together with the card, not by a separate HWND.
+            context.executeOnGLThread([this, &snapshot](juce::OpenGLContext&)
+            {
+                GLint viewport[4]{};
+                glGetIntegerv(GL_VIEWPORT, viewport);
+                const int width = viewport[2], height = viewport[3];
+                if (width <= 0 || height <= 0 || program == nullptr)
+                    return;
+
+                renderOpenGL();
+                std::vector<std::uint8_t> pixels(size_t(width) * size_t(height) * 4);
+                glReadPixels(0, 0, width, height, GL_BGRA, GL_UNSIGNED_BYTE, pixels.data());
+                if (glGetError() != GL_NO_ERROR)
+                    return;
+
+                snapshot = juce::Image(juce::Image::ARGB, width, height, false, juce::SoftwareImageType{});
+                const juce::Image::BitmapData bitmap(snapshot, juce::Image::BitmapData::writeOnly);
+                for (int y = 0; y < height; ++y)
+                {
+                    const auto* src = pixels.data() + size_t(height - 1 - y) * size_t(width) * 4;
+                    auto* dst = reinterpret_cast<juce::PixelARGB*>(bitmap.getLinePointer(y));
+                    for (int x = 0; x < width; ++x, src += 4)
+                        dst[x].setARGB(255, src[2], src[1], src[0]);
+                }
+            }, true);
+        }
+        context.detach();
+        stopScheduling();
+        return snapshot;
+    }
+
+    void resumeAfterRoutingDrag()
+    {
+        attach();
+        requestFrame();
+    }
+   #endif
+
     void setBands(const std::vector<Band>& bands)
     {
         const auto& old = *ui.bands;
@@ -459,13 +492,15 @@ public:
             band.position = unit(band.position, 0.5f);
             band.depth = unit(band.depth);
             band.colour = band.colour.withAlpha(1.0f);
+            if (band.measuredPosition) band.measuredPosition = unit(*band.measuredPosition, band.position);
             for (auto& db : band.responseDb)
                 db = finiteOr(db);
 
             if (i < old.size())
             {
                 visualsChanged |= band.position != old[i].position || band.colour != old[i].colour
-                                  || band.responseDb != old[i].responseDb || band.slot != old[i].slot;
+                                  || band.responseDb != old[i].responseDb || band.slot != old[i].slot
+                                  || band.measuredPosition != old[i].measuredPosition;
                 targetsChanged |= band.depth != old[i].depth || band.slot != old[i].slot;
             }
         }
@@ -522,12 +557,6 @@ public:
         }
     }
 
-
-    void setCompactFraming(bool enabled) {
-        if (ui.camera.compactFraming == enabled) return;
-        ui.camera.compactFraming = enabled;
-        requestFrame();
-    }
 
     void setReferenceStyle(bool enabled)
     {
@@ -658,11 +687,11 @@ public:
             const auto z = worldZ(ui.depths[i]);
             std::optional<Vec3> closest;
             auto distance = hitRadius * hitRadius;
-            auto a = bandPoint(band, 0, z);
+            auto a = bandTracePoint(band, 0, z);
             auto start = projection->project(a);
-            for (int j = 1; j < columns; ++j)
+            for (int j = 1; j <= columns; ++j)
             {
-                const auto b = bandPoint(band, j, z);
+                const auto b = bandTracePoint(band, j, z);
                 const auto end = projection->project(b);
                 const auto segment = end - start;
                 const auto offset = pixel - start;
@@ -868,7 +897,14 @@ private:
     static constexpr double cappedInterval = 1.0 / 100.0;
 
     bool hasWork() const { return dirty || depthMoving; }
-    bool canSchedule() const { return owner.isShowing() && !owner.getLocalBounds().isEmpty(); }
+    bool canSchedule() const
+    {
+       #if JUCE_WINDOWS
+        if (owner.showingRoutingDragPreview)
+            return false;
+       #endif
+        return owner.isShowing() && !owner.getLocalBounds().isEmpty();
+    }
 
     void requestFrame()
     {
@@ -1063,6 +1099,7 @@ private:
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         seenBand = seenSpectrum = seenPalette = 0;
         seenReferenceStyle = false;
+        seenOutlineSize = {};
     }
 
     void openGLContextClosing() override
@@ -1306,10 +1343,10 @@ private:
                 const auto stem = [&](int i) { return i == 0 ? zero : centrePoint; };
                 appendResponseTrace(scratch, stem, 2, mix(bg, ink, 0.40f), [](int) { return 1.0f; }, strokeRadius * .65f);
             }
-            std::array<Vec3, columns> trace{};
-            for (int i = 0; i < columns; ++i)
-                trace[i] = projected(bandPoint(band, i, z));
-            appendResponseTrace(scratch, [&](int i) { return trace[i]; }, columns,
+            std::array<Vec3, columns + 1> trace{};
+            for (int i = 0; i <= columns; ++i)
+                trace[i] = projected(bandTracePoint(band, i, z));
+            appendResponseTrace(scratch, [&](int i) { return trace[i]; }, columns + 1,
                                 top || frame.bandDepthColours ? ink : muted, [](int) { return 1.0f; }, strokeRadius);
 
             const auto diamond = [&](float radius) -> std::array<Vec3, 4>
@@ -1534,7 +1571,7 @@ private:
             std::array<double, columns> sumDb{};
             for (const auto& band : *frame.bands)
                 for (int i = 0; i < columns; ++i)
-                    sumDb[i] += band.responseDb[i];
+                    sumDb[i] += responseDbAt(band, float(i));
 
             const auto boostInk = rgb(frame.deltaColours ? (*frame.deltaColours)[0] : juce::Colour(0xff63dfff));
             const auto cutInk = rgb(frame.deltaColours ? (*frame.deltaColours)[1] : juce::Colour(0xffff9a77));
@@ -1617,7 +1654,7 @@ private:
                 const auto section = [&](int i) -> Section
                 {
                     const auto level = frame.spectrum[i];
-                    const auto response = band.responseDb[i] / spectrumDbRange;
+                    const auto response = responseDbAt(band, float(i)) / spectrumDbRange;
                     const auto adjusted = std::max(0.0f, level + response);
                     const auto alpha = deltaOpacity(level, adjusted);
                     const auto reach = maxReach * std::min(1.0f, 4.0f * std::abs(response));
@@ -1830,12 +1867,6 @@ void SpatialEqView::setSpectrumSliceSpacing(float spacing)
 }
 
 
-void SpatialEqView::setCompactFraming(bool enabled)
-{
-    JUCE_ASSERT_MESSAGE_THREAD
-    renderer->setCompactFraming(enabled);
-}
-
 void SpatialEqView::setReferenceStyle(bool enabled)
 {
     JUCE_ASSERT_MESSAGE_THREAD
@@ -1900,9 +1931,32 @@ void SpatialEqView::notifyCameraViewChanged()
         changed(renderer->cameraView());
 }
 
+#if JUCE_WINDOWS
+void SpatialEqView::setRoutingDragPreview(bool enabled)
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+    if (showingRoutingDragPreview == enabled)
+        return;
+
+    showingRoutingDragPreview = enabled;
+    if (enabled)
+        routingDragPreview = renderer->suspendForRoutingDrag();
+    else
+    {
+        routingDragPreview = {};
+        renderer->resumeAfterRoutingDrag();
+    }
+    repaint();
+}
+#endif
+
 void SpatialEqView::paint(juce::Graphics& g)
 {
     g.fillAll(renderer->background());
+   #if JUCE_WINDOWS
+    if (routingDragPreview.isValid())
+        g.drawImage(routingDragPreview, getLocalBounds().toFloat());
+   #endif
 }
 
 void SpatialEqView::mouseDown(const juce::MouseEvent& event)
@@ -1919,7 +1973,7 @@ void SpatialEqView::mouseDown(const juce::MouseEvent& event)
     if (!event.mods.isLeftButtonDown() || event.mods.isMiddleButtonDown() || event.mods.isRightButtonDown())
         return;
     const bool top = renderer->cameraView() == CameraView::top;
-    const bool canMove = top ? static_cast<bool>(bandEdits.moveFrequency) : static_cast<bool>(bandEdits.move);
+    const bool canMove = top ? static_cast<bool>(bandEdits.moveFrequency) : static_cast<bool>(bandEdits.move || bandEdits.moveByGainDelta);
     if (!bandEdits.add && !bandEdits.addAtDepth && !bandEdits.select && !bandEdits.remove && !canMove)
         return;
 
@@ -1946,6 +2000,7 @@ void SpatialEqView::mouseDown(const juce::MouseEvent& event)
         edit.dragBand = hit->index;
         edit.planeZ = hit->z;
         edit.grabOffset = event.position - hit->centre;
+        edit.gainStart = hit->centre;
     }
     if (bandEdits.select || canMove || bandEdits.remove)
     {
@@ -1986,9 +2041,17 @@ void SpatialEqView::mouseDrag(const juce::MouseEvent& event)
                 move(static_cast<std::size_t>(edit.dragBand), positionAt(point->x));
         return;
     }
-    if (const auto point = renderer->pointOnPlane(pixel, edit.planeZ))
-        if (auto move = bandEdits.move)
-            move(static_cast<std::size_t>(edit.dragBand), positionAt(point->x), gainAt(point->y));
+    if (const auto point = renderer->pointOnPlane(pixel, edit.planeZ)) {
+        const auto band = static_cast<std::size_t>(edit.dragBand);
+        if (auto move = bandEdits.moveByGainDelta) {
+            // Horizontal screen motion must not write Gain, even in perspective.
+            const auto origin = renderer->pointOnPlane(edit.gainStart, edit.planeZ);
+            const auto vertical = renderer->pointOnPlane({edit.gainStart.x, pixel.y}, edit.planeZ);
+            if (origin && vertical)
+                move(band, positionAt(point->x), (vertical->y - origin->y) / dbScale);
+        } else if (auto move = bandEdits.move)
+            move(band, positionAt(point->x), gainAt(point->y));
+    }
 }
 
 void SpatialEqView::mouseUp(const juce::MouseEvent& event)

@@ -29,6 +29,7 @@ public:
         float depth = 0.0f;
         juce::Colour colour;
         int slot = -1; // Optional stable automation identity; -1 uses display order.
+        std::optional<float> measuredPosition{}; // Translate cached samples during a frequency edit.
     };
 
     SpatialEqView();
@@ -49,6 +50,7 @@ public:
         std::function<void(std::size_t, float position)> moveFrequency{};
         std::function<void(float position, float gainDb, float depth)> addAtDepth{};
         std::function<void()> endMove{};
+        std::function<void(std::size_t, float position, float gainDeltaDb)> moveByGainDelta{};
     };
 
     // Message thread only. All callbacks are optional; add requests a bell at depth 0.
@@ -72,13 +74,15 @@ public:
 
     // Front framing becomes height-limited beyond this aspect ratio.
     static constexpr float preferredPlotAspectRatio() noexcept { return 4.0f / 2.28f; }
-    void setCompactFraming(bool enabled);
 
     // Message thread only. Enables the EQ relief; off by default.
     void setReferenceStyle(bool enabled);
 
     void setDeltaColours(juce::Colour boost, juce::Colour cut);
     void cancelBandEdit();
+   #if JUCE_WINDOWS
+    void setRoutingDragPreview(bool enabled);
+   #endif
 
     // Allows redraws at the display cadence instead of capping them at 100 Hz.
     // This only changes view scheduling; it does not change the display mode or enable VRR.
@@ -108,9 +112,14 @@ private:
         bool pendingAdd = false, dragging = false;
         std::optional<TraceAdd> traceAdd;
         float planeZ = 0.0f;
+        juce::Point<float> gainStart;
         juce::Point<float> grabOffset;
     } edit;
 
     class Renderer;
     std::unique_ptr<Renderer> renderer;
+   #if JUCE_WINDOWS
+    juce::Image routingDragPreview;
+    bool showingRoutingDragPreview = false;
+   #endif
 };

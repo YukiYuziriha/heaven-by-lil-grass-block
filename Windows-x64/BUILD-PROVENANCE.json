@@ -1,13 +1,13 @@
 {
-  "base_commit_not_producing_revision": "7c6f43d014a372fae33d9eacd7792f257b17b24f",
+  "base_commit_not_producing_revision": "409ecdc1a77c809ed18791a8abea308068a70f6f",
   "build_directory": "source/build",
   "build_exit_code": 0,
-  "build_log": "source/build/heaven-1167-final-build.utf8.log",
-  "build_log_sha256": "6c1c7e8185d9f6bc1714bdd79a23c1cb5f25c26be92121d1b9948c72c9f49dc3",
-  "observed_utc": "2026-12-02T14:56:46.019655+00:00",
+  "build_log": "source/build/heaven-1168-routing-drag-build.utf8.log",
+  "build_log_sha256": "97ff2f42c5b5d1193e26634c4e6ce16d255554e009c198ba5d1b1d2dcd6fc7fe",
+  "observed_utc": "2026-12-02T15:23:00.546319+00:00",
   "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "afdd5448dfcacc0b5e0f3e1743ecdfec8f9a85c6a438d3f414ec62712ac08805",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "e1bade7be06aec757fe05a40922dd7c8acc57a793c0a6e1d7f63dc9d77819371"
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "d41bc006cc8f2713330ff6a4925e9dfde0efc175d17f5c8f78770aeb16fcc7ff",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "09dabb033a95508b25541fbbcc8c0b5377bd4061b607dcd597620ef3292209af"
   },
   "source_inputs_sha256": {
     "ThirdParty/CLAP-Helpers.txt": "da7cee3f00825d45db7cad8e0c65abf150faad60f4acb0ab46137887ba536abe",
@@ -51,7 +51,7 @@
     "ThirdParty/Vital/src/synthesis/framework/utils.h": "03ab20657db95414fe8f4710413921cd0af6bf9cc06dc081d9ec054c4c5ebd74",
     "ThirdParty/Vital/src/synthesis/lookups/lookup_table.h": "f9a517b8a4443722f3b48557ac2178a204cec1f4f910525e7e313d956e882de4",
     "ThirdParty/Vital/src/synthesis/lookups/memory.h": "a74ac243b4b1a6c2b114c203ef247eb018b9bef61eec7d30d28eaf4343935b97",
-    "source/CMakeLists.txt": "afa46cdfe31506385765cda37a0ef5822237f3e04a5af400b871a278ec05604c",
+    "source/CMakeLists.txt": "80dcecab59792a62316eb00920c51d9e15dea4842778af637e2e2dc1be6639cf",
     "source/assets/OxaniumMedium.ttf": "d0676de4894cd22591b4bb538dae5b8e06c44e0fb943300a7cff3945fe643689",
     "source/assets/OxaniumSemiBold.ttf": "e2d77ec4ee67b0152166adf5d6393360550a012c2066e0d4589053e14a733cdc",
     "source/assets/PixelifySans.ttf": "9ba86cd010a4de309d263ceff8e8044092c9db7efda869620cb9ff1c4389e8a5",
@@ -98,17 +98,17 @@
     "source/src/ReactiveFxVisualModels.h": "b3512340e0e4938da45fd56d9469d69422dd9a20e6032c059e637881cab36712",
     "source/src/ReactiveMaterial.h": "1b3af30dcbae621e84a7e9673dc23dd0ceb8d7f8c3b7a2a52fe05beda7627491",
     "source/src/Routing.h": "c66fd4e9731511ecfe1a59d7bfe71d8930576253e9bb48abe15af2b48057f6ce",
-    "source/src/RoutingPanel.h": "a034df858ac0b134dc4f5f7fa180f2681d99504d126af4bf8bea5616d6c31562",
+    "source/src/RoutingPanel.h": "3d096977976c2229d685d6b485ae536083c42aba1427e53902484a5e57830080",
     "source/src/SpatialEq.cpp": "41d7d3df026764b29d5e96b385f19a2203a444f5abfe8b91f2a5e62c7729857e",
     "source/src/SpatialEq.h": "5bd526c46888cd2a69ef5762e57d07c95c68cf602a9f9d22ec47271bfc4d64c5",
     "source/src/SpatialEqResponse.cpp": "ff6c618c72976bc5121388ee779dea2bc9658f759c01eb83ee68aa0e9e74c93d",
     "source/src/SpatialEqResponse.h": "0fe8dae62d500d4a26b62dc351d85bbc1ee71fd8957a2509ef2999eaf53b2036",
-    "source/src/SpatialEqView.cpp": "319e704528a3dfaa134524c8bc2ad61b6b8080104dc4bdaa516a359da4e0fcde",
-    "source/src/SpatialEqView.h": "8915842e0af5119897eb40958310e4c22ceaa7c39848652b745208099e39d1e4",
+    "source/src/SpatialEqView.cpp": "e760b4f476f4c419517b404841419b5cebc80840137ff0c318dca557706008ee",
+    "source/src/SpatialEqView.h": "b4616a4bb0a82ad53e0013c48e980c6b139ae0e9df203f99d9f7aac972d022f6",
     "source/src/SpectralMorph.h": "38c7aba399d853fb429b0b35703c7b4e8eb0314f8323e119dbb22825b4da0bf7",
     "source/src/SpectralMorphBridge.h": "04f82118810ff883bb8bbc3a9a52d3c914f8772304bacc8cc1bdd7c91c258506",
     "source/src/SpectralMorphVisual.h": "96841cf43fb378d7094549eddef33643d971cc6f57563ca5f25adbb9e1c8c2e6",
-    "source/src/ToneEffectPanel.h": "04bfec3be71aa54ed9823b5f3b2b64260bbfd70e3dd3ff47deb7f972619100fe",
+    "source/src/ToneEffectPanel.h": "dc6f7a10b9e65bd3055744283594c06e6885a95ee9614ae6cad1a5cb631a54c9",
     "source/src/ToneEqGraph.h": "5420616da9440394e2d0067e17ed49f2ebcb01f928f5fc1bb91cbee43d673b7d",
     "source/src/UtilityEffectPanel.h": "151585d90081b022aa481a6454f378a9de65bec4aefff97d7871cf654f4ba158",
     "source/src/UtilityFilters.h": "fbe0571aab9f84218dc7bed3b0b8a7eae6946973488a7ed52c64db5690a467e7",
@@ -127,5 +127,5 @@
     "source/src/WetPinConnections.h": "3bec2e7ba70a73d3ac3da1d5b32e72c7bc2229f0956a05b38042e5c6b035cfe4"
   },
   "source_mode": "uncommitted-working-tree",
-  "version": "1.16.7"
+  "version": "1.16.8"
 }

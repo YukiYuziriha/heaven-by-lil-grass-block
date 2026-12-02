@@ -85,6 +85,11 @@ public:
         detail::passiveControl(*this);
         startTimerHz(30);
     }
+   #if JUCE_WINDOWS
+    void setRoutingDragPreview(bool enabled) {
+        if (spatialView) spatialView->setRoutingDragPreview(enabled);
+    }
+   #endif
     ~ToneEffectPanel() override {
         stopTimer();
         if (spatialView) spatialView->setBandEditCallbacks({});
@@ -119,6 +124,7 @@ public:
             const int rowHeight = ((4 + columns - 1) / columns) * (knobHeight + knobGap);
             const auto layout = spatialLayout(inner);
             return layout.plotRowHeight() + (width < compactWidth ? 277 : 253)
+                - (layout.choicesAtRight ? 2 * spatialChoiceRow : 0)
                 + (layout.knobsAtRight ? 0 : rowHeight) + (spatialDynamicsVisible ? rowHeight : 0);
         }
         if (width >= 620) {
@@ -216,11 +222,11 @@ private:
     static juce::Colour spatialBackColour(Theme theme, const ThemePalette& p) {
         return theme == Theme::neon ? juce::Colour(0xff63dfff) : p.secondary;
     }
-    static constexpr int spatialCameraWidth = 52;
+    static constexpr int spatialCameraWidth = 52, spatialChoiceRow = 31;
     static constexpr auto spatialSideKnob = fxui::knobCell(fxui::Density::stack, fxui::KnobSize::large);
     struct SpatialLayout {
         juce::Point<int> plot;
-        bool knobsAtRight;
+        bool knobsAtRight, choicesAtRight;
         int plotRowHeight() const noexcept {
             return knobsAtRight ? std::max(plot.y, 2 * spatialSideKnob.height + knobGap) : plot.y;
         }
@@ -232,7 +238,9 @@ private:
         const bool right = !inspectorLayout && inner >= sideWidth + juce::roundToInt(140 * aspect);
         const int maxHeight = expandedView ? 420 : 300;
         const int width = std::min(inner - (right ? sideWidth : 0), juce::roundToInt(maxHeight * aspect));
-        return {{width, std::max(1, juce::roundToInt(width / aspect))}, right};
+        constexpr auto minChoiceWidth = fxui::knobCell(fxui::Density::stack, fxui::KnobSize::medium).width;
+        const bool choicesAtRight = right && inner - width - sideWidth >= minChoiceWidth + separation;
+        return {{width, std::max(1, juce::roundToInt(width / aspect))}, right, choicesAtRight};
     }
     bool inspectorLayout = false;
     std::unique_ptr<toneui::Control> mix;
@@ -291,6 +299,11 @@ private:
                     bandControls[i]->setBounds(row.getX() + int(i % 2) * (spatialSideKnob.width + knobGap),
                         row.getY() + int(i / 2) * (spatialSideKnob.height + knobGap),
                         spatialSideKnob.width, spatialSideKnob.height);
+                if (layout.choicesAtRight) {
+                    row.removeFromLeft(2 * spatialSideKnob.width + 4 * knobGap);
+                    mode.setBounds(row.removeFromTop(spatialChoiceRow).withTrimmedBottom(2));
+                    slope.setBounds(row.removeFromTop(spatialChoiceRow).withTrimmedBottom(2));
+                }
             }
             area.removeFromTop(5);
             layoutBandChips(area, compact);
@@ -300,10 +313,10 @@ private:
             remove.setBounds(actions.removeFromLeft(64));
             area.removeFromTop(2);
             if (!layout.knobsAtRight) knobGrid();
-            mode.setBounds(area.removeFromTop(29));
-            area.removeFromTop(2);
-            slope.setBounds(area.removeFromTop(29));
-            area.removeFromTop(2);
+            if (!layout.choicesAtRight) {
+                mode.setBounds(area.removeFromTop(spatialChoiceRow).withTrimmedBottom(2));
+                slope.setBounds(area.removeFromTop(spatialChoiceRow).withTrimmedBottom(2));
+            }
             auto dynamicsRow = area.removeFromTop(29);
             dynamicsLabel.setBounds(dynamicsRow.removeFromLeft(juce::jmin(128, dynamicsRow.getWidth() / 2)));
             dynamicsMode.setBounds(dynamicsRow);
@@ -554,7 +567,7 @@ private:
         spatialFrequencyGesture.reset();
         spatialGainGesture.reset();
     }
-    void moveSpatialBand(size_t index, float position, std::optional<float> gain) {
+    void moveSpatialBand(size_t index, float position, std::optional<float> gainDelta) {
         using namespace processorRouting;
         if (index >= spatialSlots.size()) return;
         const auto band = spatialSlots[index];
@@ -570,9 +583,13 @@ private:
         };
         if (!spatialFrequencyGesture) spatialFrequencyGesture = makeGesture(spatialFrequency);
         if (spatialFrequencyGesture) spatialFrequencyGesture->setValueAsPartOfGesture(spatialFrequencyForEdit(position));
-        if (gain && toneui::value(owner, id(spatialShape)) <= int(SpatialEqShape::HighShelf)) {
-            if (!spatialGainGesture) spatialGainGesture = makeGesture(spatialGain);
-            if (spatialGainGesture) spatialGainGesture->setValueAsPartOfGesture(*gain);
+        if (gainDelta && (spatialGainGesture || *gainDelta != 0.0f)
+            && toneui::value(owner, id(spatialShape)) <= int(SpatialEqShape::HighShelf)) {
+            if (!spatialGainGesture) {
+                spatialDragStartGain = toneui::value(owner, id(spatialGain));
+                spatialGainGesture = makeGesture(spatialGain);
+            }
+            if (spatialGainGesture) spatialGainGesture->setValueAsPartOfGesture(spatialDragStartGain + *gainDelta);
         }
         refreshSpatialView();
     }
@@ -612,6 +629,7 @@ private:
                     auto& curve = spatialCurves[band];
                     if (curve.revision != revision) return;
                     curve.samples = samples;
+                    curve.measuredPosition = curve.requestedPosition;
                     spatialCurvesDirty = true;
                 });
         }
@@ -640,14 +658,19 @@ private:
             const auto key = std::tuple{band.shape, hz, band.shape <= SpatialEqShape::HighShelf ? band.gainDb : 0.f,
                 cut && band.slopeDbPerOctave == 6 ? 0.f : band.q, cut ? band.slopeDbPerOctave : 0};
             if (!curve.revision || curve.key != key) {
+                if (std::get<0>(curve.key) != band.shape) {
+                    curve.samples = {};
+                    curve.measuredPosition.reset();
+                }
                 curve.key = key;
+                curve.requestedPosition = position;
                 curve.revision = spatialResponse->request(b, band);
                 bandsChanged = true;
             }
             if (curve.depth != band.depth) bandsChanged = true;
             curve.depth = band.depth;
             if (b == selectedBand) selected = int(bands.size());
-            bands.push_back({curve.samples, position, band.depth, {}, int(b)});
+            bands.push_back({curve.samples, position, band.depth, {}, int(b), curve.measuredPosition});
             slots.push_back(b);
         }
         if (bandsChanged || slots != spatialSlots) spatialView->setBands(bands);
@@ -674,13 +697,12 @@ private:
         spatialView = std::make_unique<SpatialEqView>();
         spatialView->setName("3D EQ response and input spectrum");
         spatialView->setReferenceStyle(true);
-        spatialView->setCompactFraming(true);
         content.addAndMakeVisible(*spatialView);
         spatialView->setBandEditCallbacks({
             [this](float position, float gain) { addSpatialBand(position, gain, 0); },
             [this](size_t index) { if (index < spatialSlots.size()) selectBand(spatialSlots[index]); },
             [this](size_t index) { if (index < spatialSlots.size()) removeSpatialBand(spatialSlots[index]); },
-            [this](size_t index, float position, float gain) { moveSpatialBand(index, position, gain); },
+            {},
             [this](size_t index, float delta) {
                 if (index >= spatialSlots.size()) return;
                 const auto id = spatialEqBandParameterId(slot, spatialSlots[index], processorRouting::spatialQ);
@@ -689,7 +711,8 @@ private:
             },
             [this](size_t index, float position) { moveSpatialBand(index, position, std::nullopt); },
             [this](float position, float gain, float depth) { addSpatialBand(position, gain, depth); },
-            [this] { finishSpatialGesture(); }});
+            [this] { finishSpatialGesture(); },
+            [this](size_t index, float position, float delta) { moveSpatialBand(index, position, delta); }});
         for (size_t i = 0; i < cameraButtons.size(); ++i) {
             auto& button = cameraButtons[i];
             button.setButtonText(std::array{"3D", "Top", "Front"}[i]);
@@ -916,13 +939,15 @@ private:
         SpatialEqResponse::Revision revision = 0;
         std::tuple<SpatialEqShape, double, float, float, int> key{};
         SpatialEqView::Samples samples{};
-        float depth = 0;
+        float depth = 0, requestedPosition = 0;
+        std::optional<float> measuredPosition;
     };
     std::array<SpatialCurve, SpatialEqSettings::bandCount> spatialCurves{};
     std::vector<size_t> spatialSlots;
     ModulationSnapshot spatialModulation;
     double spatialResponseRate = 0;
     bool spatialCurvesDirty = false;
+    float spatialDragStartGain = 0;
     std::unique_ptr<juce::ParameterAttachment> spatialFrequencyGesture, spatialGainGesture;
     std::array<juce::TextButton, 3> cameraButtons;
     std::unique_ptr<toneui::FxMonitorView> spatialMonitor;
