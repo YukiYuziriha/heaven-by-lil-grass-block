@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -85,6 +86,8 @@ def main():
                          help="Package only this release (default); do not export saved-work refs")
     history.add_argument("--include-history", dest="skip_history", action="store_false",
                          help="Opt in to a separate all-ref historical audit/archive")
+    parser.add_argument("--makensis", help="Path to NSIS 3.11+ makensis.exe (default: search PATH)")
+    parser.add_argument("--portable-only", action="store_true", help="Recreate historical ZIP-only releases")
     parser.add_argument("--deps-cache", type=Path, default=ROOT / "source/build/_deps")
     parser.add_argument("--output-directory", type=Path, default=ROOT / "source/build/publication")
     args = parser.parse_args()
@@ -98,6 +101,11 @@ def main():
              else git("show", args.revision + ":source/CMakeLists.txt").decode())
     if not args.audit_only and not re.search(r"project\(VocalStack VERSION " + re.escape(args.version) + r"(?:\s|\))", cmake):
         raise RuntimeError("Selected source version differs from requested release")
+    compiler = None
+    if not (args.audit_only or args.portable_only):
+        compiler = shutil.which(args.makensis or "makensis")
+        if compiler is None:
+            parser.error("Install NSIS 3.11+ or pass --makensis with the path to its compiler")
     provenance = None
     if args.working_tree:
         provenance = json.loads((ROOT / "Windows-x64/BUILD-PROVENANCE.json").read_text(encoding="utf-8"))
@@ -138,7 +146,8 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     names = [f"HEAVEN-{args.version}-corresponding-source.zip",
              "VocalStack-source-history.zip", f"HEAVEN-{args.version}-Windows-x64.zip"]
-    if any((output / name).exists() for name in names):
+    installer_name = f"HEAVEN-{args.version}-Windows-x64-Setup.exe"
+    if any((output / name).exists() for name in [*names, installer_name, installer_name + ".sha256"]):
         raise RuntimeError("Output assets already exist; use a new output directory")
     subprocess.run([sys.executable, str(ROOT / "tools/Bundle-Corresponding-Source.py"),
                     *(["--working-tree"] if args.working_tree else ["--revision", args.revision]),
@@ -182,6 +191,12 @@ def main():
         path.with_suffix(path.suffix + ".sha256").write_text(checksum, encoding="ascii")
         checksums.append(checksum)
         print(f"{path.stat().st_size} bytes  {checksum.strip()}", flush=True)
+    if compiler is not None:
+        subprocess.run([sys.executable, str(ROOT / "tools/Build-Windows-Installer.py"),
+                        "--windows-zip", str(output / names[2]), "--version", args.version,
+                        "--output-directory", str(output), "--makensis", str(Path(compiler).resolve())],
+                       check=True, cwd=ROOT)
+        checksums.append((output / (installer_name + ".sha256")).read_text(encoding="ascii"))
     (output / "SHA256SUMS.txt").write_text("".join(checksums), encoding="ascii")
 
 

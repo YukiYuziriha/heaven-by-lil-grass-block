@@ -145,12 +145,12 @@ class PackageFixture(unittest.TestCase):
         with patch.object(release, 'ROOT', self.root), patch.object(source, 'ROOT', self.root), \
              patch.object(source, 'git', self.git), patch.object(source, 'export_git', self.export_dependency), \
              patch.object(release.subprocess, 'run', export_source), \
-             patch.object(sys, 'argv', ['release', '--working-tree',
+             patch.object(sys, 'argv', ['release', '--working-tree', '--portable-only',
                  '--output-directory', str(self.publication)]), contextlib.redirect_stdout(io.StringIO()):
             release.main()
 
     def verify(self):
-        with patch.object(sys, 'argv', ['verify', '--directory', str(self.publication)]), \
+        with patch.object(sys, 'argv', ['verify', '--portable-only', '--directory', str(self.publication)]), \
              contextlib.redirect_stdout(io.StringIO()):
             verify.main()
 

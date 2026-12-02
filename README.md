@@ -48,7 +48,9 @@ Grass Block gives Stack pixel lettering and blocky textures without changing how
 
 ## Download & install
 
-Get the **Windows x64 ZIP**, **SHA256 checksums**, and **corresponding source** from the [latest GitHub release](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/latest). Extract the ZIP and install just the format your host supports:
+Download **`HEAVEN-…-Windows-x64-Setup.exe`** from the [latest GitHub release](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/latest). Close your DAW, then run Setup and choose **CLAP**, **VST3**, or both. Setup installs for the current Windows user without admin access. It does not replace copies installed for all users. You can uninstall it from **Settings → Apps → Installed apps**.
+
+The installer is unsigned, so Windows may show a SmartScreen warning. The release includes **SHA-256 checksums**, **corresponding source**, and a **Windows x64 ZIP** for manual installation. To install manually, extract the ZIP and copy the format your host supports:
 
 | Format | What to copy | Install location |
 | --- | --- | --- |

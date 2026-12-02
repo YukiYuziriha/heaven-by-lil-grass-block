@@ -140,14 +140,20 @@ the original history, including earlier sources when unchanged binary bytes were
 carried forward. Adding notices/source packages now does not certify past
 compliance or alter third-party rights.
 
-`tools/Bundle-Release-Assets.py` prepares the three ZIPs, individual checksums and
-`SHA256SUMS.txt` under `source/build/publication` by default. See the historical
-source guide for its half-CPU-wrapped command. It verifies the history bundle by
-restoring it and comparing every audited commit/source tree. The current source
-ZIP includes final publication documentation as separately identified overlays.
-The Windows ZIP contains the entire `Windows-x64` tree, GPLv3/AGPLv3 texts,
-font licenses, complete retained third-party notices, source URLs and accompanying
-licensing/build/installation instructions; the plugin bytes remain unchanged.
+`tools/Bundle-Release-Assets.py` prepares the Windows x64 installer, portable ZIP,
+corresponding-source ZIP, individual checksums and `SHA256SUMS.txt` under
+`source/build/publication` by default. Install NSIS 3.11 or newer and put
+`makensis.exe` on `PATH`, or pass `--makensis` with its path. Run the bundler and
+then `tools/Verify-Release-Assets.py` through `tools/Invoke-HalfCpu.ps1`; publish
+all the generated files together in the GitHub release. Use `--portable-only`
+only when reproducing or verifying a historical release without an installer.
+
+The source ZIP includes the installer build scripts. Setup compiles from the
+same verified plugin files as the portable ZIP and installs the GPLv3/AGPLv3
+texts, font licenses, third-party notices and source instructions alongside its
+uninstaller. The portable ZIP contains the complete `Windows-x64` tree and
+accompanying licensing/build/installation instructions. Neither process
+rebuilds the plugin binaries.
 
 For releases that embed Oxanium, both ZIPs must include `OxaniumMedium.ttf` and
 `OxaniumSemiBold.ttf` under `source/assets/`. The corresponding-source ZIP carries

@@ -81,11 +81,11 @@ commit and compare SHA256 with its matrix row.
 
 ## Recreate the release assets
 
-From a full repository checkout with populated dependency caches:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Release-Assets.py --output-directory source/build/publication
-```
+Use a checkout with populated dependency caches and source and delivery files
+matching the historical revision. With the current packaging tools, pass
+`--revision` and `--version` for the release you are recreating, plus
+`--portable-only --include-history` to generate the legacy ZIP assets and history
+archive without a Windows installer.
 
 The tool audits all reachable commits, fails if historical dependency declarations
 differ, creates and verifies the Git bundle, clones it into a temporary directory,

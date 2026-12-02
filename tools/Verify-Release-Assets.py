@@ -39,6 +39,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', type=Path, required=True)
     parser.add_argument('--version', default='1.12.2')
+    parser.add_argument('--portable-only', action='store_true', help='Verify a historical ZIP-only release')
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', args.version):
         parser.error('Expected major.minor.patch version')
@@ -58,6 +59,13 @@ def main():
     windows_name = f'HEAVEN-{args.version}-Windows-x64.zip'
     if not {source_name, windows_name} <= expected.keys():
         raise RuntimeError('Missing source or binary ZIP checksum')
+    installer_name = f'HEAVEN-{args.version}-Windows-x64-Setup.exe'
+    if not args.portable_only and installer_name not in expected:
+        raise RuntimeError('Missing Windows installer checksum')
+    if installer_name in expected:
+        sidecar = (args.directory / (installer_name + '.sha256')).read_text(encoding='ascii').strip()
+        if sidecar != f'{expected[installer_name]}  {installer_name}':
+            raise RuntimeError('Installer checksum sidecar differs from SHA256SUMS.txt')
     with zipfile.ZipFile(args.directory / source_name) as source, \
          zipfile.ZipFile(args.directory / windows_name) as windows:
         prefix = f'HEAVEN-{args.version}/'
