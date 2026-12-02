@@ -840,13 +840,15 @@ void spatialEqNativeClipping() {
     panel.setSize(400, 640);
     auto* plot = toneUiTests::find<SpatialEqView>(panel, [](auto&) { return true; });
     expect(plot && !plot->getBounds().isEmpty(), "Missing Spatial EQ plot");
-    juce::Component fixture;
+    juce::Component fixture, canvas;
     juce::Viewport viewport;
     fixture.addAndMakeVisible(viewport);
+    canvas.setSize(410, 640);
+    canvas.addAndMakeVisible(panel);
     fixture.setSize(460, 420);
     viewport.setBounds(20, 32, 422, 300);
     viewport.setScrollBarsShown(true, false);
-    viewport.setViewedComponent(&panel, false);
+    viewport.setViewedComponent(&canvas, false);
     guiTestDisplay::attach(fixture);
     const auto peer = static_cast<HWND>(fixture.getWindowHandle());
 
@@ -884,6 +886,23 @@ void spatialEqNativeClipping() {
         return std::pair{type, box};
     };
     expect(region().first == ERROR, "Fully visible drawable was clipped");
+
+    // Expanded Routing cards translate their ancestor transform, not its bounds.
+    const auto panelBounds = panel.getBounds();
+    const auto plotBefore = plot->getScreenBounds();
+    panel.setTransform(juce::AffineTransform::translation(7.0f, 9.0f));
+    expect(plot->getScreenBounds() == plotBefore.translated(7, 9), "Fixture did not translate the JUCE plot");
+    expect(poll([&] {
+        RECT moved{};
+        return GetWindowRect(surface, &moved) && moved.left > original.left && moved.top > original.top
+            && moved.right - moved.left == original.right - original.left;
+    }), "Transform-only Routing drag left the WGL surface behind");
+    expect(panel.getBounds() == panelBounds, "Fixture changed bounds rather than transform");
+    panel.setTransform({});
+    expect(poll([&] {
+        RECT restored{};
+        return GetWindowRect(surface, &restored) && EqualRect(&restored, &original);
+    }), "Resetting a Routing transform did not restore the WGL surface");
 
     // Shrink only an ancestor; the plot's own position and dimensions stay fixed.
     const auto plotInViewport = viewport.getLocalArea(plot, plot->getLocalBounds());

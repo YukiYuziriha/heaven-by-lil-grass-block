@@ -117,7 +117,9 @@ public:
             const int inner = juce::jmax(1, width - 16);
             const int columns = juce::jmax(1, (inner + knobGap) / (knobWidth + knobGap));
             const int rowHeight = ((4 + columns - 1) / columns) * (knobHeight + knobGap);
-            return spatialPlotHeight(width) + (width < compactWidth ? 277 : 253) + rowHeight * (spatialDynamicsVisible ? 2 : 1);
+            const auto layout = spatialLayout(inner);
+            return layout.plotRowHeight() + (width < compactWidth ? 277 : 253)
+                + (layout.knobsAtRight ? 0 : rowHeight) + (spatialDynamicsVisible ? rowHeight : 0);
         }
         if (width >= 620) {
             // Reserve the scrollbar before measuring so the breakpoint cannot oscillate.
@@ -214,10 +216,23 @@ private:
     static juce::Colour spatialBackColour(Theme theme, const ThemePalette& p) {
         return theme == Theme::neon ? juce::Colour(0xff63dfff) : p.secondary;
     }
-    int spatialPlotHeight(int width) const noexcept {
-        if (expandedView) return 300;
-        if (inspectorLayout) return juce::jlimit(112, 156, width * 2 / 5);
-        return juce::jlimit(160, 300, width * 2 / 5);
+    static constexpr int spatialCameraWidth = 52;
+    static constexpr auto spatialSideKnob = fxui::knobCell(fxui::Density::stack, fxui::KnobSize::large);
+    struct SpatialLayout {
+        juce::Point<int> plot;
+        bool knobsAtRight;
+        int plotRowHeight() const noexcept {
+            return knobsAtRight ? std::max(plot.y, 2 * spatialSideKnob.height + knobGap) : plot.y;
+        }
+    };
+    SpatialLayout spatialLayout(int inner) const noexcept {
+        constexpr auto aspect = SpatialEqView::preferredPlotAspectRatio();
+        constexpr int separation = 3 * knobGap;
+        constexpr int sideWidth = 2 * spatialSideKnob.width + knobGap + separation;
+        const bool right = !inspectorLayout && inner >= sideWidth + juce::roundToInt(140 * aspect);
+        const int maxHeight = expandedView ? 420 : 300;
+        const int width = std::min(inner - (right ? sideWidth : 0), juce::roundToInt(maxHeight * aspect));
+        return {{width, std::max(1, juce::roundToInt(width / aspect))}, right};
     }
     bool inspectorLayout = false;
     std::unique_ptr<toneui::Control> mix;
@@ -260,15 +275,23 @@ private:
             area.removeFromTop(((index + columns - 1) / columns) * (knobHeight + knobGap));
         };
         if (isSpatialEq()) {
-            auto cameraRow = area.removeFromTop(24);
+            const auto layout = spatialLayout(juce::jmax(1, area.getWidth()));
+            auto cameraRow = area.removeFromTop(24).withWidth(layout.plot.x);
             for (auto it = cameraButtons.rbegin(); it != cameraButtons.rend(); ++it) {
-                it->setBounds(cameraRow.removeFromRight(52));
+                it->setBounds(cameraRow.removeFromRight(spatialCameraWidth));
                 cameraRow.removeFromRight(fxui::gap);
             }
-            const int extra = expandedView ? juce::jmax(0, content.getHeight() - preferredContentHeight(content.getWidth())) : 0;
-            const int plotHeight = spatialPlotHeight(content.getWidth()) + extra;
-            if (spatialView) spatialView->setBounds(area.removeFromTop(plotHeight));
-            if (spatialMonitor && spatialView) spatialMonitor->setBounds(spatialView->getBounds());
+            auto row = area.removeFromTop(layout.plotRowHeight());
+            const auto plot = row.removeFromLeft(layout.plot.x).withHeight(layout.plot.y);
+            if (spatialView) spatialView->setBounds(plot);
+            if (spatialMonitor) spatialMonitor->setBounds(plot);
+            if (layout.knobsAtRight) {
+                row.removeFromLeft(3 * knobGap);
+                for (size_t i = 0; i < bandControls.size(); ++i)
+                    bandControls[i]->setBounds(row.getX() + int(i % 2) * (spatialSideKnob.width + knobGap),
+                        row.getY() + int(i / 2) * (spatialSideKnob.height + knobGap),
+                        spatialSideKnob.width, spatialSideKnob.height);
+            }
             area.removeFromTop(5);
             layoutBandChips(area, compact);
             auto actions = area.removeFromTop(24);
@@ -276,7 +299,7 @@ private:
             actions.removeFromLeft(2);
             remove.setBounds(actions.removeFromLeft(64));
             area.removeFromTop(2);
-            knobGrid();
+            if (!layout.knobsAtRight) knobGrid();
             mode.setBounds(area.removeFromTop(29));
             area.removeFromTop(2);
             slope.setBounds(area.removeFromTop(29));
@@ -651,6 +674,7 @@ private:
         spatialView = std::make_unique<SpatialEqView>();
         spatialView->setName("3D EQ response and input spectrum");
         spatialView->setReferenceStyle(true);
+        spatialView->setCompactFraming(true);
         content.addAndMakeVisible(*spatialView);
         spatialView->setBandEditCallbacks({
             [this](float position, float gain) { addSpatialBand(position, gain, 0); },

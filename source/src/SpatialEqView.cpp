@@ -29,7 +29,12 @@ constexpr float dbLimit = 24.0f;
 
 constexpr float dbScale = 0.048f;
 constexpr float maxCameraZoom = 1.5f;
-constexpr float markerRadius = 0.063f, selectedMarkerRadius = 0.090f;
+// Calibrate once against the original Front view at a 480-point plot height.
+// These sizes are screen points, independent of plot dimensions, depth and orbit.
+constexpr float referencePointsPerUnit = 240.0f * maxCameraZoom / 2.28f;
+constexpr float markerPointsPerUnit = 1.2f * referencePointsPerUnit;
+constexpr float markerRadius = 0.063f * markerPointsPerUnit;
+constexpr float selectedMarkerRadius = 0.090f * markerPointsPerUnit;
 constexpr float responseTraceHalfWidth = 0.006f;
 constexpr int dragThreshold = 3;
 
@@ -116,7 +121,8 @@ void appendResponseTrace(std::vector<Vertex>& vertices, const PointAt& point, in
     {
         const auto a = point(std::max(i - 1, 0)), b = point(std::min(i + 1, count - 1));
         const auto dx = b.x - a.x, dy = b.y - a.y;
-        const auto scale = halfThickness / std::sqrt(dx * dx + dy * dy);
+        const auto length = std::hypot(dx, dy);
+        const auto scale = length > 0.0f ? halfThickness / length : 0.0f;
         return { -dy * scale, dx * scale, 0.0f };
     };
     auto a = point(0), n = offset(0);
@@ -130,12 +136,6 @@ void appendResponseTrace(std::vector<Vertex>& vertices, const PointAt& point, in
         a = b;
         n = m;
     }
-}
-
-template <typename PointAt>
-void appendResponseTrace(std::vector<Vertex>& vertices, const PointAt& point, int count, Vec3 ink)
-{
-    appendResponseTrace(vertices, point, count, ink, [](int) { return 1.0f; });
 }
 
 struct Mesh
@@ -248,6 +248,7 @@ struct Camera
     float yaw = 0.23f;
     float pitch = 0.49f;
     float zoom = maxCameraZoom;
+    bool compactFraming = false;
 
     float perspectiveAmount() const
     {
@@ -257,8 +258,9 @@ struct Camera
                         topSnap.perspectiveAt(topPitch - pitch));
     }
 
-    std::array<float, 16> matrix(float aspect) const
+    std::array<float, 16> matrix(juce::Point<float> screen) const
     {
+        const auto aspect = screen.x / screen.y;
         constexpr float distance = 8.7f, nearPlane = 0.5f, farPlane = 24.0f;
         const auto perspective = perspectiveAmount();
         const bool alignTop = view == CameraView::top
@@ -282,11 +284,35 @@ struct Camera
         const auto farW = std::lerp(1.0f, farPlane / distance, perspective);
         const auto dz = -(farW + nearW) / (farPlane - nearPlane);
         const auto zAtPivot = -nearW + dz * (nearPlane - distance);
-        return { px * right.x, py * up.x, dz * back.x, dw * back.x,
+        std::array<float, 16> result { px * right.x, py * up.x, dz * back.x, dw * back.x,
                  px * right.y, py * up.y, dz * back.y, dw * back.y,
                  px * right.z, py * up.z, dz * back.z, dw * back.z,
                  -px * right.dot(pivot), -py * up.dot(pivot),
                  zAtPivot - dz * back.dot(pivot), 1.0f - dw * back.dot(pivot) };
+        if (compactFraming)
+        {
+            // Fit the whole volume, including grid ticks, without changing the
+            // projection type. Fit at maximum zoom so wheel travel stays usable.
+            const float edgeX = std::max(0.55f, 1.0f - 2.0f * (selectedMarkerRadius + 2.0f) / screen.x);
+            const float edgeY = std::max(0.55f, 1.0f - 2.0f * (selectedMarkerRadius + 2.0f) / screen.y);
+            float fit = 1.0f;
+            const auto maxZoomScale = maxCameraZoom / zoom;
+            for (float x : {-halfWidth - .12f, halfWidth + .12f})
+                for (float y : {floorY, dbLimit * dbScale})
+                    for (float z : {-halfDepth - .085f, halfDepth + .085f})
+                    {
+                        const auto w = result[3] * x + result[7] * y + result[11] * z + result[15];
+                        const auto cx = std::abs(result[0] * x + result[4] * y + result[8] * z + result[12]);
+                        const auto cy = std::abs(result[1] * x + result[5] * y + result[9] * z + result[13]);
+                        fit = std::min({fit, edgeX * w / std::max(.0001f, cx * maxZoomScale),
+                                            edgeY * w / std::max(.0001f, cy * maxZoomScale)});
+                    }
+            for (int i = 0; i < 16; i += 4) {
+                result[i] *= fit;
+                result[i + 1] *= fit;
+            }
+        }
+        return result;
     }
 };
 
@@ -497,6 +523,12 @@ public:
     }
 
 
+    void setCompactFraming(bool enabled) {
+        if (ui.camera.compactFraming == enabled) return;
+        ui.camera.compactFraming = enabled;
+        requestFrame();
+    }
+
     void setReferenceStyle(bool enabled)
     {
         if (ui.referenceStyle != enabled)
@@ -577,7 +609,8 @@ public:
             return {};
 
         std::optional<MarkerHit> hit;
-        const bool top = cameraView() == CameraView::top;
+        const auto screen = screenSize();
+        const auto local = projection->size;
         float bestDistance = 0.0f, bestDepth = 0.0f;
         bool bestInside = false;
         for (std::size_t i = 0; i < bandCount(); ++i)
@@ -585,18 +618,16 @@ public:
             const auto index = static_cast<int>(i);
             const auto point = markerPoint((*ui.bands)[i], ui.depths[i]);
             const auto centre = projection->project(point);
-            const auto offset = pixel - centre;
+            const auto delta = pixel - centre;
+            const juce::Point<float> offset{delta.x * screen.x / local.x, delta.y * screen.y / local.y};
             const auto distance = offset.x * offset.x + offset.y * offset.y;
-            const auto planePoint = top ? std::optional{ projection->unprojectTop(pixel, point.y) }
-                                        : projection->unproject(pixel, point.z);
             const auto radius = ui.selectedBand == index ? selectedMarkerRadius : markerRadius;
-            const bool inside = planePoint && std::abs(planePoint->x - point.x)
-                + (top ? std::abs(planePoint->z - point.z) : std::abs(planePoint->y - point.y)) <= radius;
-            if (!inside && distance > 8.0f * 8.0f)
+            const bool inside = std::abs(offset.x) + std::abs(offset.y) <= radius;
+            if (!inside && distance > radius * radius)
                 continue;
 
-            // Prefer a visible diamond to hit slop. Overlapping diamonds are depth-tested.
-            const auto depth = projection->depth(inside ? *planePoint : point);
+            // Prefer a visible diamond to hit slop. The whole diamond has its centre's depth.
+            const auto depth = projection->depth(point);
             if (hit && (bestInside != inside ? bestInside
                        : !inside && distance != bestDistance ? bestDistance < distance
                        : bestDepth < depth))
@@ -797,12 +828,18 @@ private:
         return true;
     }
 
+    juce::Point<float> screenSize() const
+    {
+        const auto bounds = owner.getScreenBounds();
+        return {float(std::max(1, bounds.getWidth())), float(std::max(1, bounds.getHeight()))};
+    }
+
     std::optional<PlotProjection> plotProjection() const
     {
         const auto size = owner.getLocalBounds().getBottomRight().toFloat();
         if (size.x <= 0.0f || size.y <= 0.0f)
             return {};
-        return PlotProjection { size, ui.camera.matrix(size.x / size.y) };
+        return PlotProjection { size, ui.camera.matrix(screenSize()) };
     }
 
     struct Frame
@@ -814,7 +851,7 @@ private:
         std::optional<std::array<juce::Colour, 2>> bandDepthColours, deltaColours;
         Camera camera;
         int selectedBand = -1;
-        float spectrumSliceSpacing = defaultSpectrumSliceSpacing;
+        float spectrumSliceSpacing = defaultSpectrumSliceSpacing, displayScale = 1.0f;
         bool referenceStyle = false;
         std::uint64_t bandVersion = 1, spectrumVersion = 1, paletteVersion = 1;
 
@@ -863,14 +900,15 @@ private:
         nextDisplayDeadline.reset();
     }
 
-    void componentMovedOrResized(bool, bool resized) override
-    {
-        if (resized)
-            refreshScheduling();
-    }
-    void componentPeerChanged() override { refreshScheduling(); }
+    void componentMovedOrResized(bool, bool) override { requestFrame(); }
+    void componentPeerChanged() override { requestFrame(); }
     void componentVisibilityChanged() override { refreshScheduling(); }
-    using juce::ComponentMovementWatcher::componentMovedOrResized;
+    void componentMovedOrResized(juce::Component& changed, bool moved, bool resized) override
+    {
+        juce::ComponentMovementWatcher::componentMovedOrResized(changed, moved, resized);
+        if ((!moved && !resized) || &changed == owner.getTopLevelComponent())
+            requestFrame();
+    }
     using juce::ComponentMovementWatcher::componentVisibilityChanged;
 
     void onVBlank(double timestamp)
@@ -930,6 +968,8 @@ private:
         if (!dirty)
             return;
 
+        if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(owner.getScreenBounds()))
+            ui.displayScale = static_cast<float>(display->scale);
         {
             const juce::ScopedLock lock(frameLock);
             pending = ui;
@@ -1066,8 +1106,15 @@ private:
         const bool viewChanged = frame.camera.view != seenView;
         if (paletteChanged)
             buildGrid();
-        if (bandsChanged || paletteChanged || seenSelectedBand != frame.selectedBand)
-            buildOutlines();
+        const juce::Point<float> screen{float(viewport[2]) / frame.displayScale, float(viewport[3]) / frame.displayScale};
+        const auto matrix = frame.camera.matrix(screen);
+        if (bandsChanged || paletteChanged || seenSelectedBand != frame.selectedBand
+            || matrix != seenOutlineMatrix || screen != seenOutlineSize)
+        {
+            buildOutlines({screen, matrix});
+            seenOutlineMatrix = matrix;
+            seenOutlineSize = screen;
+        }
         if (frame.referenceStyle && (referenceBandsChanged || paletteChanged))
             buildRelief();
         if (paletteChanged || spectrumChanged)
@@ -1092,12 +1139,17 @@ private:
         glDisable(GL_CULL_FACE);
         glLineWidth(1.0f);
         program->use();
-        const auto matrix = frame.camera.matrix(static_cast<float>(viewport[2]) / static_cast<float>(viewport[3]));
         glUniformMatrix4fv(cameraUniform, 1, GL_FALSE, matrix.data());
+        const auto drawScreenMesh = [&](const Mesh& mesh) {
+            constexpr std::array<float, 16> identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            glUniformMatrix4fv(cameraUniform, 1, GL_FALSE, identity.data());
+            mesh.draw(GL_TRIANGLES);
+            glUniformMatrix4fv(cameraUniform, 1, GL_FALSE, matrix.data());
+        };
         const bool top = frame.camera.view == CameraView::top;
         grid.draw(GL_LINES);
         if (!top && !front)
-            outlines.draw(GL_TRIANGLES);
+            drawScreenMesh(outlines);
 
         // Composite the independent deltas before the input fill: its depth pass would hide valleys.
         // Leave depth untouched so the spectrum and its outlines can still draw over them.
@@ -1128,7 +1180,7 @@ private:
         if (top && outlines.count != 0)
         {
             glClear(GL_DEPTH_BUFFER_BIT);
-            outlines.draw(GL_LINES);
+            drawScreenMesh(outlines);
         }
         // Ignore surface depth so the input extrusion cannot hide cut crests.
         if (!front && spectrumDeltaCrests.count != 0)
@@ -1144,14 +1196,14 @@ private:
         {
             glClear(GL_DEPTH_BUFFER_BIT);
             drawDeltaFill(frontSpectrumDelta);
-            outlines.draw(GL_TRIANGLES);
+            drawScreenMesh(outlines);
             spectrumFront.draw(GL_LINE_STRIP);
         }
         // Markers are UI handles: ignore scene depth but preserve depth between handles.
         if (markers.count != 0)
         {
             glClear(GL_DEPTH_BUFFER_BIT);
-            markers.draw(GL_TRIANGLES);
+            drawScreenMesh(markers);
         }
         glDisable(GL_DEPTH_TEST);
         glBindVertexArray(0);
@@ -1228,13 +1280,18 @@ private:
         grid.upload(scratch, GL_STATIC_DRAW);
     }
 
-    void buildOutlines()
+    void buildOutlines(const PlotProjection& projection)
     {
         scratch.clear();
         markerVertices.clear();
 
         const auto bg = rgb(frame.palette.background);
         const bool top = frame.camera.view == CameraView::top;
+        const auto projected = [&](Vec3 world) -> Vec3 {
+            const auto xy = projection.project(world);
+            return {xy.x, xy.y, projection.depth(world)};
+        };
+        constexpr float strokeRadius = 0.7f * responseTraceHalfWidth * referencePointsPerUnit;
         for (std::size_t bandIndex = 0; bandIndex < frame.bands->size(); ++bandIndex)
         {
             const auto& band = (*frame.bands)[bandIndex];
@@ -1242,32 +1299,23 @@ private:
             const bool selected = frame.selectedBand == static_cast<int>(bandIndex);
             const auto ink = rgb(frame.bandColour(bandIndex));
             const auto muted = mix(bg, ink, 0.58f);
-            const auto point = [&band, z](int i) { return bandPoint(band, i, z); };
-            if (top)
+            const auto centrePoint = projected({x, y, z});
+            if (!top)
             {
-                auto a = point(0);
-                for (int i = 1; i < columns; ++i)
-                {
-                    const auto b = point(i);
-                    scratch.push_back({ a, ink });
-                    scratch.push_back({ b, ink });
-                    a = b;
-                }
+                const auto zero = projected({x, 0.0f, z});
+                const auto stem = [&](int i) { return i == 0 ? zero : centrePoint; };
+                appendResponseTrace(scratch, stem, 2, mix(bg, ink, 0.40f), [](int) { return 1.0f; }, strokeRadius * .65f);
             }
-            else
-            {
-                appendQuad(scratch, { x - 0.004f, 0.0f, z }, { x + 0.004f, 0.0f, z },
-                           { x + 0.004f, y, z }, { x - 0.004f, y, z }, mix(bg, ink, 0.40f));
-                appendResponseTrace(scratch, point, columns, frame.bandDepthColours ? ink : muted);
-            }
+            std::array<Vec3, columns> trace{};
+            for (int i = 0; i < columns; ++i)
+                trace[i] = projected(bandPoint(band, i, z));
+            appendResponseTrace(scratch, [&](int i) { return trace[i]; }, columns,
+                                top || frame.bandDepthColours ? ink : muted, [](int) { return 1.0f; }, strokeRadius);
 
             const auto diamond = [&](float radius) -> std::array<Vec3, 4>
             {
-                if (top)
-                    return {{ { x, y, z - radius }, { x + radius, y, z },
-                              { x, y, z + radius }, { x - radius, y, z } }};
-                return {{ { x, y + radius, z }, { x + radius, y, z },
-                          { x, y - radius, z }, { x - radius, y, z } }};
+                return {{centrePoint + Vec3{0, -radius, 0}, centrePoint + Vec3{radius, 0, 0},
+                         centrePoint + Vec3{0, radius, 0}, centrePoint + Vec3{-radius, 0, 0}}};
             };
             const auto ring = [&](float outer, float inner, Vec3 colour)
             {
@@ -1278,17 +1326,29 @@ private:
                     appendQuad(markerVertices, a[i], a[next], b[next], b[i], colour);
                 }
             };
+            constexpr float rim = .076f * markerPointsPerUnit;
+            constexpr float fill = .048f * markerPointsPerUnit;
+            constexpr float core = .023f * markerPointsPerUnit;
             if (selected)
             {
-                ring(selectedMarkerRadius, 0.076f, bg);
-                ring(0.076f, 0.048f, { 1.0f, 1.0f, 1.0f });
+                ring(selectedMarkerRadius, rim, bg);
+                ring(rim, fill, { 1.0f, 1.0f, 1.0f });
             }
             else
-                ring(markerRadius, 0.048f, bg);
-            ring(0.048f, 0.023f, ink);
-            const auto centre = diamond(0.023f);
+                ring(markerRadius, fill, bg);
+            ring(fill, core, ink);
+            const auto centre = diamond(core);
             appendQuad(markerVertices, centre[0], centre[1], centre[2], centre[3], muted);
         }
+        const auto toClip = [&](auto& vertices) {
+            for (auto& vertex : vertices)
+            {
+                vertex.point.x = 2.0f * vertex.point.x / projection.size.x - 1.0f;
+                vertex.point.y = 1.0f - 2.0f * vertex.point.y / projection.size.y;
+            }
+        };
+        toClip(scratch);
+        toClip(markerVertices);
         outlines.upload(scratch);
         markers.upload(markerVertices);
 
@@ -1715,6 +1775,8 @@ private:
     bool seenReferenceStyle = false;
     CameraView seenView = CameraView::threeD;
     int seenSelectedBand = -1;
+    std::array<float, 16> seenOutlineMatrix{};
+    juce::Point<float> seenOutlineSize;
     std::vector<GLuint> deltaIndices;
     Mesh grid, outlines, spectrum, spectrumFront, spectrumDeltas, spectrumDeltaCrests, relief, markers;
     Mesh frontSpectrumDelta;
@@ -1767,6 +1829,12 @@ void SpatialEqView::setSpectrumSliceSpacing(float spacing)
     renderer->setSpectrumSliceSpacing(spacing);
 }
 
+
+void SpatialEqView::setCompactFraming(bool enabled)
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+    renderer->setCompactFraming(enabled);
+}
 
 void SpatialEqView::setReferenceStyle(bool enabled)
 {

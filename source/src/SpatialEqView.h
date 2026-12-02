@@ -70,7 +70,11 @@ public:
     // Message thread only. Overrides Band::colour using the same smoothed depth as the geometry.
     void setBandDepthColours(juce::Colour front, juce::Colour back);
 
-    // Message thread only. Enables the EQ relief and spread-aware spectrum; off by default.
+    // Front framing becomes height-limited beyond this aspect ratio.
+    static constexpr float preferredPlotAspectRatio() noexcept { return 4.0f / 2.28f; }
+    void setCompactFraming(bool enabled);
+
+    // Message thread only. Enables the EQ relief; off by default.
     void setReferenceStyle(bool enabled);
 
     void setDeltaColours(juce::Colour boost, juce::Colour cut);

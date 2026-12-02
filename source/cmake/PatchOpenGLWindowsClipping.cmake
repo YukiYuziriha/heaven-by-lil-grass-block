@@ -2,9 +2,6 @@
 # Viewport. Apply the same ancestor clip without resizing the drawable.
 set(wgl_file "${juce_SOURCE_DIR}/modules/juce_opengl/native/juce_OpenGL_windows.h")
 file(READ "${wgl_file}" wgl_source)
-if(wgl_source MATCHES "updateVocalStackAncestorClip")
-    return()
-endif()
 
 macro(replace_wgl_anchor before after)
     string(FIND "${wgl_source}" "${before}" wgl_anchor)
@@ -14,6 +11,7 @@ macro(replace_wgl_anchor before after)
     string(REPLACE "${before}" "${after}" wgl_source "${wgl_source}")
 endmacro()
 
+if(NOT wgl_source MATCHES "updateVocalStackAncestorClip")
 replace_wgl_anchor([=[                                      private AsyncUpdater]=]
                    [=[                                      private AsyncUpdater,
                                       private ComponentListener]=])
@@ -103,3 +101,28 @@ replace_wgl_anchor([=[    Component::SafePointer<Component> safeComponent;]=]
     std::vector<Component::SafePointer<Component>> clipAncestors;
     std::optional<Rectangle<int>> appliedClip;]=])
 file(WRITE "${wgl_file}" "${wgl_source}")
+endif()
+
+# JUCE setTransform reports (false, false). The movement watcher normally
+# ignores this, even when an ancestor's transformed drawable has moved/scaled.
+set(wgl_file "${juce_SOURCE_DIR}/modules/juce_opengl/opengl/juce_OpenGLContext.cpp")
+file(READ "${wgl_file}" wgl_source)
+if(NOT wgl_source MATCHES "VOCALSTACK_WGL_TRANSFORM")
+    replace_wgl_anchor([=[    using ComponentMovementWatcher::componentMovedOrResized;
+
+    void componentPeerChanged() override]=]
+                       [=[   #if JUCE_WINDOWS
+    // VOCALSTACK_WGL_TRANSFORM
+    void componentMovedOrResized (Component& changed, bool moved, bool resized) override
+    {
+        ComponentMovementWatcher::componentMovedOrResized (changed, moved, resized);
+        if (! moved && ! resized)
+            componentMovedOrResized (true, true);
+    }
+   #endif
+
+    using ComponentMovementWatcher::componentMovedOrResized;
+
+    void componentPeerChanged() override]=])
+    file(WRITE "${wgl_file}" "${wgl_source}")
+endif()

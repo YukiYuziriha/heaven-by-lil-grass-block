@@ -794,15 +794,16 @@ inline void run() {
 inline void spatialEqLayout() {
     auto owner = std::make_unique<Processor>();
     struct Layout {
-        bool routing;
-        int width, height, maxGraphHeight;
+        bool routing, knobsAtRight;
+        int width, height;
     };
     constexpr std::array layouts{
-        Layout{true, 220, 280, 170}, Layout{true, 400, 280, 170},
-        Layout{false, 260, 420, 360}, Layout{false, 860, 420, 360},
+        Layout{true, false, 220, 280}, Layout{true, false, 400, 280},
+        Layout{false, false, 260, 420}, Layout{false, true, 600, 420}, Layout{false, true, 860, 420},
     };
     // No desktop peer: these assertions cover component layout, not native GL clipping.
     for (auto theme : {Theme::device, Theme::neon, Theme::spectral, Theme::grass}) {
+        juce::Rectangle<int> narrowRoutingPlot;
         for (const auto& layout : layouts) {
             ToneEffectPanel panel(*owner, 1, NodeType::spatialEq, layout.routing);
             panel.getProperties().set(vocalstackThemeProperty, int(theme));
@@ -825,9 +826,15 @@ inline void spatialEqLayout() {
             auto* heading = find<juce::Label>(content, [](auto& label) { return label.getText() == "3D EQ"; });
             require(graph && heading, context + "missing graph or heading");
             const auto plot = boundsOf(*graph, "graph");
-            require(plot.getHeight() <= layout.maxGraphHeight,
-                    context + "graph height " + juce::String(plot.getHeight())
-                        + " exceeds " + juce::String(layout.maxGraphHeight));
+            const auto proportionalWidth = plot.getHeight() * SpatialEqView::preferredPlotAspectRatio();
+            require(std::abs(plot.getWidth() - proportionalWidth) <= 1.0f,
+                    context + "plot does not preserve the Front aspect ratio");
+            if (layout.routing) {
+                if (narrowRoutingPlot.isEmpty()) narrowRoutingPlot = plot;
+                else require(plot.getWidth() > narrowRoutingPlot.getWidth()
+                             && plot.getHeight() > narrowRoutingPlot.getHeight(),
+                             context + "wider Routing did not increase both plot dimensions");
+            }
 
             auto* expand = find<juce::Button>(content, [](auto& b) { return b.getButtonText() == "Expand"; });
             require((expand && expand->isVisible()) == layout.routing, context + "Expand must be visible only in Routing");
@@ -850,7 +857,15 @@ inline void spatialEqLayout() {
                 auto* knob = controlSlider.findParentComponentOfClass<toneui::Control>();
                 require(knob != nullptr, context + "missing knob wrapper for " + id);
                 const auto bounds = boundsOf(*knob, id);
-                require(bounds.getY() >= plot.getBottom(), context + id + " is not below the graph");
+                if (layout.knobsAtRight) {
+                    const auto cell = fxui::knobCell(fxui::Density::stack, fxui::KnobSize::large);
+                    require(bounds.getX() >= plot.getRight(), context + id + " is not to the right of the graph");
+                    require(bounds.getWidth() == cell.width && bounds.getHeight() == cell.height,
+                            context + id + " does not use the shared large knob preset");
+                    checkDisjoint(*knob, id);
+                } else {
+                    require(bounds.getY() >= plot.getBottom(), context + id + " is not below the graph");
+                }
                 view->setViewPosition(0, bounds.getY());
                 require(view->getViewArea().contains(bounds), context + id + " cannot be fully reached by vertical scrolling");
             }
