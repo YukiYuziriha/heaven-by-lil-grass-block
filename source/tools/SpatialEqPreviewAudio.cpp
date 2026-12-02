@@ -34,10 +34,8 @@ void SpatialEqPreviewAudio::analyze(const juce::AudioBuffer<float>& audio, doubl
         window.data(), window.size(), juce::dsp::WindowingFunction<float>::hann, false);
     juce::dsp::FFT fft(fftOrder);
     std::array<float, fftSize * 2> work{};
-    std::array<std::complex<float>, fftBins> left{};
     std::array<float, fftBins> smoothedDb{};
     smoothedDb.fill(floorDb);
-    const double floorPower = std::pow(10.0, floorDb / 10.0);
 
     std::array<double, SpatialEqView::responseSize> displayBins{};
     for (std::size_t i = 0; i < displayBins.size(); ++i) {
@@ -51,8 +49,7 @@ void SpatialEqPreviewAudio::analyze(const juce::AudioBuffer<float>& audio, doubl
         const int centre = static_cast<int>(static_cast<double>(loopFrame) * sampleCount / frameCount);
         const int start = (centre + sampleCount - fftSize / 2) % sampleCount;
         std::array<double, fftBins> power{};
-        std::array<double, fftBins> sidePower{};
-        const bool measureSpread = channels == 2 && frame >= 0;
+
         for (int channel = 0; channel < channels; ++channel) {
             const auto* samples = audio.getReadPointer(channel);
             int cursor = start;
@@ -69,18 +66,6 @@ void SpatialEqPreviewAudio::analyze(const juce::AudioBuffer<float>& audio, doubl
                 const double magnitude = std::abs(spectrum) * scale;
                 if (std::isfinite(magnitude))
                     power[bin] += magnitude * magnitude;
-
-                if (measureSpread) {
-                    if (channel == 0) {
-                        left[bin] = spectrum;
-                    } else {
-                        const auto side = (std::complex<double>(left[bin]) - std::complex<double>(spectrum))
-                                          * (0.5 * scale);
-                        const double energy = std::norm(side);
-                        if (std::isfinite(energy))
-                            sidePower[bin] = energy;
-                    }
-                }
             }
         }
         for (int bin = 0; bin < fftBins; ++bin) {
@@ -92,7 +77,7 @@ void SpatialEqPreviewAudio::analyze(const juce::AudioBuffer<float>& audio, doubl
             continue;
 
         auto& output = frames[static_cast<std::size_t>(frame)];
-        for (std::size_t i = 0; i < output.level.size(); ++i) {
+        for (std::size_t i = 0; i < output.size(); ++i) {
             const auto bin = displayBins[i];
             if (bin > fftSize / 2)
                 continue;
@@ -101,21 +86,14 @@ void SpatialEqPreviewAudio::analyze(const juce::AudioBuffer<float>& audio, doubl
             const auto b = std::min<std::size_t>(a + 1, fftBins - 1);
             const auto fraction = bin - a;
             const auto db = std::lerp(smoothedDb[a], smoothedDb[b], static_cast<float>(fraction));
-            output.level[i] = (db - floorDb) / -floorDb;
-
-            if (measureSpread) {
-                // Mid + side energy equals average L/R energy. Interpolate energy before taking the share.
-                const double total = 0.5 * std::lerp(power[a], power[b], fraction);
-                if (total > floorPower)
-                    output.spread[i] = static_cast<float>(std::clamp(std::lerp(sidePower[a], sidePower[b], fraction)
-                                                                     / total, 0.0, 1.0));
-            }
+            output[i] = (db - floorDb) / -floorDb;
         }
     }
 }
 
 bool SpatialEqPreviewAudio::load(const juce::String& commandLine) {
     frames.clear();
+    sampleRate = 0.0;
     loopSeconds = 0.0;
 
     juce::AudioFormatManager formats;
@@ -142,6 +120,7 @@ bool SpatialEqPreviewAudio::load(const juce::String& commandLine) {
 
         loopSeconds = count / rate;
         analyze(audio, rate, loopSeconds);
+        sampleRate = rate;
         return true;
     };
 
@@ -165,16 +144,9 @@ bool SpatialEqPreviewAudio::isLoaded() const {
     return !frames.empty();
 }
 
-void SpatialEqPreviewAudio::sample(double elapsedSeconds, SpatialEqView::Samples& level) {
-    SpatialEqView::Samples spread;
-    sample(elapsedSeconds, level, spread);
-}
-
-void SpatialEqPreviewAudio::sample(double elapsedSeconds, SpatialEqView::Samples& level,
-                                   SpatialEqView::Samples& spread) {
+void SpatialEqPreviewAudio::sample(double elapsedSeconds, SpatialEqView::Samples& level) const {
     if (!isLoaded() || !std::isfinite(elapsedSeconds)) {
         level.fill(0.0f);
-        spread.fill(0.0f);
         return;
     }
 
@@ -184,8 +156,6 @@ void SpatialEqPreviewAudio::sample(double elapsedSeconds, SpatialEqView::Samples
     const auto fraction = static_cast<float>(position - index);
     const auto& a = frames[index % frames.size()];
     const auto& b = frames[(index + 1) % frames.size()];
-    for (std::size_t i = 0; i < level.size(); ++i) {
-        level[i] = std::lerp(a.level[i], b.level[i], fraction);
-        spread[i] = std::lerp(a.spread[i], b.spread[i], fraction);
-    }
+    for (std::size_t i = 0; i < level.size(); ++i)
+        level[i] = std::lerp(a[i], b[i], fraction);
 }

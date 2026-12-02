@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(VocalStack VERSION 1.16.4 LANGUAGES C CXX)
+project(VocalStack VERSION 1.16.5 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
@@ -64,11 +64,11 @@ if(VOCALSTACK_BUILD_PLUGIN)
         assets/OxaniumMedium.ttf
         assets/OxaniumSemiBold.ttf)
     target_link_libraries(VocalStack PUBLIC VocalStackFonts)
-    target_sources(VocalStack PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/MeterPanel.cpp)
+    target_sources(VocalStack PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/MeterPanel.cpp src/SpatialEqView.cpp src/SpatialEqResponse.cpp)
     target_compile_definitions(VocalStack PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0)
     target_link_libraries(VocalStack PRIVATE
-        vocalstack_dsp juce::juce_audio_processors juce::juce_recommended_config_flags)
+        vocalstack_dsp juce::juce_audio_processors juce::juce_opengl juce::juce_dsp juce::juce_recommended_config_flags)
     include(cmake/PatchVst3Activation.cmake)
     include(cmake/PatchVst3SpatialEq.cmake)
     clap_juce_extensions_plugin(TARGET VocalStack
@@ -87,7 +87,8 @@ endif()
 if(VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW)
     juce_add_gui_app(SpatialEqPreview PRODUCT_NAME "SpatialEqPreview")
     target_sources(SpatialEqPreview PRIVATE
-        tools/SpatialEqPreview.cpp tools/SpatialEqPreviewAudio.cpp src/SpatialEqView.cpp)
+        tools/SpatialEqPreview.cpp tools/SpatialEqPreviewAudio.cpp src/SpatialEqResponse.cpp
+        src/SpatialEqView.cpp src/SpatialEq.cpp)
     target_include_directories(SpatialEqPreview PRIVATE src)
     target_compile_definitions(SpatialEqPreview PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries(SpatialEqPreview PRIVATE

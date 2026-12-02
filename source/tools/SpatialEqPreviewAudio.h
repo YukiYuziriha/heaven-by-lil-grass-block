@@ -15,17 +15,12 @@ public:
     // Optionally takes a single file path; otherwise searches the user's Music folder.
     bool load(const juce::String& commandLine);
     bool isLoaded() const;
-    void sample(double elapsedSeconds, SpatialEqView::Samples& level);
-    // Spread is the first stereo pair's side-energy share on the same log bins as level.
-    void sample(double elapsedSeconds, SpatialEqView::Samples& level, SpatialEqView::Samples& spread);
+    double getSampleRate() const { return sampleRate; } // Zero when no file was decoded.
+    void sample(double elapsedSeconds, SpatialEqView::Samples& level) const;
 
 private:
-    struct Frame {
-        SpatialEqView::Samples level{};
-        SpatialEqView::Samples spread{};
-    };
-
     void analyze(const juce::AudioBuffer<float>& audio, double rate, double duration);
-    std::vector<Frame> frames;
+    std::vector<SpatialEqView::Samples> frames;
+    double sampleRate = 0.0;
     double loopSeconds = 0.0;
 };

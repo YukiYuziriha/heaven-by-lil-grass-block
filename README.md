@@ -6,7 +6,7 @@
 
 HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn one take into **up to eight generated voices plus an independent Lead**, shape each branch, and bring it all back together in a modular effects graph. Stack, Routing and FX Only are three views of the same patch. The editor reopens in the last selected view. Each view remembers its own window size: Stack and FX Only resize vertically, and Routing can resize both ways without going smaller than Stack.
 
-[Download the latest release](https://github.com/YukiYuziriha/plug1/releases/latest) · [Install](#download--install) · [First patch](#first-patch) · [Routing](#routing-in-neon) · [Grass Block](#grass-block-theme)
+[Download the latest release](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/latest) · [Install](#download--install) · [First patch](#first-patch) · [Routing](#routing-in-neon) · [Grass Block](#grass-block-theme)
 
 ## Routing in Neon
 
@@ -30,7 +30,7 @@ Grass Block gives Stack pixel lettering and blocky textures without changing how
 
 - **Doubles and layered harmonies.** Shape pitch, fine detune, formant, gain, pan, delay and motion per generated voice, with independent Lead edits. Start clean or pick from [30 factory presets](docs/Factory-Presets.md).
 - **Parallel and multiband effects.** Give voices their own FX, split signals into two or three bands, and recombine branches with Dry/Wet mixers. Main Bus FX tabs edit the same nodes as Routing.
-- **3D EQ.** Eight bands with per-band Depth to shape stereo space without adding reported latency.
+- **3D EQ.** Eight bands with per-band Depth and an interactive 3D, Top, or Front view over the live input spectrum. The curves show each band’s settled direct EQ, not the spatial return or live dynamics. The Routing inspector can expand the graph into a resizable window.
 - **Auto Level.** Set a sustained RMS target for a vocal or bus, watch the gain correction, and blend it in with the shared Mix slider. No lookahead or added latency.
 - **Spectral crossbreeds.** Blend a donor’s spectrum into your vocal with Spectral Morph’s **MAIN** and **DONOR** inputs, Magnitude and Envelope modes, and donor Freeze. Feed it an internal branch or the raw mono/stereo host sidechain, independent of the Sidechain card.
 - **Recorded doubles.** [Blend a host sidechain into the Lead](docs/Getting-Started.md#blend-a-recorded-double-with-sidechain), raw or shaped independently with the Sidechain card.
@@ -38,7 +38,7 @@ Grass Block gives Stack pixel lettering and blocky textures without changing how
 
 ## Download & install
 
-Get the **Windows x64 ZIP**, **SHA256 checksums**, and **corresponding source** from the [latest GitHub release](https://github.com/YukiYuziriha/plug1/releases/latest). Extract the ZIP and install just the format your host supports:
+Get the **Windows x64 ZIP**, **SHA256 checksums**, and **corresponding source** from the [latest GitHub release](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/latest). Extract the ZIP and install just the format your host supports:
 
 | Format | What to copy | Install location |
 | --- | --- | --- |
@@ -54,7 +54,7 @@ Close hosts that have HEAVEN loaded before replacing it. Add the install locatio
 3. Use **+ FX** for main-bus effects. Open **FX Only** to work on just that rack, or open **Routing** to build per-voice, multiband or sidechain paths.
 4. Set the header **MIX** slider to blend the original input with the whole patch, trim **Output**, and save a preset.
 
-[Getting Started](docs/Getting-Started.md) · [Build from source](docs/Building.md) · [Report an issue](https://github.com/YukiYuziriha/plug1/issues)
+[Getting Started](docs/Getting-Started.md) · [Build from source](docs/Building.md) · [Report an issue](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/issues)
 
 ## License & credits
 

@@ -28,4 +28,4 @@ The full unrelated suites were not rerun for delivery. The earlier native deskto
 | CLAP | `9eaed440b10366d5ca26e521e82129b72a427378be83c87fdd4d1cd7030e97ba` |
 | VST3 | `10bc50b3faec11d3c85f61eba63ab56be15a14095c6747faf84b697aacc9b31f` |
 
-Matching binaries are tracked under `Windows-x64` and installed in the per-user Common CLAP/VST3 folders. Licensing and complete corresponding-source access accompany the [v1.11.1 release](https://github.com/YukiYuziriha/plug1/releases/tag/v1.11.1).
+Matching binaries are tracked under `Windows-x64` and installed in the per-user Common CLAP/VST3 folders. Licensing and complete corresponding-source access accompany the [v1.11.1 release](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/tag/v1.11.1).

@@ -1,8 +1,8 @@
 #include <juce_gui_basics/juce_gui_basics.h>
-#include "Equalizer.h"
 #include "FluidBackground.h"
 #include "SpatialEqView.h"
 #include "SpatialEqPreviewAudio.h"
+#include "SpatialEqResponse.h"
 
 // The standalone target does not depend on the plugin's generated font assets.
 #if __has_include(<BinaryData.h>)
@@ -18,23 +18,27 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
 namespace {
 constexpr double lowHz = 20.0;
 constexpr double highHz = 20000.0;
-constexpr double previewSampleRate = 48000.0;
+constexpr double fallbackSampleRate = 48000.0;
 constexpr int spectrumRefreshHz = 60;
 constexpr double defaultSliceSpacingPercent = 4.0;
-constexpr double gainLimit = 24.0;
+constexpr double gainLimit = 30.0;
 constexpr double minimumQ = 0.1;
-constexpr double maximumQ = 18.0;
-constexpr double defaultQ = 0.707;
+constexpr double maximumQ = 30.0;
+constexpr double defaultQ = vocalstack::SpatialEqBandSettings{}.q;
 constexpr double defaultDepthPercent = 0.0;
-constexpr std::size_t maxBands = vocalstack::EqualizerSettings{}.bands.size();
+constexpr std::size_t maxBands = vocalstack::SpatialEqSettings::bandCount;
+using Shape = vocalstack::SpatialEqShape;
+using Filter = vocalstack::SpatialEqBandSettings;
 
 using Samples = SpatialEqView::Samples;
+using CameraView = SpatialEqView::CameraView;
 using vocalstack::FluidBackground;
 
 #if SPATIAL_PREVIEW_SHARED_THEME
@@ -209,42 +213,37 @@ juce::Colour bandColour(std::size_t slot) {
     return accent.interpolatedWith(secondary, float(slot) / float(maxBands - 1));
 }
 
-constexpr std::array<const char*, vocalstack::Equalizer::modeNames.size()> modeLabels{
-    "Bell", "Low shelf 12 dB/oct", "High shelf 12 dB/oct",
-    "Low shelf 24 dB/oct", "High shelf 24 dB/oct",
-    "Low cut 6 dB/oct", "Low cut 12 dB/oct", "Low cut 24 dB/oct", "Low cut 48 dB/oct",
-    "High cut 6 dB/oct", "High cut 12 dB/oct", "High cut 24 dB/oct", "High cut 48 dB/oct", "Notch"};
+constexpr std::array shapes{
+    Shape::Bell, Shape::LowShelf, Shape::HighShelf, Shape::LowCut, Shape::HighCut, Shape::Notch, Shape::BandPass};
+constexpr std::array<const char*, shapes.size()> shapeLabels{
+    "Bell", "Low shelf", "High shelf", "Low cut", "High cut", "Notch", "Band pass"};
+constexpr std::array cutSlopes{6, 12, 18, 24, 36, 48, 72, 96};
 
-bool hasGain(int mode) { return mode <= 4; }
-bool hasQ(int mode) { return mode != 5 && mode != 9; }
+bool hasGain(Shape shape) { return shape == Shape::Bell || shape == Shape::LowShelf || shape == Shape::HighShelf; }
+bool isCut(Shape shape) { return shape == Shape::LowCut || shape == Shape::HighCut; }
+bool hasQ(const Filter& filter) { return !isCut(filter.shape) || filter.slopeDbPerOctave != 6; }
+double qMinimum(const Filter& filter) {
+    return filter.shape == Shape::Bell && filter.gainDb > 0.0f ? 0.5 : minimumQ;
+}
 
 struct BandState {
     std::size_t slot;
-    vocalstack::EqBandSettings filter;
-    double depthPercent = defaultDepthPercent;
+    Filter filter;
+    double depthPercent;
     SpatialEqView::Band plot;
+    SpatialEqResponse::Revision responseRevision = 0;
 
-    BandState(std::size_t bandSlot, float position, float gainDb)
-        : slot(bandSlot), filter{true, static_cast<float>(std::round(frequencyAt(position))),
-                                gainDb, static_cast<float>(defaultQ), 0} {
+    BandState(std::size_t bandSlot, float frequency, float gainDb, double depth)
+        : slot(bandSlot), depthPercent(depth) {
+        filter.active = true;
+        filter.frequency = frequency;
+        filter.gainDb = gainDb;
+        plot.position = positionAt(frequency);
         plot.colour = bandColour(slot);
         updateDepth();
-        updateResponse();
     }
 
     void updateDepth() { plot.depth = static_cast<float>(depthPercent / 100.0); }
-
-    void updateResponse() {
-        plot.position = positionAt(filter.frequency);
-        vocalstack::EqualizerSettings settings;
-        settings.bands.front() = filter;
-        for (std::size_t i = 0; i < plot.responseDb.size(); ++i) {
-            const auto hz = frequencyAt(double(i) / double(plot.responseDb.size() - 1));
-            // Evaluate the settled EQ8 response only. No filter instance processes audio.
-            const auto magnitude = vocalstack::Equalizer::frequencyResponse(hz, previewSampleRate, settings);
-            plot.responseDb[i] = static_cast<float>(20.0 * std::log10(std::max(1.0e-6, magnitude)));
-        }
-    }
 };
 
 void styleButton(juce::TextButton& button) {
@@ -258,7 +257,7 @@ void styleButton(juce::TextButton& button) {
 
 class BandControls final : public juce::Component {
 public:
-    enum Field { frequencyField, gainField, qField, depthField, modeField };
+    enum Field { frequencyField, gainField, qField, depthField, shapeField, slopeField };
     std::function<void(Field, double)> onEdit;
     std::function<void()> onRemove;
 
@@ -275,25 +274,23 @@ public:
         configureSlider(q, qField, "Q", minimumQ, maximumQ, 0.001, defaultQ, {}, 1.2);
         configureSlider(depth, depthField, "Depth", 0.0, 100.0, 1.0, defaultDepthPercent, " %");
 
-        mode.setName("Band filter mode");
-        mode.setTextWhenNothingSelected("Filter mode");
-        mode.setMouseClickGrabsKeyboardFocus(false);
-        mode.setColour(juce::ComboBox::backgroundColourId, inset);
-        mode.setColour(juce::ComboBox::outlineColourId, border);
-        mode.setColour(juce::ComboBox::textColourId, ink);
-        mode.setColour(juce::ComboBox::arrowColourId, secondary);
-        for (std::size_t i = 0; i < modeLabels.size(); ++i)
-            mode.addItem(modeLabels[i], static_cast<int>(i + 1));
-        mode.onChange = [this] {
-            if (onEdit && mode.getSelectedId() > 0)
-                onEdit(modeField, mode.getSelectedId() - 1);
-        };
-        addAndMakeVisible(mode);
+        configureChoice(shape, "Band shape", shapeField);
+        for (std::size_t i = 0; i < shapeLabels.size(); ++i)
+            shape.addItem(shapeLabels[i], static_cast<int>(i + 1));
+        configureChoice(slope, "Cut slope", slopeField);
+        for (std::size_t i = 0; i < cutSlopes.size(); ++i)
+            slope.addItem(juce::String(cutSlopes[i]) + " dB/oct", static_cast<int>(i + 1));
 
         styleButton(remove);
         remove.setTooltip("Remove the selected band");
         remove.onClick = [this] { if (onRemove) onRemove(); };
         addAndMakeVisible(remove);
+    }
+
+    void setFrequencyLimit(double maximum) {
+        frequency.setRange(lowHz, maximum, 1.0);
+        frequency.setSkewFactorFromMidPoint(std::sqrt(lowHz * maximum));
+        frequency.setDoubleClickReturnValue(true, std::min(1000.0, maximum));
     }
 
     void cancelEntry() {
@@ -305,7 +302,8 @@ public:
         const bool active = band != nullptr;
         for (auto* slider : sliders)
             slider->setVisible(active);
-        mode.setVisible(active);
+        shape.setVisible(active);
+        slope.setVisible(active && isCut(band->filter.shape));
         remove.setVisible(active);
         if (active) {
             title = "BAND " + juce::String(static_cast<int>(band->slot + 1));
@@ -316,11 +314,19 @@ public:
             }
             frequency.setValue(band->filter.frequency, juce::dontSendNotification);
             gain.setValue(band->filter.gainDb, juce::dontSendNotification);
+            const auto minQ = qMinimum(band->filter);
+            if (q.getMinimum() != minQ) {
+                q.setRange(minQ, maximumQ, 0.001);
+                q.setSkewFactorFromMidPoint(1.2);
+            }
             q.setValue(band->filter.q, juce::dontSendNotification);
             depth.setValue(band->depthPercent, juce::dontSendNotification);
-            mode.setSelectedId(band->filter.mode + 1, juce::dontSendNotification);
-            gain.setEnabled(hasGain(band->filter.mode));
-            q.setEnabled(hasQ(band->filter.mode));
+            shape.setSelectedId(static_cast<int>(std::find(shapes.begin(), shapes.end(), band->filter.shape)
+                                                 - shapes.begin()) + 1, juce::dontSendNotification);
+            slope.setSelectedId(static_cast<int>(std::find(cutSlopes.begin(), cutSlopes.end(), band->filter.slopeDbPerOctave)
+                                                 - cutSlopes.begin()) + 1, juce::dontSendNotification);
+            gain.setEnabled(hasGain(band->filter.shape));
+            q.setEnabled(hasQ(band->filter));
         } else {
             title = "NO BAND SELECTED";
             colour = muted;
@@ -337,7 +343,7 @@ public:
         g.fillRect(area.withWidth(2));
         const auto header = area.reduced(padding, 0).withTrimmedTop(8);
         drawLabel(g, title, header.withHeight(20), colour, 13.0f, juce::Font::bold);
-        if (!mode.isVisible()) {
+        if (!shape.isVisible()) {
             drawLabel(g, "Click the graph, an empty slot, or Add band to begin.",
                       header.withTrimmedTop(24).withHeight(22), muted, 12.0f);
             return;
@@ -351,9 +357,11 @@ public:
     void resized() override {
         auto area = getLocalBounds().reduced(padding, 8);
         auto actions = area.removeFromLeft(198).withTrimmedTop(24).withTrimmedRight(8);
-        mode.setBounds(actions.removeFromTop(26));
+        shape.setBounds(actions.removeFromTop(26));
         actions.removeFromTop(5);
-        remove.setBounds(actions.removeFromTop(26).withWidth(86));
+        auto secondRow = actions.removeFromTop(26);
+        remove.setBounds(secondRow.removeFromLeft(86));
+        slope.setBounds(secondRow.withTrimmedLeft(6));
         const auto cellWidth = juce::jmin(82, area.getWidth() / static_cast<int>(sliders.size()));
         area = area.withSizeKeepingCentre(cellWidth * static_cast<int>(sliders.size()), area.getHeight());
         for (auto* slider : sliders)
@@ -361,6 +369,20 @@ public:
     }
 
 private:
+    void configureChoice(juce::ComboBox& choice, const juce::String& name, Field field) {
+        choice.setName(name);
+        choice.setMouseClickGrabsKeyboardFocus(false);
+        choice.setColour(juce::ComboBox::backgroundColourId, inset);
+        choice.setColour(juce::ComboBox::outlineColourId, border);
+        choice.setColour(juce::ComboBox::textColourId, ink);
+        choice.setColour(juce::ComboBox::arrowColourId, secondary);
+        choice.onChange = [this, &choice, field] {
+            if (onEdit && choice.getSelectedId() > 0)
+                onEdit(field, choice.getSelectedId() - 1);
+        };
+        addAndMakeVisible(choice);
+    }
+
     void configureSlider(juce::Slider& slider, Field field, const juce::String& titleText, double minimum,
                          double maximum, double step, double defaultValue, const juce::String& suffix,
                          double skewCentre = 0.0) {
@@ -388,7 +410,7 @@ private:
     FluidBackground material;
     juce::String title;
     juce::Colour colour = muted;
-    juce::ComboBox mode;
+    juce::ComboBox shape, slope;
     ActionButton remove{"Remove"};
     juce::Slider frequency, gain, q, depth;
     const std::array<juce::Slider*, 4> sliders{{&frequency, &gain, &q, &depth}};
@@ -409,7 +431,17 @@ public:
         view.setName("Spatial EQ response and input spectrum");
         view.setMouseClickGrabsKeyboardFocus(false);
         view.setPalette(inset, border.interpolatedWith(muted, 0.25f), secondary);
+        // Use the blue Neon sidechain control accent, not the mint secondary accent.
+        view.setBandDepthColours(accent, juce::Colour(0xff63dfff));
         addAndMakeVisible(view);
+        for (auto& control : cameraButtons) {
+            styleButton(control.button);
+            control.button.setColour(juce::TextButton::textColourOnId, accent);
+            control.button.onClick = [this, camera = control.camera] { view.setCameraView(camera); };
+            addAndMakeVisible(control.button);
+        }
+        view.onCameraViewChanged = [this](CameraView camera) { updateCameraButtons(camera); };
+        updateCameraButtons(CameraView::threeD);
 
         bands.reserve(maxBands);
         plotBands.reserve(maxBands);
@@ -418,7 +450,9 @@ public:
             [this](std::size_t index) { selectBand(index); },
             [this](std::size_t index) { removeBand(index); },
             [this](std::size_t index, float position, float gainDb) { moveBand(index, position, gainDb); },
-            [this](std::size_t index, float delta) { adjustQ(index, delta); }
+            [this](std::size_t index, float delta) { adjustQ(index, delta); },
+            [this](std::size_t index, float position) { moveBand(index, position); },
+            [this](float position, float gainDb, float depth) { addBand(position, gainDb, 100.0 * depth); }
         });
         bandControls.onEdit = [this](BandControls::Field field, double value) { editSelected(field, value); };
         bandControls.onRemove = [this] {
@@ -442,6 +476,20 @@ public:
         styleButton(addButton);
         addButton.onClick = [this] { addBand(defaultBandPosition(), 0.0f); };
         addAndMakeVisible(addButton);
+        audio.load(commandLine);
+        const auto decodedRate = audio.getSampleRate();
+        const auto responseRate = decodedRate >= 1000.0 && decodedRate <= 768000.0
+            ? decodedRate : fallbackSampleRate; // Same fallback as SpatialEq::prepare.
+        maximumFrequency = std::floor(std::min(highHz, 0.475 * responseRate));
+        bandControls.setFrequencyLimit(maximumFrequency);
+        response = std::make_unique<SpatialEqResponse>(responseRate, lowHz, highHz,
+            [this](std::size_t slot, SpatialEqResponse::Revision revision, const Samples& samples) {
+                const auto index = indexForSlot(slot);
+                if (index < bands.size() && bands[index].responseRevision == revision) {
+                    bands[index].plot.responseDb = samples;
+                    publishBands();
+                }
+            });
         addBand(defaultBandPosition(), 0.0f);
 
         sliceSpacing.setTitle("Outline spacing");
@@ -508,7 +556,6 @@ public:
         addChildComponent(referenceStyle);
         view.setReferenceStyle(referenceStyle.getToggleState());
 
-        audio.load(commandLine);
         pauseButton.setEnabled(audio.isLoaded());
         updateSpectrum();
         if (audio.isLoaded())
@@ -516,7 +563,9 @@ public:
     }
 
     ~PreviewContent() override {
+        response.reset();
         stopTimer();
+        view.onCameraViewChanged = {};
         setLookAndFeel(nullptr);
     }
 
@@ -550,7 +599,8 @@ public:
         g.drawRect(viewFrame);
         auto plotBar = viewFrame.withHeight(30).reduced(10, 0);
         drawLabel(g, "SPATIAL RESPONSE / INPUT SPECTRUM", plotBar.removeFromLeft(264), ink, 13.0f, juce::Font::bold);
-        drawLabel(g, "Click to add  /  Drag to edit  /  Alt-wheel: Q  /  Middle-drag: orbit", plotBar, muted, 12.0f, juce::Font::plain,
+        plotBar.setRight(cameraButtons.front().button.getX() - 10);
+        drawLabel(g, "Click: add  /  Drag: edit  /  Alt-wheel: Q  /  Middle-drag: orbit", plotBar, muted, 12.0f, juce::Font::plain,
                   juce::Justification::centredRight);
 
         g.setColour(panel);
@@ -566,7 +616,7 @@ public:
                   muted, 12.0f, juce::Font::plain, juce::Justification::centredRight);
         auto footer = footerRow;
         drawLabel(g, "STANDALONE PREVIEW", footer.removeFromLeft(160), muted, 12.0f, juce::Font::bold);
-        drawLabel(g, "Response only  /  No audio output", footer, muted, 12.0f, juce::Font::plain,
+        drawLabel(g, "Measured direct response (Depth 0, dynamics off)  /  No audio output", footer, muted, 12.0f, juce::Font::plain,
                   juce::Justification::centredRight);
     }
 
@@ -589,6 +639,11 @@ public:
         area.removeFromBottom(6);
         viewFrame = area;
         view.setBounds(viewFrame.reduced(4).withTrimmedTop(26));
+        auto cameraRow = viewFrame.withHeight(30).reduced(10, 4);
+        for (auto it = cameraButtons.rbegin(); it != cameraButtons.rend(); ++it) {
+            it->button.setBounds(cameraRow.removeFromRight(cameraButtonWidth));
+            cameraRow.removeFromRight(cameraButtonGap);
+        }
 
         auto actions = header.reduced(10, 0).withTrimmedTop(8).withHeight(24);
         optionsButton.setBounds(actions.removeFromRight(76));
@@ -602,6 +657,14 @@ public:
     }
 
 private:
+    void updateCameraButtons(CameraView camera) {
+        for (auto& control : cameraButtons) {
+            const auto selected = control.camera == camera;
+            control.button.setToggleState(selected, juce::dontSendNotification);
+            control.button.setColour(juce::ComboBox::outlineColourId, selected ? accent : border);
+        }
+    }
+
     std::size_t indexForSlot(std::size_t slot) const {
         const auto it = std::find_if(bands.begin(), bands.end(), [slot](const auto& band) { return band.slot == slot; });
         return static_cast<std::size_t>(it - bands.begin());
@@ -644,10 +707,10 @@ private:
 
     float defaultBandPosition() const {
         if (bands.empty())
-            return positionAt(1000.0);
+            return positionAt(std::min(1000.0, maximumFrequency));
         // Button-created bands start in the widest free log-frequency gap.
         std::array<float, maxBands + 2> positions{};
-        positions[bands.size() + 1] = 1.0f;
+        positions[bands.size() + 1] = positionAt(maximumFrequency);
         for (std::size_t i = 0; i < bands.size(); ++i)
             positions[i + 1] = bands[i].plot.position;
         std::sort(positions.begin(), positions.begin() + static_cast<std::ptrdiff_t>(bands.size() + 2));
@@ -666,19 +729,28 @@ private:
         return static_cast<float>(std::round(std::clamp(double(gainDb), -gainLimit, gainLimit) * 10.0) / 10.0);
     }
 
-    void addBand(float position, float gainDb) {
+    float snappedFrequency(float position) const {
+        return static_cast<float>(std::min(maximumFrequency, std::round(frequencyAt(position))));
+    }
+
+    void requestResponse(BandState& band) {
+        band.responseRevision = response->request(band.slot, band.filter);
+    }
+
+    void addBand(float position, float gainDb, double depthPercent = defaultDepthPercent) {
         for (std::size_t slot = 0; slot < maxBands; ++slot) {
             if (indexForSlot(slot) == bands.size()) {
-                addBandAtSlot(slot, position, gainDb);
+                addBandAtSlot(slot, position, gainDb, depthPercent);
                 return;
             }
         }
     }
 
-    void addBandAtSlot(std::size_t slot, float position, float gainDb) {
-        if (!std::isfinite(position) || !std::isfinite(gainDb))
+    void addBandAtSlot(std::size_t slot, float position, float gainDb, double depthPercent = defaultDepthPercent) {
+        if (!std::isfinite(position) || !std::isfinite(gainDb) || !std::isfinite(depthPercent))
             return;
-        bands.emplace_back(slot, position, snappedGain(gainDb));
+        bands.emplace_back(slot, snappedFrequency(position), snappedGain(gainDb), depthPercent);
+        requestResponse(bands.back());
         bandControls.cancelEntry();
         selectedBand = static_cast<int>(bands.size() - 1);
         publishBands();
@@ -689,6 +761,7 @@ private:
         if (index >= bands.size())
             return;
         bandControls.cancelEntry();
+        response->discard(bands[index].slot);
         bands.erase(bands.begin() + static_cast<std::ptrdiff_t>(index));
         if (selectedBand == static_cast<int>(index))
             selectedBand = bands.empty() ? -1 : static_cast<int>(std::min(index, bands.size() - 1));
@@ -705,19 +778,17 @@ private:
         updateSelection();
     }
 
-    void moveBand(std::size_t index, float position, float gainDb) {
-        if (index >= bands.size() || !std::isfinite(position) || !std::isfinite(gainDb))
+    void moveBand(std::size_t index, float position, std::optional<float> gainDb = {}) {
+        if (index >= bands.size() || !std::isfinite(position) || (gainDb && !std::isfinite(*gainDb)))
             return;
         selectBand(index);
         auto& band = bands[index];
-        band.filter.frequency = static_cast<float>(std::round(frequencyAt(position)));
-        // The graph handle follows the curve at its centre frequency. Shelves
-        // are at half the requested plateau gain there; cuts and notch have no gain.
-        if (hasGain(band.filter.mode))
-            band.filter.gainDb = snappedGain(band.filter.mode == 0 ? gainDb : 2.0f * gainDb);
-        band.updateResponse();
-        bandControls.showBand(&band);
-        publishBands();
+        auto filter = band.filter;
+        filter.frequency = snappedFrequency(position);
+        // Shelf handles represent centre gain (half the shelf gain in dB).
+        if (gainDb && hasGain(filter.shape))
+            filter.gainDb = snappedGain(filter.shape == Shape::Bell ? *gainDb : 2.0f * *gainDb);
+        updateFilter(band, filter);
     }
 
     void adjustQ(std::size_t index, float delta) {
@@ -725,34 +796,47 @@ private:
             return;
         selectBand(index);
         auto& band = bands[index];
-        if (!hasQ(band.filter.mode))
+        auto filter = band.filter;
+        if (!hasQ(filter))
             return;
-        const auto q = std::clamp(band.filter.q * std::exp(2.0 * double(delta)), minimumQ, maximumQ);
-        band.filter.q = static_cast<float>(std::round(q * 1000.0) / 1000.0);
-        band.updateResponse();
-        bandControls.showBand(&band);
-        publishBands();
+        const auto q = std::clamp(filter.q * std::exp(2.0 * double(delta)), qMinimum(filter), maximumQ);
+        filter.q = static_cast<float>(std::round(q * 1000.0) / 1000.0);
+        updateFilter(band, filter);
     }
 
     void editSelected(BandControls::Field field, double value) {
         if (selectedBand < 0 || !std::isfinite(value))
             return;
         auto& band = bands[static_cast<std::size_t>(selectedBand)];
+        auto filter = band.filter;
         switch (field) {
-            case BandControls::frequencyField: band.filter.frequency = static_cast<float>(value); break;
-            case BandControls::gainField: band.filter.gainDb = static_cast<float>(value); break;
-            case BandControls::qField: band.filter.q = static_cast<float>(value); break;
-            case BandControls::depthField: band.depthPercent = value; break;
-            case BandControls::modeField:
-                band.filter.mode = static_cast<int>(value);
-                bandControls.showBand(&band);
-                break;
+            case BandControls::frequencyField: filter.frequency = static_cast<float>(value); break;
+            case BandControls::gainField: filter.gainDb = static_cast<float>(value); break;
+            case BandControls::qField: filter.q = static_cast<float>(value); break;
+            case BandControls::shapeField: filter.shape = shapes[static_cast<std::size_t>(value)]; break;
+            case BandControls::slopeField: filter.slopeDbPerOctave = cutSlopes[static_cast<std::size_t>(value)]; break;
+            case BandControls::depthField:
+                band.depthPercent = value;
+                band.updateDepth();
+                publishBands();
+                return;
         }
-        if (field == BandControls::depthField)
-            band.updateDepth();
-        else
-            band.updateResponse();
-        publishBands();
+        updateFilter(band, filter);
+    }
+
+    void updateFilter(BandState& band, Filter filter) {
+        filter.q = std::max(filter.q, static_cast<float>(qMinimum(filter)));
+        const bool positionChanged = filter.frequency != band.filter.frequency;
+        if (!positionChanged && filter.gainDb == band.filter.gainDb && filter.q == band.filter.q
+            && filter.shape == band.filter.shape && filter.slopeDbPerOctave == band.filter.slopeDbPerOctave)
+            return;
+        band.filter = filter;
+        bandControls.showBand(&band);
+        if (positionChanged) {
+            band.plot.position = positionAt(filter.frequency);
+            publishBands();
+        }
+        requestResponse(band);
     }
 
     void startSpectrumClock() {
@@ -768,17 +852,28 @@ private:
     }
 
     void updateSpectrum() {
-        Samples level{}, spread{};
-        if (audio.isLoaded())
-            audio.sample(elapsed, level, spread);
-        view.setSpectrum(level, spread);
+        Samples level{};
+        audio.sample(elapsed, level);
+        view.setSpectrum(level, Samples{});
     }
 
     static constexpr int margin = 18;
+    static constexpr int cameraButtonWidth = 52;
+    static constexpr int cameraButtonGap = 4;
     PreviewStyle style;
     FluidBackground canvasMaterial, headerMaterial;
     SpatialEqPreviewAudio audio;
+    double maximumFrequency = highHz;
     SpatialEqView view;
+    struct CameraButton {
+        CameraView camera;
+        ActionButton button;
+    };
+    std::array<CameraButton, 3> cameraButtons{{
+        {CameraView::threeD, ActionButton{"3D"}},
+        {CameraView::top, ActionButton{"Top"}},
+        {CameraView::front, ActionButton{"Front"}}
+    }};
     BandControls bandControls;
     std::array<ActionButton, maxBands> chips;
     std::vector<BandState> bands;
@@ -792,6 +887,7 @@ private:
     juce::ToggleButton referenceStyle{"Reference-style 3D"};
     juce::Rectangle<int> header, viewFrame, temporalRow, bandHeading, footerRow, inputStatus;
     double elapsed = 0.0, lastTick = 0.0;
+    std::unique_ptr<SpatialEqResponse> response;
 };
 
 const juce::Displays::Display* preferredDisplay() {
