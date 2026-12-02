@@ -6,6 +6,7 @@
 #include "ProcessorRoutingState.h"
 #include "ToneProcessorTests.h"
 #include "ToneUiTests.h"
+#include "GuiTestDisplay.h"
 #include "PresetTests.h"
 #include "CreativeIntegrationTests.h"
 #include "UtilityIntegrationTests.h"
@@ -829,6 +830,85 @@ void editorSkin(int theme) {
 #include "DryWetUiTests.h"
 #include "RoutingChunkyTests.h"
 
+#if JUCE_WINDOWS
+void spatialEqNativeClipping() {
+    using namespace vocalstack;
+    guiTestDisplay::enumerate();
+    auto owner = std::make_unique<Processor>();
+    ToneEffectPanel panel(*owner, 1, NodeType::spatialEq, true);
+    panel.setInspectorLayout(true);
+    panel.setSize(400, 640);
+    auto* plot = toneUiTests::find<SpatialEqView>(panel, [](auto&) { return true; });
+    expect(plot && !plot->getBounds().isEmpty(), "Missing Spatial EQ plot");
+    juce::Component fixture;
+    juce::Viewport viewport;
+    fixture.addAndMakeVisible(viewport);
+    fixture.setSize(460, 420);
+    viewport.setBounds(20, 32, 422, 300);
+    viewport.setScrollBarsShown(true, false);
+    viewport.setViewedComponent(&panel, false);
+    guiTestDisplay::attach(fixture);
+    const auto peer = static_cast<HWND>(fixture.getWindowHandle());
+
+    const auto poll = [](auto&& ready) {
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 2500.0;
+        do {
+            MSG msg;
+            while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessage(&msg);
+            }
+            juce::Timer::callPendingTimersSynchronously();
+            if (ready()) return true;
+            juce::Thread::sleep(5);
+        } while (juce::Time::getMillisecondCounterHiRes() < deadline);
+        return false;
+    };
+    HWND surface = nullptr;
+    expect(poll([&] {
+        surface = GetWindow(peer, GW_CHILD);
+        return surface && IsWindowVisible(surface);
+    }), "No visible native WGL surface");
+    expect(GetWindow(surface, GW_HWNDNEXT) == nullptr, "Fixture has more than one child HWND");
+    RECT original{};
+    expect(GetWindowRect(surface, &original) != 0, "Cannot read WGL bounds");
+    const int height = original.bottom - original.top;
+    expect(height > 0, "WGL drawable is empty");
+    const auto region = [&] {
+        const auto clip = CreateRectRgn(0, 0, 0, 0);
+        expect(clip != nullptr, "Cannot allocate test region");
+        const int type = GetWindowRgn(surface, clip);
+        RECT box{};
+        if (type != ERROR) GetRgnBox(clip, &box);
+        DeleteObject(clip);
+        return std::pair{type, box};
+    };
+    expect(region().first == ERROR, "Fully visible drawable was clipped");
+
+    // Shrink only an ancestor; the plot's own position and dimensions stay fixed.
+    const auto plotInViewport = viewport.getLocalArea(plot, plot->getLocalBounds());
+    viewport.setSize(viewport.getWidth(), plotInViewport.getCentreY());
+    expect(poll([&] {
+        const auto [type, box] = region();
+        return type == SIMPLEREGION && box.top == 0 && std::abs(box.bottom - height / 2) <= 2;
+    }), "Ancestor resize failed to clip the WGL surface at its bottom");
+    RECT unchanged{};
+    expect(GetWindowRect(surface, &unchanged) && EqualRect(&original, &unchanged),
+           "Ancestor clip resized or moved the WGL drawable");
+
+    viewport.setSize(viewport.getWidth(), 300);
+    viewport.setViewPosition(0, plotInViewport.getY() + 25);
+    expect(poll([&] {
+        const auto [type, box] = region();
+        return type == SIMPLEREGION && box.top > 0 && box.bottom == height;
+    }), "Partial scroll did not clip the WGL surface at the top");
+    viewport.setViewPosition(0, plotInViewport.getBottom() + 8);
+    expect(poll([&] { return region().first == NULLREGION; }), "Fully scrolled-away OpenGL surface still covers the editor");
+    viewport.setViewPosition(0, 0);
+    expect(poll([&] { return region().first == ERROR; }), "Returning to the plot failed to clear the native clip");
+}
+#endif
+
 void deviceEditor() { editorSkin(0); }
 void neonEditor() { editorSkin(1); }
 void spectralEditor() { editorSkin(2); }
@@ -1041,6 +1121,10 @@ int main(int argc, char** argv) {
         {"Fixed FX automation slots", fxAutomationRegression},
         {"3D EQ parameters, recall and rendered automation", vocalstack::toneProcessorTests::spatialEq},
         {"3D EQ selected-band controls (offscreen)", vocalstack::toneUiTests::spatialEq},
+        {"3D EQ Routing and full-width layout (offscreen)", vocalstack::toneUiTests::spatialEqLayout},
+       #if JUCE_WINDOWS
+        {"3D EQ native viewport clipping", spatialEqNativeClipping},
+       #endif
         {"3D EQ and Auto Level mixed graph state", vocalstack::toneProcessorTests::spatialEqAndAutoLevelRecall},
         {"3D EQ signed audio through HEAVEN", vocalstack::toneProcessorTests::spatialEqSignedAudio},
         {"3D EQ filter shapes and slopes", vocalstack::toneProcessorTests::spatialEqShapesAndSlopes},

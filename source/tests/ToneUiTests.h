@@ -791,6 +791,73 @@ inline void run() {
     std::cout << "Tone UI tests passed (both skins; graph gestures, calibrated FFT, static curves, live monitors, source pins and history).\n";
 }
 
+inline void spatialEqLayout() {
+    auto owner = std::make_unique<Processor>();
+    struct Layout {
+        bool routing;
+        int width, height, maxGraphHeight;
+    };
+    constexpr std::array layouts{
+        Layout{true, 220, 280, 170}, Layout{true, 400, 280, 170},
+        Layout{false, 260, 420, 360}, Layout{false, 860, 420, 360},
+    };
+    // No desktop peer: these assertions cover component layout, not native GL clipping.
+    for (auto theme : {Theme::device, Theme::neon, Theme::spectral, Theme::grass}) {
+        for (const auto& layout : layouts) {
+            ToneEffectPanel panel(*owner, 1, NodeType::spatialEq, layout.routing);
+            panel.getProperties().set(vocalstackThemeProperty, int(theme));
+            panel.setNeon(theme == Theme::neon);
+            panel.setInspectorLayout(layout.routing);
+            panel.setSize(layout.width, layout.height);
+            const auto context = juce::String(layout.routing ? "Routing" : "full-width")
+                + " 3D EQ, width " + juce::String(layout.width) + ", theme " + juce::String(int(theme)) + ": ";
+            auto* view = find<juce::Viewport>(panel, [](auto&) { return true; });
+            require(view && view->getViewedComponent(), context + "missing scroll content");
+            auto& content = *view->getViewedComponent();
+            const auto boundsOf = [&](const juce::Component& component, const juce::String& name) {
+                const auto bounds = content.getLocalArea(&component, component.getLocalBounds());
+                require(component.isVisible() && !bounds.isEmpty() && content.getLocalBounds().contains(bounds),
+                        context + name + " is hidden, empty, or outside content: " + bounds.toString());
+                return bounds;
+            };
+
+            auto* graph = find<SpatialEqView>(content, [](auto&) { return true; });
+            auto* heading = find<juce::Label>(content, [](auto& label) { return label.getText() == "3D EQ"; });
+            require(graph && heading, context + "missing graph or heading");
+            const auto plot = boundsOf(*graph, "graph");
+            require(plot.getHeight() <= layout.maxGraphHeight,
+                    context + "graph height " + juce::String(plot.getHeight())
+                        + " exceeds " + juce::String(layout.maxGraphHeight));
+
+            auto* expand = find<juce::Button>(content, [](auto& b) { return b.getButtonText() == "Expand"; });
+            require((expand && expand->isVisible()) == layout.routing, context + "Expand must be visible only in Routing");
+            std::vector<juce::Rectangle<int>> occupied{plot, boundsOf(*heading, "heading")};
+            require(!occupied[0].intersects(occupied[1]), context + "graph overlaps heading");
+            const auto checkDisjoint = [&](const juce::Component& component, const juce::String& name) {
+                const auto bounds = boundsOf(component, name);
+                for (const auto& other : occupied)
+                    require(!bounds.intersects(other), context + name + " overlaps graph or another header control");
+                occupied.push_back(bounds);
+            };
+            if (layout.routing) checkDisjoint(*expand, "Expand");
+            for (const auto* camera : {"3D", "Top", "Front"})
+                checkDisjoint(button(content, camera), camera);
+
+            for (const auto field : {processorRouting::spatialFrequency, processorRouting::spatialGain,
+                                     processorRouting::spatialQ, processorRouting::spatialDepth}) {
+                const auto id = spatialEqBandParameterId(1, 0, field);
+                auto& controlSlider = slider(content, id);
+                auto* knob = controlSlider.findParentComponentOfClass<toneui::Control>();
+                require(knob != nullptr, context + "missing knob wrapper for " + id);
+                const auto bounds = boundsOf(*knob, id);
+                require(bounds.getY() >= plot.getBottom(), context + id + " is not below the graph");
+                view->setViewPosition(0, bounds.getY());
+                require(view->getViewArea().contains(bounds), context + id + " cannot be fully reached by vertical scrolling");
+            }
+        }
+    }
+}
+
 inline void spatialEq() {
     auto owner = std::make_unique<Processor>();
     for (bool neon : {false, true}) {
@@ -854,7 +921,10 @@ inline void spatialEq() {
             for (size_t band = 0; band < 8; ++band) {
                 const auto name = "Select EQ band " + juce::String(int(band + 1));
                 auto* button = find<juce::TextButton>(panel, [&](auto& b) { return b.getName() == name; });
-                require(button && button->onClick && !button->getBounds().isEmpty(), "Missing 3D EQ band selector");
+                const auto context = name + " at width " + juce::String(width);
+                require(button != nullptr, context + " not found");
+                require(bool(button->onClick), context + " has no action");
+                require(!button->getBounds().isEmpty(), context + " has empty bounds " + button->getBounds().toString());
                 button->onClick();
                 const auto id = spatialEqBandParameterId(1, band, processorRouting::spatialDepth);
                 auto& depth = slider(panel, id);

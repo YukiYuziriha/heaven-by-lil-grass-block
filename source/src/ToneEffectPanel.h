@@ -216,8 +216,8 @@ private:
     }
     int spatialPlotHeight(int width) const noexcept {
         if (expandedView) return 300;
-        if (inspectorLayout) return juce::jlimit(160, 210, width * 5 / 8);
-        return juce::jlimit(220, 520, width * 5 / 9);
+        if (inspectorLayout) return juce::jlimit(112, 156, width * 2 / 5);
+        return juce::jlimit(160, 300, width * 2 / 5);
     }
     bool inspectorLayout = false;
     std::unique_ptr<toneui::Control> mix;
@@ -276,11 +276,11 @@ private:
             actions.removeFromLeft(2);
             remove.setBounds(actions.removeFromLeft(64));
             area.removeFromTop(2);
+            knobGrid();
             mode.setBounds(area.removeFromTop(29));
             area.removeFromTop(2);
             slope.setBounds(area.removeFromTop(29));
             area.removeFromTop(2);
-            knobGrid();
             auto dynamicsRow = area.removeFromTop(29);
             dynamicsLabel.setBounds(dynamicsRow.removeFromLeft(juce::jmin(128, dynamicsRow.getWidth() / 2)));
             dynamicsMode.setBounds(dynamicsRow);
@@ -644,6 +644,7 @@ private:
         spatialView->setSpectrum(levels, {});
     }
     void setupSpatialEq() {
+        setupBandChips();
         spatialMonitor = std::make_unique<toneui::FxMonitorView>(owner, slot, true);
         spatialMonitor->setInterceptsMouseClicks(false, false);
         content.addAndMakeVisible(*spatialMonitor);

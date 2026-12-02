@@ -1,9 +1,10 @@
 # HEAVEN: licenses, corresponding source and build provenance
 
-This notice covers the **HEAVEN by lil grass block 1.16.5** branch build.
+This notice covers the **HEAVEN by lil grass block 1.16.6** branch build.
 See [Getting Started](../docs/Getting-Started.md) for plugin usage and
 [the 3D EQ integration plan](../docs/Spatial-EQ-UI-Integration-Plan.md) for the UI
-change and its verification scope. `BUILD-PROVENANCE.json` records the build
+change. In 1.16.6 the Windows OpenGL surface is clipped to its scroll
+container, and the shorter plot puts the main controls closer to the top. `BUILD-PROVENANCE.json` records the build
 and exact binary and source-input hashes.
 
 These CLAP/VST3 binaries combine GPLv3-covered Vocal Stack/Vital code with JUCE
@@ -21,10 +22,10 @@ repository and corresponding-source ZIP for build and license details.
 
 ## Release source and evidence
 
-When publishing a GitHub Release, name the release assets `HEAVEN-1.16.5-Windows-x64.zip`,
-`HEAVEN-1.16.5-corresponding-source.zip` and `SHA256SUMS.txt`. Corresponding
+When publishing a GitHub Release, name the release assets `HEAVEN-1.16.6-Windows-x64.zip`,
+`HEAVEN-1.16.6-corresponding-source.zip` and `SHA256SUMS.txt`. Corresponding
 source is offered at no extra charge under GPLv3/AGPLv3 section 6(d). The source
-archive root is `HEAVEN-1.16.5/`; other versions use their selected version.
+archive root is `HEAVEN-1.16.6/`; other versions use their selected version.
 
 The source ZIP includes the editable project, build/patch scripts, retained
 Vital subset, embedded fonts, licenses/notices, and complete pinned sources for
@@ -57,12 +58,12 @@ containing `0`. Use the actual build/log locations for your build.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Test-Release-Bundles.py
 ```
 
-After completing and validating the 1.16.5 Release build:
+After completing and validating the 1.16.6 Release build:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Refresh-Windows-Package.py --build-directory source/build --build-log source/build/release-build.log --build-exit-file source/build/release-build.exit --version 1.16.5
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Release-Assets.py --working-tree --version 1.16.5 --deps-cache source/build/_deps --output-directory source/build/publication-1.16.5
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Verify-Release-Assets.py --directory source/build/publication-1.16.5 --version 1.16.5
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Refresh-Windows-Package.py --build-directory source/build --build-log source/build/release-build.log --build-exit-file source/build/release-build.exit --version 1.16.6
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Release-Assets.py --working-tree --version 1.16.6 --deps-cache source/build/_deps --output-directory source/build/publication-1.16.6
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Verify-Release-Assets.py --directory source/build/publication-1.16.6 --version 1.16.6
 ```
 
 Refresh changes repository delivery files only, never installed plugins. It
@@ -78,7 +79,7 @@ documents; it includes the selected release validation document if present.
 Use a new output directory; existing ZIPs are not overwritten. Source-only export:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Corresponding-Source.py --working-tree --deps-cache source/build/_deps --output source/build/HEAVEN-1.16.5-corresponding-source.zip
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Corresponding-Source.py --working-tree --deps-cache source/build/_deps --output source/build/HEAVEN-1.16.6-corresponding-source.zip
 ```
 
 `--revision COMMIT` is available for an exact, independently established

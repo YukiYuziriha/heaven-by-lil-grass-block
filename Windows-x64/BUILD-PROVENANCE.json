@@ -1,13 +1,13 @@
 {
-  "base_commit_not_producing_revision": "1676c2fc1d9dfa224ede839529e767cc6b841e2e",
+  "base_commit_not_producing_revision": "577e32da4938b2bfb04b06ef8f54c9139c747f4b",
   "build_directory": "source/build",
   "build_exit_code": 0,
-  "build_log": "source/build/heaven-1165-build.utf8.log",
-  "build_log_sha256": "99d6c97fb81eee133f913e6ac73c4a0f6ed882e720fd89ded805e6dc9a5df480",
-  "observed_utc": "2026-12-02T10:34:15.859163+00:00",
+  "build_log": "source/build/heaven-1166-final-build.utf8.log",
+  "build_log_sha256": "5088c881103c108b1798632ed5022d8cc4934f5bb88371eff401ddf3bb9c2fe2",
+  "observed_utc": "2026-12-02T14:20:23.883878+00:00",
   "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "04c715b8ed6de2a82dc7a370505827e382df380bd2d26c4c23c9766dfdbf104b",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "26ce6399146587a43cd16a7ba5da9478081cf76180c0189d6bfc422e26ff8bd1"
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "e81ba37c7f8da3f481cfe90737352d494c5419c66379411b490a6589391e3f15",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "65f765414119f107b6f8aeceb35d9b5de85d25daf4bb7efbf9a85436122d177e"
   },
   "source_inputs_sha256": {
     "ThirdParty/CLAP-Helpers.txt": "da7cee3f00825d45db7cad8e0c65abf150faad60f4acb0ab46137887ba536abe",
@@ -51,7 +51,7 @@
     "ThirdParty/Vital/src/synthesis/framework/utils.h": "03ab20657db95414fe8f4710413921cd0af6bf9cc06dc081d9ec054c4c5ebd74",
     "ThirdParty/Vital/src/synthesis/lookups/lookup_table.h": "f9a517b8a4443722f3b48557ac2178a204cec1f4f910525e7e313d956e882de4",
     "ThirdParty/Vital/src/synthesis/lookups/memory.h": "a74ac243b4b1a6c2b114c203ef247eb018b9bef61eec7d30d28eaf4343935b97",
-    "source/CMakeLists.txt": "587249373476fd49613c2c99b120b026df61f355fa2575814f2b40b30709c9bd",
+    "source/CMakeLists.txt": "de1097b0f688cb9bef454d53e596e4b6e5dd049e21a7442f0ee1e1b49141dc8c",
     "source/assets/OxaniumMedium.ttf": "d0676de4894cd22591b4bb538dae5b8e06c44e0fb943300a7cff3945fe643689",
     "source/assets/OxaniumSemiBold.ttf": "e2d77ec4ee67b0152166adf5d6393360550a012c2066e0d4589053e14a733cdc",
     "source/assets/PixelifySans.ttf": "9ba86cd010a4de309d263ceff8e8044092c9db7efda869620cb9ff1c4389e8a5",
@@ -59,6 +59,7 @@
     "source/cmake/PatchClapGlitchClock.cmake": "f4c462a2a569614fa34345f33404e9e3d17d151164447a83adec4ea4f4c9f949",
     "source/cmake/PatchClapSidechain.cmake": "858610a9a40e777e1d1f08cc18bad19e3616d029a0a1a31834be59d1cf167619",
     "source/cmake/PatchClapTail.cmake": "e2984899d94e48a8eba9c36a58817944a2f4ddbcaf1e7afa6ac59d5d13fa4d00",
+    "source/cmake/PatchOpenGLWindowsClipping.cmake": "5dd04afdd1f90ca6c1fa7580887cefadd8fa12739bb321c916bba423a4437d83",
     "source/cmake/PatchVst3Activation.cmake": "d2d38d7ee261fa95e82c41074a0d044a3d34b058aa4618a39c3448e2f65fb450",
     "source/cmake/PatchVst3SpatialEq.cmake": "08051a7dbfcbb723dacd7746834532291fa4fb5280194a28b68b7551215eba40",
     "source/cmake/clap-ports.patch": "8bdd92d820494008774d64ce79b71372cf851dce2a55877f6e7f184ea928ce70",
@@ -107,7 +108,7 @@
     "source/src/SpectralMorph.h": "38c7aba399d853fb429b0b35703c7b4e8eb0314f8323e119dbb22825b4da0bf7",
     "source/src/SpectralMorphBridge.h": "04f82118810ff883bb8bbc3a9a52d3c914f8772304bacc8cc1bdd7c91c258506",
     "source/src/SpectralMorphVisual.h": "96841cf43fb378d7094549eddef33643d971cc6f57563ca5f25adbb9e1c8c2e6",
-    "source/src/ToneEffectPanel.h": "12acf246af3a2f773a71f8c5b3d3c539d74b119af4bd57915afb27d793d0e839",
+    "source/src/ToneEffectPanel.h": "9d1d9dc12b76d04a6943d9ca8dd7c6cea0cce43cc7e516a337df3533f3084527",
     "source/src/ToneEqGraph.h": "5420616da9440394e2d0067e17ed49f2ebcb01f928f5fc1bb91cbee43d673b7d",
     "source/src/UtilityEffectPanel.h": "151585d90081b022aa481a6454f378a9de65bec4aefff97d7871cf654f4ba158",
     "source/src/UtilityFilters.h": "fbe0571aab9f84218dc7bed3b0b8a7eae6946973488a7ed52c64db5690a467e7",
@@ -126,5 +127,5 @@
     "source/src/WetPinConnections.h": "3bec2e7ba70a73d3ac3da1d5b32e72c7bc2229f0956a05b38042e5c6b035cfe4"
   },
   "source_mode": "uncommitted-working-tree",
-  "version": "1.16.5"
+  "version": "1.16.6"
 }
