@@ -90,6 +90,23 @@ void reservedLanes() {
 }
 }
 
+void opticalThemeSizes() {
+    for (const auto flags : {juce::Font::plain, juce::Font::bold}) {
+        const auto ink = [](const juce::Font& f) {
+            return std::sqrt(typography::glyphInkHeight(f, "H0") * typography::glyphInkHeight(f, "x"));
+        };
+        for (float size : {11.5f, 12.5f, 16.f}) {
+            const auto reference = ink(themeFont(Theme::neon, size, flags));
+            check(reference > 0, "Neon ink reference must have a measurable outline");
+            for (auto skin : {Theme::device, Theme::spectral, Theme::grass}) {
+                const auto font = themeFont(skin, size, flags);
+                check(std::abs(ink(font) / reference - 1.f) < .035f,
+                      "Resolved skin glyph size must match Neon, not merely its line height");
+            }
+        }
+    }
+}
+
 int main() {
     // Font/metrics only: no plugin, Components, native windows or screenshots.
     juce::ScopedJuceInitialiser_GUI initialise;
@@ -97,6 +114,7 @@ int main() {
         heightPolicy();
         overloads();
         reservedLanes();
+        opticalThemeSizes();
         std::cout << "Typography: exact +2 font heights and reserved text lanes passed\n";
         return 0;
     } catch (const std::exception& error) {

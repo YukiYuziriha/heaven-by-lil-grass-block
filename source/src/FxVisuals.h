@@ -106,6 +106,12 @@ public:
             db[i] = std::max(-96.0f, std::max(next, db[i] - 2.0f));
         }
     }
+    float levelDbAt(double hz, double rate) const {
+        if (!(hz >= 0.0 && rate > 0.0 && hz <= rate * 0.5)) return -96.0f;
+        const double bin = hz * size / rate;
+        const size_t a = std::min(bins - 1, size_t(bin)), b = std::min(bins - 1, a + 1);
+        return db[a] + float(bin - double(a)) * (db[b] - db[a]);
+    }
     juce::Path path(juce::Rectangle<float> area, double rate) const {
         juce::Path p;
         const int steps = juce::jlimit(32, 1000, int(area.getWidth()));
@@ -113,9 +119,7 @@ public:
             const double hz = 20 * std::pow(1000.0, double(i) / steps);
             // Stop at Nyquist, rather than drawing fictitious high-frequency bins.
             if (hz > rate * 0.5) break;
-            const double bin = hz * size / rate;
-            const size_t a = std::min(bins - 1, size_t(bin)), b = std::min(bins - 1, a + 1);
-            const float level = db[a] + float(bin - double(a)) * (db[b] - db[a]);
+            const float level = levelDbAt(hz, rate);
             const float x = area.getX() + area.getWidth() * float(i) / float(steps);
             const float y = area.getBottom() - area.getHeight() * (juce::jlimit(-96.0f, 0.0f, level) + 96) / 96;
             if (i == 0) p.startNewSubPath(x, y); else p.lineTo(x, y);

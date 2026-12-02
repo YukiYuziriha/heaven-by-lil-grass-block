@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
+#include "AutoLevel.h"
 #include "UtilityTelemetry.h"
 
 namespace vocalstack {
@@ -20,6 +22,9 @@ struct FxMonitorFrame {
         size_t gainReductionHistoryUsed = 0, gainReductionHistoryBinSamples = 960;
         bool hasGainReduction = false;
         UtilityHistorySnapshot utilityHistory{};
+    // Latest controller state, before Mix and trim. For measured post-Mix gain
+    // and RMS, read utilityHistory instead of treating correction as reduction.
+    std::optional<AutoLevelSnapshot> autoLevel;
     // 20 ms stereo-union extrema and stereo power, before the slot Mix.
     struct HistoryBin {
         float inputMin = 0, inputMax = 0, wetMin = 0, wetMax = 0;
@@ -36,6 +41,9 @@ struct FxMonitorFrame {
     std::array<float, 3> bandRms{};
     float wetRms = 0; // Measured creative FX: processed wet signal before slot blend.
     bool hasWet = false;
+    // Left channel, sample-aligned with input[0]. Quantizer/hold output before LPF and Mix.
+    std::array<float, sampleCount> crusherHeldLeft{};
+    bool hasCrusherHold = false;
     double sampleRate = 48000;
     uint32_t nodeId = 0;
     int bandCount = 0, nodeKind = -1;
@@ -150,13 +158,16 @@ public:
                  const std::array<std::array<float, 2>, 3>& bands,
                                   bool hasWet = false, float wetL = 0, float wetR = 0,
                                   int nodeKind = -1, bool hasGainReduction = false,
-                                  UtilityDynamicsSnapshot utilityDynamics = {}, bool hasUtilityDynamics = false) noexcept {
+                                  UtilityDynamicsSnapshot utilityDynamics = {}, bool hasUtilityDynamics = false,
+                                  std::optional<float> crusherHeldLeft = {},
+                                  const std::optional<AutoLevelSnapshot>& autoLevel = std::nullopt) noexcept {
         if (slot >= slotCount) return;
         auto& s = (*slots)[slot];
         if (!s.enabled) return;
+        const bool hasCrusherHold = crusherHeldLeft && std::isfinite(*crusherHeldLeft);
         if (s.staging.nodeId != nodeId || s.staging.bandCount != bandCount || s.staging.hasWet != hasWet
                     || s.staging.nodeKind != nodeKind || s.staging.hasGainReduction != hasGainReduction
-                    || s.hasUtilityDynamics != hasUtilityDynamics) {
+                    || s.hasUtilityDynamics != hasUtilityDynamics || s.staging.hasCrusherHold != hasCrusherHold) {
             s.latest.store(0, std::memory_order_release);
             ++s.epoch;
             s.used = s.position = s.elapsed = 0;
@@ -165,10 +176,12 @@ public:
             s.staging.bandCount = bandCount;
         }
         s.staging.hasWet = hasWet;
+        s.staging.hasCrusherHold = hasCrusherHold;
         s.staging.nodeKind = nodeKind;
         s.staging.hasGainReduction = hasGainReduction;
         s.staging.gainReductionDb = hasGainReduction ? gainReduction(slot) : 0;
         s.hasUtilityDynamics = hasUtilityDynamics;
+        s.staging.autoLevel = autoLevel;
         if (hasGainReduction) {
             s.reductionPeak = std::max(s.reductionPeak, s.staging.gainReductionDb);
             if (++s.reductionSamples == historyInterval) {
@@ -199,6 +212,7 @@ public:
             }
         }
         const auto p = s.position;
+        if (hasCrusherHold) s.staging.crusherHeldLeft[p] = *crusherHeldLeft;
         s.staging.input[0][p] = inL; s.staging.input[1][p] = inR;
         s.staging.output[0][p] = outL; s.staging.output[1][p] = outR;
         for (size_t b = 0; b < 3; ++b)
@@ -265,6 +279,8 @@ private:
                 copy(s.staging.input[ch], frame.input[ch]);
                 copy(s.staging.output[ch], frame.output[ch]);
             }
+            frame.hasCrusherHold = s.staging.hasCrusherHold;
+            if (frame.hasCrusherHold) copy(s.staging.crusherHeldLeft, frame.crusherHeldLeft);
             for (size_t band = 0; band < 3; ++band) {
                 double power = 0;
                 for (auto x : s.powers[band]) power += x;
@@ -295,6 +311,7 @@ private:
                 frame.gainReductionHistory[FxMonitorFrame::gainReductionHistoryCount - s.reductionUsed + j] =
                     s.reductionHistory[(s.reductionPosition + FxMonitorFrame::gainReductionHistoryCount - s.reductionUsed + j) % FxMonitorFrame::gainReductionHistoryCount];
             frame.utilityHistory = s.hasUtilityDynamics ? s.utilityHistory.snapshot() : UtilityHistorySnapshot{};
+            frame.autoLevel = s.staging.autoLevel;
             frame.sampleRate = rate;
             frame.sequence = ++s.sequence;
             frame.epoch = s.epoch;

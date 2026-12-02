@@ -1,8 +1,11 @@
 #pragma once
 
+#include "VolumeMatch.h"
+
 #include "Chorale.h"
 #include "Waveshaper.h"
 #include "Equalizer.h"
+#include "SpatialEq.h"
 #include "Multiband.h"
 #include "FxMonitor.h"
 #include "CreativeEffects.h"
@@ -10,6 +13,7 @@
 #include "UtilityFilters.h"
 #include "SpectralMorph.h"
 #include "SpectralMorphBridge.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -27,7 +31,7 @@ namespace vocalstack {
 // an effect ID, type or wet owner creates fresh state. FX
 // with an internal Mix also restart when switching between native Mix and a
 // separately rendered wet endpoint.
-enum class NodeType : std::uint8_t { lead = 0, voice = 1, chorale = 2, sum = 3, mix = 4, output = 5, waveshaper = 6, equalizer = 7, crossover = 8, delay = 9, reverb = 10, compressor = 11, bitcrusher = 12, granular = 13, gain = 14, stereo = 15, gate = 16, xpFilter = 17, synthFilter = 18, splitter = 19, convolution = 20, saturator = 21, sidechain = 22, spectralMorph = 23, vocalGlitch = 24, sidechainBlend = 25, wetInput = 26, wetOutput = 27 };
+enum class NodeType : std::uint8_t { lead = 0, voice = 1, chorale = 2, sum = 3, mix = 4, output = 5, waveshaper = 6, equalizer = 7, crossover = 8, delay = 9, reverb = 10, compressor = 11, bitcrusher = 12, granular = 13, gain = 14, stereo = 15, gate = 16, xpFilter = 17, synthFilter = 18, splitter = 19, convolution = 20, saturator = 21, sidechain = 22, spectralMorph = 23, vocalGlitch = 24, sidechainBlend = 25, wetInput = 26, wetOutput = 27, spatialEq = 28, autoLevel = 29 };
 inline constexpr std::uint32_t sidechainNodeId = 14;
 inline constexpr std::uint32_t sidechainBlendNodeId = 15;
 
@@ -50,6 +54,7 @@ inline constexpr EffectInputDeclaration routingInput(NodeType type, int pin) noe
 }
 // Mandatory whole-sample DSP delay only, not creative timing or filter phase.
 inline constexpr int routingDeclaredLatency(NodeType type) noexcept {
+    static_assert(SpatialEq::latencySamples == 0);
     return type == NodeType::spectralMorph ? SpectralMorph::latencySamples : 0;
 }
 inline constexpr bool isCreativeEffect(NodeType type) noexcept {
@@ -63,9 +68,10 @@ inline constexpr CreativeKind creativeKind(NodeType type) noexcept {
     return static_cast<CreativeKind>(int(type) - int(NodeType::delay));
 }
 inline constexpr bool isUtilityEffect(NodeType type) noexcept {
-    return type >= NodeType::gain && type <= NodeType::synthFilter;
+    return (type >= NodeType::gain && type <= NodeType::synthFilter) || type == NodeType::autoLevel;
 }
 inline constexpr UtilityKind utilityKind(NodeType type) noexcept {
+    if (type == NodeType::autoLevel) return UtilityKind::autoLevel;
     return static_cast<UtilityKind>(int(type) - int(NodeType::gain));
 }
 // Crossover has separate band outputs, not a single wet bus. Canvas
@@ -96,6 +102,7 @@ struct RoutingNode {
     SpectralMorphSettings spectralMorph;
     bool monoAudition = false;
     std::uint32_t wetOwner = 0; // Pocket scope (0 = main); processed before the owner's local Mix.
+    SpatialEqSettings spatialEq;
 };
 inline constexpr bool routingUsesInput(const RoutingNode& node, int pin) noexcept {
     return node.enabled || !routingInput(node.type, pin).auxiliary;
@@ -182,6 +189,7 @@ struct FxSettings {
     UtilitySettings utility;
     SpectralMorphSettings spectralMorph;
     bool monoAudition = false;
+    SpatialEqSettings spatialEq;
 };
 
 // Stable processor automation identities. Unmapped standalone machines keep
@@ -196,6 +204,9 @@ struct RoutingControls {
     float choraleMix = 0.25f, choraleMotion = 0.35f;
     std::array<FxSettings, 16> fxSettings{};
     bool fxAutomation = false;
+    std::array<bool, 16> volumeMatchEnabled{};
+    std::array<uint64_t, 16> volumeMatchRequests{};
+    bool matchCanLearn = true;
     bool monitorWetEnabled = true; // Presentation only; does not gate processing.
     std::array<float, 48> localMix{};
     bool localMixAutomation = false;
@@ -240,6 +251,14 @@ struct RoutingGrainSnapshot {
 
 class RoutingExecutor {
 public:
+    std::array<uint64_t, 16> volumeMatchSnapshots(const RoutingControls& controls) noexcept {
+        std::array<uint64_t, 16> result{};
+        for (size_t i = 0; i < result.size(); ++i) {
+            matches[i].configure(controls.volumeMatchEnabled[i], controls.volumeMatchRequests[i]);
+            result[i] = matches[i].packedSnapshot();
+        }
+        return result;
+    }
     // Audio owner only; call once per host block, never from the GUI.
     RoutingGrainSnapshot grainSnapshot() const noexcept {
         RoutingGrainSnapshot result;
@@ -411,6 +430,7 @@ public:
         retireRead.store(read, std::memory_order_release);
     }
     void reset() {
+        for (auto& match : matches) match.prepare(rate);
         publishedGrainEpoch.store(++grainResetEpoch, std::memory_order_release);
         // Include old-type machines still owned by active/retired plans, not
         // only the latest identity map. Quiescent audio/control is required.
@@ -642,15 +662,30 @@ private:
                 const auto fx = effectSettings(n, controls);
                 monitorBands = fx.enabled ? (fx.bandCount == 2 ? 2 : 3) : 1;
                 // Crossover bypass has no fade: full-band on port zero, other ports silent.
-                if (!fx.enabled) { value = in; break; }
+                if (!fx.enabled) {
+                    value = in;
+                    matchGain(step, in.audio, in.audio, fx, controls, false);
+                    break;
+                }
                 const auto bands = step.fx->crossover.process(in.audio.left, in.audio.right,
                     fx.bandCount, fx.crossoverLow, fx.crossoverHigh);
+                const int slot = routingFxSlot(n.id);
+                float trim = 1.f;
+                if (slot >= 0 && (controls.volumeMatchEnabled[size_t(slot)] || matches[size_t(slot)].isRamping())) {
+                    StereoSample combined{};
+                    for (int port = 0; port < monitorBands; ++port) {
+                        combined.left += bands[port][0];
+                        combined.right += bands[port][1];
+                    }
+                    trim = matchGain(step, in.audio, combined, fx, controls, true);
+                }
                 const double lo = Multiband::cutoff(fx.crossoverLow, rate, 250);
                 const double hi = std::max(lo, Multiband::cutoff(fx.crossoverHigh, rate, 4000));
                 for (int port = 0; port < 3; ++port) {
                     if (fx.bandCount == 2 && port == 2) continue;
                     ports[port].available = in.available;
                     ports[port].audio = {bands[port][0], bands[port][1]};
+                    if (trim != 1.f) applyMatchTrim(ports[port].audio, trim);
                     for (int r = 0; r < active->regions; ++r) {
                         const double f = active->boundaries[r];
                         const int band = f < lo ? 0 : fx.bandCount == 2 ? 1 : f < hi ? 1 : 2;
@@ -660,12 +695,12 @@ private:
                 }
                 break;
             }
-            case NodeType::chorale: case NodeType::waveshaper: case NodeType::equalizer:
+            case NodeType::chorale: case NodeType::waveshaper: case NodeType::equalizer: case NodeType::spatialEq:
             case NodeType::delay: case NodeType::reverb: case NodeType::compressor:
             case NodeType::bitcrusher: case NodeType::granular: case NodeType::convolution:
             case NodeType::saturator: case NodeType::vocalGlitch: case NodeType::spectralMorph:
             case NodeType::gain: case NodeType::stereo: case NodeType::gate:
-            case NodeType::xpFilter: case NodeType::synthFilter: {
+            case NodeType::xpFilter: case NodeType::synthFilter: case NodeType::autoLevel: {
                 value = input(0); // Only MAIN contributes audible provenance.
                 if (step.donorWired) {
                     const auto donor = input(1);
@@ -796,6 +831,10 @@ private:
             case NodeType::chorale: chorale.prepare(sr); break;
             case NodeType::waveshaper: waveshaper.prepare(sr); break;
             case NodeType::equalizer: eq.prepare(sr); break;
+            case NodeType::spatialEq:
+                spatialEq = std::make_unique<SpatialEq>(); spatialEq->prepare(sr);
+                bypassStep = -std::expm1(-1.0 / (sr * .025));
+                break;
             case NodeType::crossover: crossover.prepare(sr); break;
             case NodeType::vocalGlitch: glitch = std::make_unique<VocalGlitch>(); glitch->prepare(sr); break;
             case NodeType::spectralMorph:
@@ -814,6 +853,7 @@ private:
             chorale.reset(); waveshaper.reset(); eq.reset(); crossover.reset(); creative.reset(); utility.reset();
             if (spectral) { spectral->reset(); alignedDry.reset(); spectralMix = 0; }
             if (glitch) glitch->reset();
+            if (spatialEq) spatialEq->reset();
         }
         double bypassBlend = 0., bypassStep = 0., choraleWetBlend = 0.;
         bool bypassInitialized = false;
@@ -823,6 +863,8 @@ private:
         Chorale chorale;
         Waveshaper waveshaper;
         Equalizer eq;
+        std::unique_ptr<SpatialEq> spatialEq;
+        SpatialEqSettings spatialEqTarget;
         Multiband crossover;
         CreativeEffect creative;
         UtilityEffect utility;
@@ -836,6 +878,7 @@ private:
         case NodeType::chorale: return .040;
         case NodeType::waveshaper: return Waveshaper::tailSeconds; // DC / IIR resampling / smoothing
         case NodeType::equalizer: return 256; // conservative extreme-Q/low-cutoff IIR decay
+        case NodeType::spatialEq: return 8; // Low-frequency IIR ringing plus the reflection return.
         case NodeType::crossover: return 8;
 
         case NodeType::compressor: case NodeType::bitcrusher: return 2;
@@ -849,7 +892,7 @@ private:
         }
     }
     static bool isEffect(NodeType t) noexcept {
-        return t == NodeType::crossover || routingSupportsWetPocket(t);
+        return t == NodeType::crossover || t == NodeType::spatialEq || routingSupportsWetPocket(t);
     }
     static constexpr bool usesInternalWetMix(NodeType t) noexcept {
         return t == NodeType::chorale || t == NodeType::waveshaper || t == NodeType::equalizer
@@ -937,17 +980,38 @@ private:
         }
         case NodeType::equalizer: {
             auto settings = fx.eq;
-            settings.enabled = settings.enabled && fx.enabled;
-            if (machine.clockBypass(settings.enabled, settings.enabled ? 1. : 0., 1.e-8, true)) {
-                auto& output = splitWet ? frame.wet : frame.dry;
-                if (splitWet) {
-                    frame.dry = frame.wet = finiteDry();
-                    frame.mix = machine.bypassBlend;
-                    frame.hasWet = settings.enabled || frame.mix != 0.;
-                    settings.enabled = true;
-                }
-                machine.eq.process(output.left, output.right, settings);
+            const bool enabled = settings.enabled && fx.enabled;
+            frame.mix = updateWetMix(step, enabled ? unit(fx.mix, 1.f) : 0.f, true);
+            if (enabled || frame.mix != 0.) {
+                frame.dry = frame.wet = finiteDry();
+                settings.enabled = true;
+                frame.hasWet = true;
+                machine.eq.process(frame.wet.left, frame.wet.right, settings);
             }
+            return frame;
+        }
+        case NodeType::spatialEq: {
+            const bool waking = !machine.bypassInitialized || machine.bypassBlend == 0.;
+            if (!machine.clockBypass(fx.enabled, fx.enabled ? 1. : 0., 1.e-8, true)
+                || (!fx.enabled && machine.bypassBlend == 0.)) return frame;
+            const auto& target = fx.spatialEq;
+            const auto sameBand = [](const auto& a, const auto& b) {
+                return a.active == b.active && a.enabled == b.enabled && a.shape == b.shape
+                    && a.frequency == b.frequency && a.gainDb == b.gainDb && a.q == b.q && a.depth == b.depth
+                                        && a.slopeDbPerOctave == b.slopeDbPerOctave && a.dynamicMode == b.dynamicMode
+                                        && a.thresholdDb == b.thresholdDb && a.rangeDb == b.rangeDb
+                                        && a.attackMs == b.attackMs && a.releaseMs == b.releaseMs;
+            };
+            if (!std::equal(target.bands.begin(), target.bands.end(), machine.spatialEqTarget.bands.begin(), sameBand)) {
+                machine.spatialEqTarget = target;
+                machine.spatialEq->setSettings(target);
+            }
+            // Do not replay a frozen reflection tail after a settled node bypass.
+            if (waking && fx.enabled) machine.spatialEq->reset();
+            frame.wet = finiteDry();
+            machine.spatialEq->process(frame.wet.left, frame.wet.right);
+            frame.mix = machine.bypassBlend;
+            frame.hasWet = true;
             return frame;
         }
         case NodeType::spectralMorph: {
@@ -1001,6 +1065,19 @@ private:
             frame.hasWet = step.wetResult < 0 || enabled || frame.mix != 0.;
             return frame;
         }
+        case NodeType::autoLevel: {
+            frame.mix = updateWetMix(step, fx.enabled ? unit(fx.mix, 1.f) : 0.f, true);
+            if (!fx.enabled && frame.mix == 0.) {
+                machine.utility.suspendAutoLevel();
+                return frame;
+            }
+            // At Mix=0 the enabled detector still tracks; only FX On bypass
+            // stops it. Keep feeding the wet endpoint for a latency-bearing pocket.
+            const auto wet = machine.utility.process(dry.left, dry.right, fx.utility);
+            frame.wet = {wet[0], wet[1]};
+            frame.hasWet = true;
+            return frame;
+        }
         default: {
             const bool utility = isUtilityEffect(type);
             const bool snap = utility || !fx.enabled || type == NodeType::convolution || type == NodeType::saturator;
@@ -1015,11 +1092,43 @@ private:
         }
     }
 
+    static void applyMatchTrim(StereoSample& sample, float gain) noexcept {
+        constexpr double limit = std::numeric_limits<float>::max();
+        sample.left = float(std::clamp(double(sample.left) * gain, -limit, limit));
+        sample.right = float(std::clamp(double(sample.right) * gain, -limit, limit));
+    }
+
+    float matchGain(Step& step, StereoSample in, StereoSample out, const FxSettings& fx,
+                    const RoutingControls& controls, bool wet, float exact = -1.f) noexcept {
+        const int slot = routingFxSlot(step.node.id);
+        if (slot < 0) return 1.f;
+        auto& match = matches[size_t(slot)];
+        const bool enabled = controls.volumeMatchEnabled[size_t(slot)];
+        if (!enabled && !match.isRamping()) return 1.f;
+        match.configure(enabled, controls.volumeMatchRequests[size_t(slot)]);
+        const auto type = step.node.type;
+        const bool eligible = controls.matchCanLearn && fx.enabled && wet;
+        if (type == NodeType::gate && !step.fx->utility.gateMatchEligible()) in = {};
+        using Profile = FixedVolumeMatch::Profile;
+        // Wet branches can contain arbitrary tails. Also treat effects with
+        // time-domain storage as diffuse, even at a partially dry Mix.
+        const auto profile = step.wetResult >= 0 || type == NodeType::chorale || type == NodeType::delay
+            || type == NodeType::reverb || type == NodeType::convolution || type == NodeType::granular
+            || type == NodeType::vocalGlitch || type == NodeType::spectralMorph || type == NodeType::spatialEq
+            || type == NodeType::xpFilter || type == NodeType::synthFilter ? Profile::diffuse
+            : type == NodeType::compressor || type == NodeType::gate ? Profile::dynamics : Profile::ordinary;
+        const float gain = match.process(in.left, in.right, out.left, out.right,
+                                         enabled && fx.enabled, eligible, profile, exact,
+                                         eligible && isCreativeEffect(type) ? step.fx->creative.volumeMatchOnsetSamples() : 0);
+        // Bypass always returns the original FX bypass, even if a trim was held.
+        return fx.enabled ? gain : 1.f;
+    }
+
     StereoSample finishEffect(Step& step, StereoSample in, const EffectFrame& frame,
                               const FxSettings& fx, const RoutingControls& controls) noexcept {
         const auto type = step.node.type;
         auto out = frame.dry;
-        if (frame.mix != 0. || (step.wetResult < 0 && frame.hasWet)) {
+        if (frame.mix != 0. || (type != NodeType::autoLevel && step.wetResult < 0 && frame.hasWet)) {
             const auto mixSample = [&](float dry, float wet) {
                 if (type == NodeType::equalizer || type == NodeType::waveshaper)
                     return float(dry * (1. - frame.mix) + wet * frame.mix);
@@ -1037,6 +1146,15 @@ private:
             const auto audition = step.fx->utility.applyMonoAudition({out.left, out.right}, fx.enabled && fx.monoAudition);
             out = {audition[0], audition[1]};
         }
+        const int matchSlot = routingFxSlot(step.node.id);
+        if (step.fx && matchSlot >= 0 && (controls.volumeMatchEnabled[size_t(matchSlot)]
+            || matches[size_t(matchSlot)].isRamping())) {
+            const bool wet = fx.mix > 0.f || (type == NodeType::stereo && fx.monoAudition);
+            const float exact = type == NodeType::gain && step.wetResult < 0
+                ? float(1. + unit(fx.mix, 1.f) * (step.fx->utility.targetGain() - 1.)) : -1.f;
+            const float gain = matchGain(step, in, out, fx, controls, wet, exact);
+            if (gain != 1.f) applyMatchTrim(out, gain);
+        }
         const int slot = fxMonitor ? routingFxSlot(step.node.id) : -1;
         if (slot < 0) return out;
         const bool showDynamics = fx.enabled && controls.monitorWetEnabled;
@@ -1052,9 +1170,14 @@ private:
                 dynamics = step.fx->utility.dynamicsSnapshot();
                 if (!showDynamics || fx.mix <= 0) dynamics.gainReductionDb = 0;
             }
+            std::optional<AutoLevelSnapshot> autoLevel;
+            if (type == NodeType::autoLevel) autoLevel = step.fx->utility.autoLevelSnapshot();
             fxMonitor->capture(size_t(slot), step.node.id, in.left, in.right, out.left, out.right, 0, {},
                 wetMeter, frame.wet.left, frame.wet.right, int(type),
-                showDynamics && (type == NodeType::compressor || type == NodeType::gate), dynamics, type == NodeType::gate);
+                showDynamics && (type == NodeType::compressor || type == NodeType::gate), dynamics,
+                type == NodeType::gate || type == NodeType::autoLevel,
+                type == NodeType::bitcrusher && showDynamics && fx.mix > 0
+                    ? std::optional<float>(step.fx->creative.crusherHeldLeft()) : std::nullopt, autoLevel);
         }
         return out;
     }
@@ -1090,6 +1213,7 @@ private:
         FxSettings fx{n.enabled, n.mix, n.motion};
         fx.waveshaper = n.waveshaper; fx.eq = n.eq; fx.creative = n.creative; fx.utility = n.utility; fx.spectralMorph = n.spectralMorph; fx.monoAudition = n.monoAudition;
         fx.bandCount = n.bandCount; fx.crossoverLow = n.crossoverLow; fx.crossoverHigh = n.crossoverHigh;
+        fx.spatialEq = n.spatialEq;
         return fx;
     }
     double creativeTailSeconds(NodeType type, const CreativeSettings& settings, double bpm) const noexcept {
@@ -1223,6 +1347,7 @@ private:
                     return {false, "invalid waveshaper shape/quality controls"};
                 [[fallthrough]];
             case NodeType::equalizer:
+            case NodeType::spatialEq:
             case NodeType::chorale: ++effects; break;
             case NodeType::spectralMorph: {
                 const auto values = spectralMorphValues(n.spectralMorph);
@@ -1242,13 +1367,16 @@ private:
                 }
                 ++effects; break;
             case NodeType::gain: case NodeType::stereo: case NodeType::gate:
-            case NodeType::xpFilter: case NodeType::synthFilter:
-                for (size_t p = 0; p < utilityParameterCount; ++p) {
+            case NodeType::xpFilter: case NodeType::synthFilter: case NodeType::autoLevel: {
+                const auto first = n.type == NodeType::autoLevel ? legacyUtilityParameterCount : 0;
+                const auto end = n.type == NodeType::autoLevel ? utilityParameterCount : legacyUtilityParameterCount;
+                for (size_t p = first; p < end; ++p) {
                     const auto& d = utilityParameters[p]; const float x = n.utility.values[p];
                     if (!std::isfinite(x) || x < d.min || x > d.max || (d.discrete && x != std::round(x)))
                         return {false, "invalid utility effect controls"};
                 }
                 ++effects; break;
+            }
             case NodeType::output: ++outputs; break;
             case NodeType::wetInput: case NodeType::wetOutput:
                 if (!n.wetOwner) return {false, "Wet In and Wet Out require a pocket owner"};
@@ -1381,7 +1509,8 @@ private:
     static_assert(std::atomic<double>::is_always_lock_free, "tail publication requires lock-free doubles");
     uint64_t nextGrainGeneration = 0, grainResetEpoch = 0;
         std::atomic<uint64_t> grainRevision{0}, publishedGrainEpoch{0};
-        FxMonitor* fxMonitor = nullptr;
+    std::array<FixedVolumeMatch, 16> matches{};
+    FxMonitor* fxMonitor = nullptr;
     std::atomic<double> reportedTail{0};
     int reserve = 0;
     double rate = 0;

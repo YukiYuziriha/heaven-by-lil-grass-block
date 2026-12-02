@@ -498,7 +498,7 @@ class PresetBar final : public juce::Component {
         }
     };
 public:
-    static constexpr int controlRowHeight = 30, statusRowHeight = 22;
+    static constexpr int controlRowHeight = ActionTextButton::rowHeight, statusRowHeight = 22;
     static constexpr int preferredHeight = controlRowHeight + 2 + statusRowHeight;
     explicit PresetBar(Processor& processor, juce::File preferencesFile = {}) : manager(processor, preferencesFile) {
         setWantsKeyboardFocus(false);
@@ -551,7 +551,7 @@ public:
         }
         lastLoaded = 0;
         browser.setTextWhenNothingSelected("Choose preset...");
-        report(result, "Folder: " + manager.getFolder().getFullPathName());
+        report(result, {});
     }
     void applyTheme() {
         const auto p = themePalette(*this);
@@ -560,26 +560,23 @@ public:
         browser.setColour(juce::ComboBox::textColourId, p.text);
         browser.setColour(juce::ComboBox::arrowColourId, p.accent);
         status.setColour(juce::Label::textColourId, p.muted);
-        for (auto* button : {&refreshButton, &folderButton, &saveButton, &undoButton}) {
-            button->setColour(juce::TextButton::buttonColourId, p.panel);
-            button->setColour(juce::TextButton::textColourOffId, p.text);
-        }
+
+        if (getWidth() > 0) resized();
         repaint();
     }
     void resized() override {
         auto area = getLocalBounds();
         auto row = area.removeFromTop(controlRowHeight);
-        const auto placeButton = [&](juce::TextButton& button, int minimumWidth) {
-            const auto font = getLookAndFeel().getTextButtonFont(button, controlRowHeight);
-            const int width = juce::jmax(minimumWidth,
-                int(std::ceil(juce::GlyphArrangement::getStringWidth(font, button.getButtonText()))) + 16);
-            button.setBounds(row.removeFromRight(width + 4).reduced(2, 0));
+        constexpr int gap = actionButtonStyle::gap;
+        const auto placeButton = [&](FooterActionButton& button, int minimumWidth) {
+            const int width = juce::jmax(minimumWidth, button.widthToFit());
+            button.setBounds(row.removeFromRight(width + gap).reduced(gap / 2, 0));
         };
         placeButton(undoButton, 90);
         placeButton(saveButton, 56);
         placeButton(folderButton, 66);
         placeButton(refreshButton, 68);
-        browser.setBounds(row.reduced(2, 0));
+        browser.setBounds(row.reduced(gap / 2, 0));
         area.removeFromTop(2);
         status.setBounds(area.reduced(3, 0));
     }
@@ -588,7 +585,7 @@ private:
     std::vector<PresetManager::Entry> entries;
     PassiveBrowser browser;
     juce::Label status;
-    juce::TextButton refreshButton{"Refresh"}, folderButton{"Folder..."}, saveButton{"Save..."}, undoButton{"Undo load"};
+    FooterActionButton refreshButton{"Refresh"}, folderButton{"Folder..."}, saveButton{"Save..."}, undoButton{"Undo load"};
     std::unique_ptr<juce::FileChooser> chooser;
     bool choosing = false;
     int lastLoaded = 0;
@@ -604,7 +601,7 @@ private:
     void choose(bool saving) {
         if (choosing) return;
         choosing = true;
-        report(juce::Result::ok(), saving ? "Choose a new preset filename..." : "Choose the user preset folder...");
+        report(juce::Result::ok(), saving ? juce::String("Choose a new preset filename...") : juce::String{});
         chooser = std::make_unique<juce::FileChooser>(saving ? "Save new Vocal Stack preset (no overwrite)" : "Choose Vocal Stack preset folder",
             saving ? manager.getFolder().getChildFile("Untitled" + juce::String(PresetManager::extension)) : manager.getFolder(),
             saving ? "*" + juce::String(PresetManager::extension) : juce::String());
@@ -617,8 +614,12 @@ private:
             if (file == juce::File()) { safe->report(juce::Result::ok(), "Cancelled"); return; }
             if (saving && file.getFileExtension().isEmpty()) file = file.withFileExtension(PresetManager::extension);
             const auto result = saving ? safe->manager.saveNew(file) : safe->manager.setFolder(file);
-            if (result.wasOk()) safe->refresh();
-            safe->report(result, saving ? "Saved " + file.getFileNameWithoutExtension() : "Folder: " + file.getFullPathName());
+            if (result.wasOk()) {
+                safe->refresh();
+                if (saving) safe->report(result, "Saved " + file.getFileNameWithoutExtension());
+            } else {
+                safe->report(result, {});
+            }
         });
     }
 };

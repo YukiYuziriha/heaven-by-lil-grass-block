@@ -19,6 +19,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -41,7 +42,10 @@ struct Host final : IHostApplication {
     tresult PLUGIN_API createInstance(TUID, TUID, void** out) override { *out=nullptr; return kNoInterface; }
 };
 struct ParameterQueue final : IParamValueQueue {
-    ParamID id = 0; ParamValue value = 0; int32 offset = 17; uint32 refs = 1;
+    struct Point { int32 offset; ParamValue value; };
+    ParamID id = 0;
+    std::vector<Point> points;
+    uint32 refs = 1, readMask = 0;
     tresult PLUGIN_API queryInterface(const TUID iid, void** out) override {
         *out = nullptr;
         if (equal(iid, IParamValueQueue_iid) || equal(iid, FUnknown_iid)) { *out = static_cast<IParamValueQueue*>(this); addRef(); return kResultOk; }
@@ -50,17 +54,21 @@ struct ParameterQueue final : IParamValueQueue {
     uint32 PLUGIN_API addRef() override { return ++refs; }
     uint32 PLUGIN_API release() override { return --refs; }
     ParamID PLUGIN_API getParameterId() override { return id; }
-    int32 PLUGIN_API getPointCount() override { return 1; }
+    int32 PLUGIN_API getPointCount() override { return int32(points.size()); }
     tresult PLUGIN_API getPoint(int32 index, int32& sampleOffset, ParamValue& parameterValue) override {
-        if (index != 0) return kInvalidArgument;
-        sampleOffset = offset; parameterValue = value; return kResultOk;
+        if (index < 0 || index >= getPointCount()) return kInvalidArgument;
+        if (index < 32) readMask |= uint32(1) << index;
+        const auto& point = points[size_t(index)];
+        sampleOffset = point.offset; parameterValue = point.value; return kResultOk;
     }
     tresult PLUGIN_API addPoint(int32 sampleOffset, ParamValue parameterValue, int32& index) override {
-        offset = sampleOffset; value = parameterValue; index = 0; return kResultOk;
+        index = getPointCount(); points.push_back({sampleOffset, parameterValue}); return kResultOk;
     }
 };
 struct ParameterChanges final : IParameterChanges {
-    ParameterQueue queue; uint32 refs = 1;
+    std::array<ParameterQueue, 2> queues;
+    int32 count = 0;
+    uint32 refs = 1;
     tresult PLUGIN_API queryInterface(const TUID iid, void** out) override {
         *out = nullptr;
         if (equal(iid, IParameterChanges_iid) || equal(iid, FUnknown_iid)) { *out = static_cast<IParameterChanges*>(this); addRef(); return kResultOk; }
@@ -68,9 +76,23 @@ struct ParameterChanges final : IParameterChanges {
     }
     uint32 PLUGIN_API addRef() override { return ++refs; }
     uint32 PLUGIN_API release() override { return --refs; }
-    int32 PLUGIN_API getParameterCount() override { return 1; }
-    IParamValueQueue* PLUGIN_API getParameterData(int32 index) override { return index == 0 ? &queue : nullptr; }
-    IParamValueQueue* PLUGIN_API addParameterData(const ParamID& id, int32& index) override { queue.id = id; index = 0; return &queue; }
+    int32 PLUGIN_API getParameterCount() override { return count; }
+    IParamValueQueue* PLUGIN_API getParameterData(int32 index) override {
+        return index >= 0 && index < count ? &queues[size_t(index)] : nullptr;
+    }
+    IParamValueQueue* PLUGIN_API addParameterData(const ParamID& id, int32& index) override {
+        for (index = 0; index < count; ++index)
+            if (queues[size_t(index)].id == id) return &queues[size_t(index)];
+        if (size_t(count) == queues.size()) return nullptr;
+        queues[size_t(count)].id = id;
+        return &queues[size_t(count++)];
+    }
+    ParameterQueue& addQueue(ParamID id) {
+        int32 index = 0;
+        auto* queue = addParameterData(id, index);
+        check(queue != nullptr, "callback host parameter queue capacity exceeded");
+        return static_cast<ParameterQueue&>(*queue);
+    }
 };
 ParamID fftParameterId(IPluginFactory& factory, IComponent& component, Host& host) {
     TUID controllerClass{};
@@ -128,6 +150,12 @@ struct Stream final : IBStream {
     }
     tresult PLUGIN_API tell(int64* position) override { if(!position) return kInvalidArgument; *position=cursor; return kResultOk; }
 };
+Stream xmlState(std::string_view xml) {
+    Stream result; result.bytes.resize(xml.size()+9);
+    const uint32 magic=0x21324356, length=uint32(xml.size());
+    std::memcpy(result.bytes.data(),&magic,4); std::memcpy(result.bytes.data()+4,&length,4);
+    std::memcpy(result.bytes.data()+8,xml.data(),xml.size()); return result;
+}
 Stream state(int variant) {
     std::string xml = "<VocalStack><PARAM id=\"levelOn\" value=\"0\"/><PARAM id=\"doubleOn\" value=\"0\"/><PARAM id=\"formantOn\" value=\"0\"/>"
         "<PARAM id=\"bypass\" value=\"" + std::string(variant==1 ? "1" : "0") + "\"/>"
@@ -139,10 +167,7 @@ Stream state(int variant) {
         "<Link source=\"1\" destination=\"100\" inputPin=\"0\"/><Link source=\"14\" destination=\"100\" inputPin=\"1\"/>"
         "<Link source=\"100\" destination=\"13\" inputPin=\"0\"/></RoutingGraph></VocalStack>";
     if (variant == 3) xml = "<VocalStack><PARAM id=\"levelOn\" value=\"0\"/><PARAM id=\"doubleOn\" value=\"0\"/><PARAM id=\"formantOn\" value=\"0\"/></VocalStack>";
-    Stream result; result.bytes.resize(xml.size()+9);
-    const uint32 magic=0x21324356, length=uint32(xml.size());
-    std::memcpy(result.bytes.data(),&magic,4); std::memcpy(result.bytes.data()+4,&length,4);
-    std::memcpy(result.bytes.data()+8,xml.data(),xml.size()); return result;
+    return xmlState(xml);
 }
 // This host keeps the two VST3 objects connected for their entire lifetime.
 // A restart callback only queues work: the host stops audio after returning to
@@ -192,11 +217,13 @@ struct LatencyHost final : IComponentHandler {
         return kResultOk;
     }
 
-    LatencyHost(IPluginFactory& factory, const TUID cid, double rate, int channels, bool morph) {
-        try { initialize(factory, cid, rate, channels, morph); }
+    LatencyHost(IPluginFactory& factory, const TUID cid, double rate, int channels, bool morph,
+                const Stream* preset = nullptr) {
+        try { initialize(factory, cid, rate, channels, morph, preset); }
         catch (...) { shutdown(); throw; }
     }
-    void initialize(IPluginFactory& factory, const TUID cid, double rate, int channels, bool morph) {
+    void initialize(IPluginFactory& factory, const TUID cid, double rate, int channels, bool morph,
+                    const Stream* preset) {
         check(factory.createInstance(cid, IComponent_iid, reinterpret_cast<void**>(&component)) == kResultOk && component,
               "callback host component creation failed");
         check(component->initialize(&application) == kResultOk, "callback host component initialization failed");
@@ -223,24 +250,21 @@ struct LatencyHost final : IComponentHandler {
             && component->activateBus(kAudio, kOutput, 0, true) == kResultOk, "callback host bus activation failed");
         // Disabled Morph with zero Mix gives an exact dry oracle even when on.
         // The canonical graph contains the real Sidechain Blend node.
-        auto initial = state(morph ? 0 : 3);
+        auto initial = preset != nullptr ? *preset : state(morph ? 0 : 3);
         std::string xml(initial.bytes.begin() + 8, initial.bytes.end() - 1);
-        if (morph) {
+        if (preset == nullptr && morph) {
             const auto on = xml.find("id=\"fx1On\" value=\"1\"");
             check(on != std::string::npos, "callback Morph state fixture missing");
             xml.replace(on, std::strlen("id=\"fx1On\" value=\"1\""), "id=\"fx1On\" value=\"0\"");
             const auto mix = xml.find("id=\"fx1Mix\" value=\"100\"");
             check(mix != std::string::npos, "callback Morph Mix fixture missing");
             xml.replace(mix, std::strlen("id=\"fx1Mix\" value=\"100\""), "id=\"fx1Mix\" value=\"0\"");
-        } else {
+        } else if (preset == nullptr) {
             // Start bypassed, rather than testing the unrelated asymptotic
             // bypass gain ramp with a sample-exact latency oracle.
             xml.insert(xml.find("</VocalStack>"), "<PARAM id=\"bypass\" value=\"1\"/>");
         }
-        initial.bytes.assign(xml.size() + 9, 0);
-        const uint32 magic = 0x21324356, length = uint32(xml.size());
-        std::memcpy(initial.bytes.data(), &magic, 4); std::memcpy(initial.bytes.data() + 4, &length, 4);
-        std::memcpy(initial.bytes.data() + 8, xml.data(), xml.size());
+        initial = xmlState(xml);
         check(component->setState(&initial) == kResultOk, "callback host initial state failed");
         Stream synchronized;
         check(component->getState(&synchronized) == kResultOk, "callback host state synchronization read failed");
@@ -260,7 +284,7 @@ struct LatencyHost final : IComponentHandler {
         outputs.channelBuffers32 = outputPointers.data();
         data.processMode = kOffline; data.symbolicSampleSize = kSample32;
         data.numInputs = 2; data.numOutputs = 1; data.inputs = inputs; data.outputs = &outputs;
-        stable(0);
+        if (preset == nullptr) stable(0);
     }
     ~LatencyHost() { shutdown(); }
     void shutdown() {
@@ -297,8 +321,7 @@ struct LatencyHost final : IComponentHandler {
         for (int c = 0; c < outputs.numChannels; ++c) for (int i = 0; i < samples; ++i)
             check(std::isfinite(output[size_t(c)][size_t(i)]), "callback host nonfinite output");
     }
-    void automate(const char* title, double plain) {
-        const auto id = parameter(title);
+    ParamValue normalizedValue(ParamID id, double plain) {
         // JUCE's continuous VST3 plain range is normalized, not the displayed
         // engineering units. Ask the released controller to parse its own text.
         const auto text = std::to_string(plain);
@@ -307,9 +330,14 @@ struct LatencyHost final : IComponentHandler {
         ParamValue normalized = 0;
         check(controller->getParamValueByString(id, display, normalized) == kResultOk,
               "callback host controller value conversion failed");
+        return normalized;
+    }
+    void automate(const char* title, double plain) {
+        const auto id = parameter(title);
+        const auto normalized = normalizedValue(id, plain);
         check(controller->setParamNormalized(id, normalized) == kResultOk, "callback host controller edit failed");
         ParameterChanges changes;
-        changes.queue.id = id; changes.queue.value = normalized; changes.queue.offset = 0;
+        changes.addQueue(id).points = {{0, normalized}};
         for (auto& c : main) c.fill(0);
         process(137, &changes); // Host edits reach DSP through the actual VST3 queue.
         check(std::abs(controller->getParamNormalized(id) - normalized) < 1.e-6, "callback controller edit not retained");
@@ -389,6 +417,173 @@ struct LatencyHost final : IComponentHandler {
               "latency transition did not have exactly one callback-driven activation");
     }
 };
+
+void spatialEqOffsets(IPluginFactory& factory, const TUID cid) {
+    constexpr int blockSize = 512, continuation = 389, first = 73, second = 297;
+    constexpr int preroll = 4096, automated = blockSize + continuation, total = automated + 1024;
+    constexpr double rate = 48000.;
+    constexpr float match = 2.e-6f, distinguish = 1.e-5f;
+    using Audio = std::array<std::array<float, total>, 2>;
+    using Points = std::vector<ParameterQueue::Point>;
+    struct Render {
+        Audio audio{};
+        std::array<std::array<uint32, 2>, 2> reads{}; // [block][Gain/Depth]
+    };
+    enum class Delivery { queued, explicitSamples, finalAtStart, unchanged, partitionedUnchanged, queuedNoOp };
+    struct Fixture { const char* name; bool gain, depth, ramp, flush; };
+    constexpr Fixture fixtures[]{
+        {"Gain jumps", true, false, false, false}, {"Depth jumps", false, true, false, false},
+        {"Gain ramp", true, false, true, false}, {"Depth ramp", false, true, true, false},
+        {"simultaneous Gain/Depth ramps", true, true, true, false},
+        {"simultaneous Gain/Depth flush", true, true, false, true},
+    };
+    const auto distance = [](const Audio& a, const Audio& b, int begin, int end) {
+        float peak = 0;
+        for (size_t c = 0; c < a.size(); ++c) for (int i = begin; i < end; ++i)
+            peak = std::max(peak, std::abs(a[c][size_t(i)] - b[c][size_t(i)]));
+        return peak;
+    };
+    int failures = 0;
+    for (const auto& fixture : fixtures) {
+        try {
+            const auto preset = xmlState(std::string(
+                "<VocalStack><PARAM id=\"levelOn\" value=\"0\"/><PARAM id=\"doubleOn\" value=\"0\"/>"
+                "<PARAM id=\"formantOn\" value=\"0\"/><PARAM id=\"globalMix\" value=\"100\"/>"
+                "<PARAM id=\"fx1On\" value=\"1\"/><PARAM id=\"fx1SpatialEqBand1On\" value=\"1\"/>"
+                "<PARAM id=\"fx1SpatialEqBand1Frequency\" value=\"900\"/>")
+                + (fixture.gain ? "<PARAM id=\"fx1SpatialEqBand1Gain\" value=\"-9\"/><PARAM id=\"fx1SpatialEqBand1Depth\" value=\"60\"/>"
+                                : "<PARAM id=\"fx1SpatialEqBand1Gain\" value=\"12\"/><PARAM id=\"fx1SpatialEqBand1Depth\" value=\"0\"/>")
+                + "<RoutingGraph><Node id=\"1\" type=\"0\"/><Node id=\"100\" type=\"28\"/><Node id=\"13\" type=\"5\"/>"
+                  "<Link source=\"1\" destination=\"100\"/><Link source=\"100\" destination=\"13\"/>"
+                  "</RoutingGraph></VocalStack>");
+            const auto render = [&](Delivery delivery) {
+                LatencyHost host(factory, cid, rate, 2, false, &preset);
+                const std::array ids{host.parameter("FX 1 3D EQ Band 1 Gain"), host.parameter("FX 1 3D EQ Band 1 Depth")};
+                std::array<ParamValue, 2> held{};
+                std::array<std::array<Points, 2>, 2> schedule;
+                for (size_t p = 0; p < ids.size(); ++p) {
+                    const bool gain = p == 0;
+                    const auto norm = [&](double value) { return host.normalizedValue(ids[p], value); };
+                    held[p] = norm(gain ? (fixture.gain ? -9 : 12) : (fixture.gain ? 60 : 0));
+                    check(std::abs(host.controller->getParamNormalized(ids[p]) - held[p]) < 1.e-6,
+                          "initial normalized value differs from fixture");
+                    if (!(gain ? fixture.gain : fixture.depth)) continue;
+                    const auto middle = norm(gain ? 12 : 100), end = norm(gain ? 5 : 35);
+                    if (fixture.flush) {
+                        schedule[0][p] = {{0, middle}};
+                    } else if (fixture.ramp) {
+                        schedule[0][p] = {{0, norm(gain ? 6 : 25)}, {gain ? first : second, middle}, {blockSize - 1, end}};
+                        // No point at offset zero: the previous block's last sample is the -1 anchor.
+                        schedule[1][p] = {{gain ? second : continuation - 1, norm(gain ? -12 : 95)}};
+                    } else {
+                        // Adjacent old/new points encode exact VST3 jumps.
+                        schedule[0][p] = {{0, held[p]}, {first - 1, held[p]}, {first, middle},
+                            {second - 1, middle}, {second, end}, {blockSize - 1, end}};
+                    }
+                }
+                Render result;
+                const auto processSpan = [&](int start, int count, ParameterChanges* changes = nullptr) {
+                    for (int i = 0; i < count; ++i) {
+                        const double phase = 6.283185307179586 * 900 * (preroll + start + i) / rate;
+                        host.main[0][size_t(i)] = float(.06 * std::sin(phase) + .02 * std::cos(1.31 * phase));
+                        host.main[1][size_t(i)] = float(.05 * std::cos(.83 * phase) - .02 * std::sin(1.17 * phase));
+                    }
+                    host.process(count, changes != nullptr && changes->count != 0 ? changes : nullptr);
+                    if (start >= 0) for (size_t c = 0; c < result.audio.size(); ++c)
+                        std::copy_n(host.output[c].begin(), count, result.audio[c].begin() + start);
+                    check(host.processor->getLatencySamples() == 0, "automation changed latency");
+                };
+                for (int start = -preroll; start < 0; start += blockSize) processSpan(start, blockSize);
+                for (size_t block = 0; block < schedule.size(); ++block) {
+                    const int start = block == 0 ? 0 : blockSize;
+                    const int count = block == 0 ? blockSize : continuation;
+                    const auto& points = schedule[block];
+                    if (delivery == Delivery::explicitSamples || delivery == Delivery::partitionedUnchanged) {
+                        for (int i = 0; i < count; ++i) {
+                            ParameterChanges changes;
+                            if (delivery == Delivery::explicitSamples) for (size_t p = 0; p < ids.size(); ++p) {
+                                if (points[p].empty()) continue;
+                                // Evaluate the host curve, then deliver only a single offset-zero value.
+                                // The oracle never relies on the plug-in interpreting a nonzero offset.
+                                ParameterQueue::Point left{-1, held[p]};
+                                auto value = points[p].back().value;
+                                for (const auto& right : points[p]) {
+                                    if (i <= right.offset) {
+                                        value = std::lerp(left.value, right.value, double(i - left.offset) / (right.offset - left.offset));
+                                        break;
+                                    }
+                                    left = right;
+                                }
+                                changes.addQueue(ids[p]).points = {{0, value}};
+                            }
+                            processSpan(start + i, 1, &changes);
+                        }
+                    } else {
+                        ParameterChanges changes;
+                        for (size_t p = 0; p < ids.size(); ++p) {
+                            if (points[p].empty()) continue;
+                            if (delivery == Delivery::queued) changes.addQueue(ids[p]).points = points[p];
+                            if (delivery == Delivery::queuedNoOp) {
+                                auto& queue = changes.addQueue(ids[p]);
+                                for (const auto& point : points[p]) queue.points.push_back({point.offset, held[p]});
+                            }
+                            if (delivery == Delivery::finalAtStart) changes.addQueue(ids[p]).points = {{0, points[p].back().value}};
+                        }
+                        if (fixture.flush && delivery == Delivery::queued && block == 0) {
+                            ProcessData flush{};
+                            flush.processMode = kOffline; flush.symbolicSampleSize = kSample32;
+                            flush.inputParameterChanges = &changes;
+                            check(host.processor->process(flush) == kResultOk, "parameter-only flush failed");
+                            processSpan(start, count);
+                        } else processSpan(start, count, &changes);
+                        if (delivery == Delivery::queued) for (int32 q = 0; q < changes.count; ++q) {
+                            const auto& queue = changes.queues[size_t(q)];
+                            result.reads[block][queue.id == ids[0] ? 0 : 1] = queue.readMask;
+                        }
+                    }
+                    for (size_t p = 0; p < ids.size(); ++p)
+                        if (!points[p].empty()) held[p] = points[p].back().value;
+                }
+                for (int start = automated; start < total; start += blockSize) processSpan(start, blockSize);
+                return result;
+            };
+            const auto unchanged = render(Delivery::unchanged);
+            const auto partitioned = render(Delivery::partitionedUnchanged);
+            const auto atStart = render(Delivery::finalAtStart);
+            // A flush must behave like an offset-zero edit, without advancing the audio timeline.
+            const auto expected = fixture.flush ? atStart : render(Delivery::explicitSamples);
+            const auto queued = render(Delivery::queued);
+            const float partitionError = distance(partitioned.audio, unchanged.audio, 0, total);
+            const float effect = distance(expected.audio, unchanged.audio, 0, total);
+            const float earlyControl = distance(expected.audio, atStart.audio, 0, automated);
+            const float firstError = distance(queued.audio, expected.audio, 0, blockSize);
+            const float nextError = distance(queued.audio, expected.audio, blockSize, automated);
+            const float holdError = distance(queued.audio, expected.audio, automated, total);
+            const bool jumps = !fixture.ramp && !fixture.flush;
+            const float preJumpError = jumps ? distance(queued.audio, unchanged.audio, 0, first) : 0;
+            const float noOpError = jumps ? distance(render(Delivery::queuedNoOp).audio, unchanged.audio, 0, total) : 0;
+            std::cout << "VST3 3D EQ " << fixture.name << " read masks (Gain/Depth)="
+                      << queued.reads[0][0] << '/' << queued.reads[0][1] << ',' << queued.reads[1][0] << '/' << queued.reads[1][1]
+                      << " first/next/hold error=" << firstError << '/' << nextError << '/' << holdError
+                      << " partition=" << partitionError << " reference/unchanged=" << effect
+                      << " reference/final-at-start=" << earlyControl
+                      << " queued/final-at-start=" << distance(queued.audio, atStart.audio, 0, total);
+            if (jumps) std::cout << " pre-jump error=" << preJumpError << " no-op error=" << noOpError;
+            std::cout << std::endl;
+            check(partitionError <= match && noOpError <= match, "partitioned or no-op audio differs from unchanged audio");
+            check(effect > distinguish && (fixture.flush || earlyControl > distinguish),
+                  "fixture does not distinguish the automation schedules");
+            check(std::max({preJumpError, firstError, nextError, holdError}) <= match,
+                  "queued audio did not match the explicit reference");
+        } catch (const std::exception& error) {
+            std::cerr << "VST3 3D EQ " << fixture.name << ": " << error.what() << '\n';
+            ++failures;
+        }
+    }
+    if (failures != 0)
+        throw std::runtime_error("VST3 3D EQ offsets: " + std::to_string(failures) + " fixture(s) failed");
+    std::cout << "VST3 3D EQ offsets: all fixtures passed\n";
+}
 
 void automaticLatencyTransitions(IPluginFactory& factory, const TUID cid) {
     int failures = 0, cases = 0;
@@ -494,10 +689,11 @@ void render(IPluginFactory& factory, const TUID cid, double rate, int mainChanne
     // Real VST3 input queues, not a preset-only or direct Processor simulation.
     // State inspection proves the wrapper consumed each event; no sample-accurate
     // FFT-switch timing claim is made beyond latency stability and finite audio.
-    ParameterChanges changes; changes.queue.id = fftParameterId(factory, *component, host);
+    ParameterChanges changes;
+    auto& fftQueue = changes.addQueue(fftParameterId(factory, *component, host));
     data.inputParameterChanges = &changes; data.numSamples = 137;
     for (int fft = 0; fft < 3; ++fft) {
-        changes.queue.value = fft * .5;
+        fftQueue.points = {{17, fft * .5}};
         check(processor->process(data) == kResultOk, "VST3 FFT parameter-queue processing failed");
         check(processor->getLatencySamples() == latency, "VST3 FFT automation changed fixed compensation");
         for (int c = 0; c < outputChannels; ++c) for (int i = 0; i < data.numSamples; ++i) {
@@ -564,7 +760,11 @@ void render(IPluginFactory& factory, const TUID cid, double rate, int mainChanne
 }
 }
 int main(int argc,char** argv) {
-    if(argc!=2) return 2;
+    const bool offsetsOnly = argc == 3 && std::string_view(argv[2]) == "--spatial-eq-offsets";
+    if (argc != 2 && !offsetsOnly) {
+        std::cerr << "usage: vocalstack_vst3_sidechain_smoke <module> [--spatial-eq-offsets]\n";
+        return 2;
+    }
     try {
         const auto path=std::filesystem::absolute(argv[1]);
         auto module=LoadLibraryW(path.c_str()); check(module!=nullptr,"VST3 module load failed");
@@ -580,16 +780,20 @@ int main(int argc,char** argv) {
             if(factory->getClassInfo(i,&info)==kResultOk && std::strcmp(info.category,kVstAudioEffectClass)==0) { found=true; break; }
         }
         check(found,"VST3 audio component missing");
-        automaticLatencyTransitions(*factory, info.cid);
+        spatialEqOffsets(*factory, info.cid);
         int cases=0;
-        for(double rate : {44100.,48000.,96000.}) for(int layout=0;layout<4;++layout)
-            for(int aux=0;aux<3;++aux) for(int variant=0;variant<3;++variant) {
-                render(*factory,info.cid,rate,layout==0 || layout==3 ? 2 : 1,layout>=2 ? 1 : 2,aux,variant); ++cases;
-            }
+        if (!offsetsOnly) {
+            automaticLatencyTransitions(*factory, info.cid);
+            for(double rate : {44100.,48000.,96000.}) for(int layout=0;layout<4;++layout)
+                for(int aux=0;aux<3;++aux) for(int variant=0;variant<3;++variant) {
+                    render(*factory,info.cid,rate,layout==0 || layout==3 ? 2 : 1,layout>=2 ? 1 : 2,aux,variant); ++cases;
+                }
+        }
         factory->release();
         const auto exit=reinterpret_cast<Entry>(GetProcAddress(module,"ExitDll")); if(exit) exit();
         FreeLibrary(module);
-        std::cout << "VST3 native component host: " << cases << " bus/rate/Morph/dry/bypass cases passed\n";
+        if (!offsetsOnly)
+            std::cout << "VST3 native component host: " << cases << " bus/rate/Morph/dry/bypass cases passed\n";
         return 0;
     } catch(const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

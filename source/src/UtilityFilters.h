@@ -8,20 +8,27 @@
 #include <complex>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <vector>
+#include "AutoLevel.h"
 #include "VitalFilterDSP.h"
 #include "UtilityTelemetry.h"
 
 namespace vocalstack {
-enum class UtilityKind { gain, stereo, gate, xpFilter, synthFilter };
+enum class UtilityKind { gain, stereo, gate, xpFilter, synthFilter, autoLevel };
 // Append, never reorder, once persisted by the host.
 enum class UtilityParameter : std::size_t {
     gainDb, stereoWidth, stereoBalance, stereoSwap, stereoInvertLeft, stereoInvertRight,
     gateThreshold, gateRange, gateRatio, gateAttack, gateHold, gateRelease,
     xpMode, xpCutoff, xpResonance, xpDrive,
-    synthMode, synthCutoff, synthResonance, synthDrive, synthFeedback, count
+    synthMode, synthCutoff, synthResonance, synthDrive, synthFeedback,
+    autoLevelTargetDb, autoLevelAverageMs, autoLevelResponseMs, autoLevelToleranceDb, autoLevelAmount,
+    autoLevelMaxBoostDb, autoLevelMaxCutDb, autoLevelManualActivity, autoLevelActivityThresholdDb,
+    autoLevelOutputTrimDb, count
 };
+inline constexpr std::size_t legacyUtilityParameterCount = static_cast<std::size_t>(UtilityParameter::autoLevelTargetDb);
 inline constexpr std::size_t utilityParameterCount = static_cast<std::size_t>(UtilityParameter::count);
+inline constexpr std::size_t autoLevelParameterCount = utilityParameterCount - legacyUtilityParameterCount;
 struct UtilityParameterDescriptor {
     const char* id; const char* label; const char* unit;
     float min, max, initial;
@@ -50,7 +57,17 @@ inline constexpr std::array<UtilityParameterDescriptor, utilityParameterCount> u
     {"synth_cutoff", "Cutoff / fundamental", "Hz", 20, 20000, 1000, UtilityKind::synthFilter},
     {"synth_resonance", "Resonance", "%", 0, 100, 0, UtilityKind::synthFilter},
     {"synth_drive", "Drive", "dB", 0, 24, 0, UtilityKind::synthFilter},
-    {"synth_feedback", "Comb feedback / vowel X", "%", -95, 95, 50, UtilityKind::synthFilter}
+    {"synth_feedback", "Comb feedback / vowel X", "%", -95, 95, 50, UtilityKind::synthFilter},
+    {"auto_level_target", "Target", "dBFS RMS", -36, -6, -18, UtilityKind::autoLevel},
+    {"auto_level_average", "Average", "ms", 250, 10000, 3000, UtilityKind::autoLevel},
+    {"auto_level_response", "Response", "ms", 100, 5000, 1000, UtilityKind::autoLevel},
+    {"auto_level_tolerance", "Tolerance", "dB", 0, 6, 1, UtilityKind::autoLevel},
+    {"auto_level_amount", "Amount", "%", 0, 100, 100, UtilityKind::autoLevel},
+    {"auto_level_max_boost", "Max Boost", "dB", 0, 24, 6, UtilityKind::autoLevel},
+    {"auto_level_max_cut", "Max Cut", "dB", 0, 24, 12, UtilityKind::autoLevel},
+    {"auto_level_manual_activity", "Manual Activity", "", 0, 1, 0, UtilityKind::autoLevel, true},
+    {"auto_level_activity_threshold", "Activity Threshold", "dBFS", -90, -20, -55, UtilityKind::autoLevel},
+    {"auto_level_output_trim", "Output Trim", "dB", -24, 24, 0, UtilityKind::autoLevel}
 }};
 struct UtilitySettings {
     std::array<float, utilityParameterCount> values{};
@@ -159,20 +176,44 @@ public:
     void prepare(double sr, UtilityKind kind) {
         sr_ = utility_detail::rate(sr); kind_ = kind;
         if (kind == UtilityKind::synthFilter) vital_.prepare(sr_);
+        autoLevel_ = kind == UtilityKind::autoLevel ? std::make_unique<AutoLevel>() : nullptr;
+        if (autoLevel_) autoLevel_->prepare(sr);
         step_ = 1. - std::exp(-1. / (.01 * sr_));
 
         bridgeStep_ = std::exp(-1. / (.005 * sr_));
         ready_ = true; reset();
     }
     void reset() noexcept {
+        if (autoLevel_) autoLevel_->reset();
         clearFilters();
         initialized_ = false; reduction_ = 0; hold_ = 0;
-        gain_ = 1; monoAmount_ = 0; last_ = {}; bridge_ = {}; bridgeAmount_ = 0; mode_ = -1;
+        gain_ = targetGain_ = 1; gateMatchEligible_ = false; monoAmount_ = 0; last_ = {}; bridge_ = {}; bridgeAmount_ = 0; mode_ = -1;
     }
     std::array<float, 2> process(float left, float right, const UtilitySettings& settings) noexcept {
         using namespace utility_detail;
         if (!ready_) return {};
-        for (std::size_t i = 0; i < utilityParameterCount; ++i) {
+        if (autoLevel_) {
+            const auto first = settings.values.begin() + legacyUtilityParameterCount;
+            if (!initialized_ || !std::equal(first, settings.values.end(), autoLevelValues_.begin())) {
+                std::copy(first, settings.values.end(), autoLevelValues_.begin());
+                const auto getValue = [&](P id) { return float(parameter(settings, id)); };
+                AutoLevelSettings next;
+                next.targetDb = getValue(P::autoLevelTargetDb);
+                next.averageMs = getValue(P::autoLevelAverageMs);
+                next.responseMs = getValue(P::autoLevelResponseMs);
+                next.toleranceDb = getValue(P::autoLevelToleranceDb);
+                next.amount = getValue(P::autoLevelAmount);
+                next.maxBoostDb = getValue(P::autoLevelMaxBoostDb);
+                next.maxCutDb = getValue(P::autoLevelMaxCutDb);
+                next.manualActivity = getValue(P::autoLevelManualActivity) >= .5f;
+                next.activityThresholdDb = getValue(P::autoLevelActivityThresholdDb);
+                next.outputTrimDb = getValue(P::autoLevelOutputTrimDb);
+                autoLevel_->setSettings(next);
+                initialized_ = true;
+            }
+            return autoLevel_->process(left, right);
+        }
+        for (std::size_t i = 0; i < legacyUtilityParameterCount; ++i) {
             if (utilityParameters[i].kind != kind_) continue;
             const double target = parameter(settings, static_cast<UtilityParameter>(i));
             if (!initialized_ || utilityParameters[i].discrete) v_[i] = target;
@@ -182,7 +223,7 @@ public:
         if (kind_ == UtilityKind::gain) {
             // Smooth linear gain to reach true mute, not an asymptotic dB floor.
             const double targetDb = parameter(settings, P::gainDb);
-            const double target = targetDb <= -120 ? 0 : db(targetDb);
+            const double target = targetGain_ = targetDb <= -120 ? 0 : db(targetDb);
             gain_ = initialized_ ? gain_ + step_ * (target - gain_) : target;
             if (target == 0 && gain_ < 1.e-12) gain_ = 0;
             for (auto& x : y) x *= gain_;
@@ -207,6 +248,7 @@ public:
             double target = std::min(get(P::gateRange), std::max(0., (get(P::gateThreshold)-level)*(get(P::gateRatio)-1)));
             if (level >= get(P::gateThreshold)) hold_ = get(P::gateHold)*sr_*.001;
             else if (hold_ > 0) { hold_ -= 1; target = 0; }
+            gateMatchEligible_ = target == 0 && reduction_ < .1;
             const double ms = target < reduction_ ? get(P::gateAttack) : get(P::gateRelease);
             reduction_ += (1-std::exp(-1./(ms*.001*sr_)))*(target-reduction_);
             for (auto& x : y) x *= db(-reduction_);
@@ -235,6 +277,17 @@ public:
         last_ = {{safe(y[0]), safe(y[1])}};
         return {{output(last_[0]), output(last_[1])}};
     }
+    double targetGain() const noexcept { return targetGain_; }
+    bool gateMatchEligible() const noexcept { return gateMatchEligible_; }
+    // Audio-thread only. Stop after the bypass fade and reacquire on enable,
+    // so the next phrase never inherits a correction from before bypass.
+    void suspendAutoLevel() noexcept {
+        if (autoLevel_ && initialized_) {
+            autoLevel_->reset();
+            initialized_ = false;
+        }
+    }
+    AutoLevelSnapshot autoLevelSnapshot() const noexcept { return autoLevel_ ? autoLevel_->snapshot() : AutoLevelSnapshot{}; }
     float gainReductionDb() const noexcept { return kind_ == UtilityKind::gate ? static_cast<float>(reduction_) : 0.f; }
     // AUDIO thread only: small bounded value copy, never a GUI getter.
     UtilityDynamicsSnapshot dynamicsSnapshot() const noexcept {
@@ -306,7 +359,7 @@ public:
         const double f = std::isfinite(frequency) ? std::clamp(frequency, 0., sr*.5) : 0.;
         const auto p = [&settings](P id) { return parameter(settings, id); };
         if (kind == UtilityKind::gain) return {p(P::gainDb) <= -120 ? 0 : db(p(P::gainDb)), false};
-        if (kind == UtilityKind::gate) return {1, true};
+        if (kind == UtilityKind::gate || kind == UtilityKind::autoLevel) return {1, true};
         if (kind == UtilityKind::stereo) {
             const double w = p(P::stereoWidth)*.01;
             return {std::abs(.5*(1+(p(P::stereoSwap) ? -w : w))*(1-std::max(0., p(P::stereoBalance)*.01))), false};
@@ -326,6 +379,7 @@ public:
     }
 private:
     using P = UtilityParameter;
+    bool gateMatchEligible_ = false;
     double get(P p) const noexcept { return v_[static_cast<std::size_t>(p)]; }
     void clearFilters() noexcept {
         svf_ = {}; vital_.reset();
@@ -334,11 +388,13 @@ private:
     UtilityKind kind_ = UtilityKind::gain;
     bool ready_ = false, initialized_ = false;
     int mode_ = -1;
-    std::array<double, utilityParameterCount> v_{};
+    std::array<double, legacyUtilityParameterCount> v_{};
+    std::unique_ptr<AutoLevel> autoLevel_;
+    std::array<float, autoLevelParameterCount> autoLevelValues_{};
     std::array<double, 3> switches_{};
     std::array<std::array<utility_detail::SVF, 3>, 2> svf_{};
     vital_filter::Filter vital_;
-    double reduction_ = 0, hold_ = 0, gain_ = 1, bridgeAmount_ = 0, monoAmount_ = 0;
+    double reduction_ = 0, hold_ = 0, gain_ = 1, targetGain_ = 1, bridgeAmount_ = 0, monoAmount_ = 0;
     std::array<double, 2> last_{}, bridge_{};
 };
 } // namespace vocalstack

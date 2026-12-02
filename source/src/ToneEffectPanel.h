@@ -5,8 +5,10 @@
 #include "ParameterKnob.h"
 #include "ModulationUI.h"
 #include "ToneEqGraph.h"
+#include "SpatialEqResponse.h"
 #include "Waveshaper.h"
 #include <memory>
+#include <tuple>
 #include <vector>
 
 namespace vocalstack {
@@ -49,12 +51,14 @@ public:
 // fxOn/bypass control. slot 1..15 is a stable automation identity, not a node ID.
 class ToneEffectPanel final : public juce::Component, private juce::Timer {
 public:
-    ToneEffectPanel(Processor& processor, size_t fxSlot, NodeType nodeType)
+    ToneEffectPanel(Processor& processor, size_t fxSlot, NodeType nodeType, bool panelMix = false)
         : owner(processor), slot(fxSlot), type(nodeType) {
-        setName(isWave() ? "Waveshaper inspector" : isEq() ? "EQ8 inspector" : "Band routing inspector");
+        setName(isWave() ? "Waveshaper inspector" : isEq() ? "EQ8 inspector"
+                    : isSpatialEq() ? "3D EQ inspector" : "Band routing inspector");
                 mode.setModulationOwner(owner); quality.setModulationOwner(owner);
                 bandOn.setModulationOwner(owner); adaptive.setModulationOwner(owner); raw.setModulationOwner(owner); levelMatch.setModulationOwner(owner);
-        heading.setText(isWave() ? "WAVESHAPER" : isEq() ? "EQ8" : "BAND ROUTING", juce::dontSendNotification);
+        heading.setText(isWave() ? "WAVESHAPER" : isEq() ? "EQ8" : isSpatialEq() ? "3D EQ" : "BAND ROUTING",
+                    juce::dontSendNotification);
         heading.setFont(juce::Font(pixelFontOptions(14.0f, juce::Font::bold)));
         heading.setInterceptsMouseClicks(false, false);
         content.addAndMakeVisible(heading);
@@ -66,7 +70,14 @@ public:
             hint.setText("Select an effect in automation slots 1-15.", juce::dontSendNotification);
         } else if (isWave()) setupWave();
         else if (isEq()) setupEq();
+        else if (isSpatialEq()) setupSpatialEq();
         else setupBands();
+        if (slot >= 1 && slot <= 15 && (isWave() || (panelMix && isEq()))) {
+            mix = std::make_unique<toneui::Control>(owner, fxParameterId(slot, "Mix"), "Mix", "%");
+            mix->setLinear(true);
+            mix->slider.setTooltip("True dry/wet blend for this FX slot: 0% dry, 100% wet.");
+            content.addAndMakeVisible(*mix);
+        }
         contentViewport.setViewedComponent(&content, false);
         contentViewport.setScrollBarsShown(true, false);
         juce::Component::addAndMakeVisible(contentViewport);
@@ -74,13 +85,24 @@ public:
         detail::passiveControl(*this);
         startTimerHz(30);
     }
+   #if JUCE_WINDOWS
+    void setRoutingDragPreview(bool enabled) {
+        if (spatialView) spatialView->setRoutingDragPreview(enabled);
+    }
+   #endif
     ~ToneEffectPanel() override {
         stopTimer();
+        if (spatialView) spatialView->setBandEditCallbacks({});
+        finishSpatialGesture();
+        spatialResponse.reset();
         setLookAndFeel(nullptr);
         contentViewport.setViewedComponent(nullptr, false);
         expanded.reset();
         // Attachments must be detached before their controls are destroyed.
         modeAttachment.reset();
+        spatialShapeAttachment.reset();
+        spatialSlopeAttachment.reset();
+        spatialDynamicModeAttachment.reset();
         qualityAttachment.reset();
         enabledAttachment.reset();
         adaptiveAttachment.reset();
@@ -90,7 +112,21 @@ public:
     static constexpr int preferredHeight = 650;
     // Outer card viewports can size us to this height (including their Mix strip
     // separately) to keep a single vertical scroll owner. Width excludes their bar.
+    void setInspectorLayout(bool enabled) { inspectorLayout = enabled;
+        if (isSpatialEq()) expand.setVisible(enabled && !expandedView);
+        resized(); }
     int preferredContentHeight(int width) const {
+        const auto [knobWidth, knobHeight] = knobCell();
+        const int mixSpace = mix ? fxui::mixHeight + 6 : 0;
+        if (isSpatialEq()) {
+            const int inner = juce::jmax(1, width - 16);
+            const int columns = juce::jmax(1, (inner + knobGap) / (knobWidth + knobGap));
+            const int rowHeight = ((4 + columns - 1) / columns) * (knobHeight + knobGap);
+            const auto layout = spatialLayout(inner);
+            return layout.plotRowHeight() + (width < compactWidth ? 277 : 253)
+                - (layout.choicesAtRight ? 2 * spatialChoiceRow : 0)
+                + (layout.knobsAtRight ? 0 : rowHeight) + (spatialDynamicsVisible ? rowHeight : 0);
+        }
         if (width >= 620) {
             // Reserve the scrollbar before measuring so the breakpoint cannot oscillate.
             const int inner = juce::jmax(1, width - contentViewport.getScrollBarThickness() - 16);
@@ -98,7 +134,7 @@ public:
             const int columns = juce::jmax(1, (controlWidth + knobGap) / (knobWidth + knobGap));
             const int count = isEq() ? 5 : isWave() ? 3 : 2;
             const int gridHeight = ((count + columns - 1) / columns) * (knobHeight + knobGap);
-            return juce::jmax(280, (isEq() ? 158 : isWave() ? 148 : 83) + gridHeight);
+            return juce::jmax(280, (isEq() ? 158 : isWave() ? 148 : 83) + gridHeight) + mixSpace;
         }
         const int inner = juce::jmax(1, width - 16);
         const int columns = juce::jmax(1, (inner + knobGap) / (knobWidth + knobGap));
@@ -107,8 +143,8 @@ public:
         // Match the fixed rows in layoutContent; short inspectors scroll without shrinking plots.
         const bool compact = width < compactWidth;
         const int fixedHeight = isEq() ? (compact ? 445 : 485)
-                                      : isWave() ? (compact ? 450 : 510) : (compact ? 314 : 394);
-        return juce::jmax(preferredHeight, fixedHeight + gridHeight);
+                                      : isWave() ? (compact ? 404 : 464) : (compact ? 314 : 394);
+        return juce::jmax(preferredHeight, fixedHeight + gridHeight + mixSpace);
     }
     void setNeon(bool enabled) {
         neon = enabled;
@@ -122,15 +158,18 @@ public:
         heading.setFont(juce::Font(pixelFontOptions(14.0f,
             selectedTheme == Theme::spectral ? juce::Font::plain : juce::Font::bold)));
         hint.setColour(juce::Label::textColourId, device ? juce::Colour(0xffaebbc2) : p.muted);
+        if (mix) mix->setNeon(neon);
         for (auto& c : controls) c->setNeon(neon);
         for (auto& c : bandControls) c->setNeon(neon);
-        for (auto* b : std::initializer_list<juce::TextButton*>{&expand, &bandOn, &remove, &adaptive, &raw, &levelMatch}) {
+        for (auto& c : dynamicControls) c->setNeon(neon);
+        for (auto* b : std::initializer_list<juce::TextButton*>{&expand, &bandOn, &remove, &adaptive, &raw, &levelMatch,
+                &cameraButtons[0], &cameraButtons[1], &cameraButtons[2]}) {
             b->setColour(juce::TextButton::buttonColourId, device ? juce::Colour(0xff303932) : p.inset);
             b->setColour(juce::TextButton::buttonOnColourId, device ? accent : p.accent);
             b->setColour(juce::TextButton::textColourOffId, device ? juce::Colour(0xffe4e9ee) : p.text);
             b->setColour(juce::TextButton::textColourOnId, juce::Colour(0xff151b20));
         }
-        for (auto* combo : {&mode, &quality}) {
+        for (auto* combo : {&mode, &quality, &slope, &dynamicsMode}) {
             modulationui::styleCombo(*combo, p);
             if (device) {
                 combo->setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff303932));
@@ -139,9 +178,17 @@ public:
             }
         }
         qualityLabel.setColour(juce::Label::textColourId, device ? juce::Colour(0xffb8c4ca) : p.muted);
+        dynamicsLabel.setColour(juce::Label::textColourId, device ? juce::Colour(0xffb8c4ca) : p.muted);
         modulationui::styleViewport(contentViewport, p);
         if (graph) graph->setNeon(neon);
         if (visual) visual->setNeon(neon);
+        if (spatialView) {
+            const auto back = spatialBackColour(selectedTheme, p);
+            const auto cut = back.withRotatedHue(.5f).withMultipliedSaturation(.65f).interpolatedWith(p.text, .24f);
+            spatialView->setPalette(p.inset, p.border.interpolatedWith(p.muted, .25f), p.secondary);
+            spatialView->setBandDepthColours(p.accent, back);
+            spatialView->setDeltaColours(back, selectedTheme == Theme::neon ? juce::Colour(0xffff9a77) : cut);
+        }
         if (expanded) expanded->setTheme(selectedTheme);
         updateBandButtons();
         repaint();
@@ -167,23 +214,55 @@ public:
     }
 private:
     static constexpr int compactWidth = 320;
-    static constexpr int knobWidth = 68, knobHeight = 100, knobGap = 2;
-    // The textured track contains its name and editable value.
-    static constexpr int mixHeight = 44;
+    static constexpr int knobGap = fxui::gap;
+    fxui::KnobCell knobCell() const noexcept {
+        return fxui::knobCell(inspectorLayout && !isSpatialEq() ? fxui::Density::routing : fxui::Density::stack,
+            isWave() || isEq() ? fxui::KnobSize::large : fxui::KnobSize::small);
+    }
+    static juce::Colour spatialBackColour(Theme theme, const ThemePalette& p) {
+        return theme == Theme::neon ? juce::Colour(0xff63dfff) : p.secondary;
+    }
+    static constexpr int spatialCameraWidth = 52, spatialChoiceRow = 31;
+    static constexpr auto spatialSideKnob = fxui::knobCell(fxui::Density::stack, fxui::KnobSize::large);
+    struct SpatialLayout {
+        juce::Point<int> plot;
+        bool knobsAtRight, choicesAtRight;
+        int plotRowHeight() const noexcept {
+            return knobsAtRight ? std::max(plot.y, 2 * spatialSideKnob.height + knobGap) : plot.y;
+        }
+    };
+    SpatialLayout spatialLayout(int inner) const noexcept {
+        constexpr auto aspect = SpatialEqView::preferredPlotAspectRatio();
+        constexpr int separation = 3 * knobGap;
+        constexpr int sideWidth = 2 * spatialSideKnob.width + knobGap + separation;
+        const bool right = !inspectorLayout && inner >= sideWidth + juce::roundToInt(140 * aspect);
+        const int maxHeight = expandedView ? 420 : 300;
+        const int width = std::min(inner - (right ? sideWidth : 0), juce::roundToInt(maxHeight * aspect));
+        constexpr auto minChoiceWidth = fxui::knobCell(fxui::Density::stack, fxui::KnobSize::medium).width;
+        const bool choicesAtRight = right && inner - width - sideWidth >= minChoiceWidth + separation;
+        return {{width, std::max(1, juce::roundToInt(width / aspect))}, right, choicesAtRight};
+    }
+    bool inspectorLayout = false;
+    std::unique_ptr<toneui::Control> mix;
     void layoutContent() {
-        const bool wide = getWidth() >= 620;
+        const bool wide = !isSpatialEq() && getWidth() >= 620;
         const bool compact = !wide && content.getWidth() < compactWidth;
         auto area = content.getLocalBounds().reduced(8);
+        const auto [knobWidth, knobHeight] = knobCell();
         auto top = area.removeFromTop(23);
-        if (isEq()) expand.setBounds(top.removeFromRight(91));
+        if (expand.isVisible()) expand.setBounds(top.removeFromRight(91));
         heading.setBounds(top);
         area.removeFromTop(5);
+        if (mix) {
+            mix->setBounds(area.removeFromTop(fxui::mixHeight));
+            area.removeFromTop(6);
+        }
         juce::Rectangle<int> plotArea;
         if (wide) {
             plotArea = area.removeFromLeft(area.getWidth() * 44 / 100);
             area.removeFromLeft(6);
         }
-        const auto knobGrid = [&] {
+        const auto knobGrid = [&](bool dynamicsOnly = false) {
             const int columns = juce::jmax(1, (area.getWidth() + knobGap) / (knobWidth + knobGap));
             const int y = area.getY();
             int index = 0;
@@ -196,16 +275,59 @@ private:
                     ++index;
                 }
             };
-            place(bandControls);
-            place(controls);
+            if (dynamicsOnly) place(dynamicControls);
+            else {
+                place(bandControls);
+                place(controls);
+            }
             area.removeFromTop(((index + columns - 1) / columns) * (knobHeight + knobGap));
         };
-        if (graph) {
+        if (isSpatialEq()) {
+            const auto layout = spatialLayout(juce::jmax(1, area.getWidth()));
+            auto cameraRow = area.removeFromTop(24).withWidth(layout.plot.x);
+            for (auto it = cameraButtons.rbegin(); it != cameraButtons.rend(); ++it) {
+                it->setBounds(cameraRow.removeFromRight(spatialCameraWidth));
+                cameraRow.removeFromRight(fxui::gap);
+            }
+            auto row = area.removeFromTop(layout.plotRowHeight());
+            const auto plot = row.removeFromLeft(layout.plot.x).withHeight(layout.plot.y);
+            if (spatialView) spatialView->setBounds(plot);
+            if (spatialMonitor) spatialMonitor->setBounds(plot);
+            if (layout.knobsAtRight) {
+                row.removeFromLeft(3 * knobGap);
+                for (size_t i = 0; i < bandControls.size(); ++i)
+                    bandControls[i]->setBounds(row.getX() + int(i % 2) * (spatialSideKnob.width + knobGap),
+                        row.getY() + int(i / 2) * (spatialSideKnob.height + knobGap),
+                        spatialSideKnob.width, spatialSideKnob.height);
+                if (layout.choicesAtRight) {
+                    row.removeFromLeft(2 * spatialSideKnob.width + 4 * knobGap);
+                    mode.setBounds(row.removeFromTop(spatialChoiceRow).withTrimmedBottom(2));
+                    slope.setBounds(row.removeFromTop(spatialChoiceRow).withTrimmedBottom(2));
+                }
+            }
+            area.removeFromTop(5);
+            layoutBandChips(area, compact);
+            auto actions = area.removeFromTop(24);
+            bandOn.setBounds(actions.removeFromLeft(56));
+            actions.removeFromLeft(2);
+            remove.setBounds(actions.removeFromLeft(64));
+            area.removeFromTop(2);
+            if (!layout.knobsAtRight) knobGrid();
+            if (!layout.choicesAtRight) {
+                mode.setBounds(area.removeFromTop(spatialChoiceRow).withTrimmedBottom(2));
+                slope.setBounds(area.removeFromTop(spatialChoiceRow).withTrimmedBottom(2));
+            }
+            auto dynamicsRow = area.removeFromTop(29);
+            dynamicsLabel.setBounds(dynamicsRow.removeFromLeft(juce::jmin(128, dynamicsRow.getWidth() / 2)));
+            dynamicsMode.setBounds(dynamicsRow);
+            area.removeFromTop(4);
+            if (spatialDynamicsVisible) knobGrid(true);
+        } else if (graph) {
             const int columns = juce::jmax(1, (area.getWidth() + knobGap) / (knobWidth + knobGap));
             const int gridHeight = ((int(bandControls.size() + controls.size()) + columns - 1) / columns)
                                    * (knobHeight + knobGap);
             const int graphHeight = wide ? juce::jlimit(200, 480, plotArea.getHeight() - 36)
-                : compact ? 200 : juce::jlimit(260, 480, content.getHeight() - gridHeight - 209);
+                : compact ? 200 : juce::jlimit(260, 480, content.getHeight() - gridHeight - 209 - (mix ? fxui::mixHeight + 6 : 0));
             if (wide) {
                 graph->setBounds(plotArea.removeFromTop(graphHeight));
                 plotArea.removeFromTop(6);
@@ -213,14 +335,7 @@ private:
                 graph->setBounds(area.removeFromTop(graphHeight));
                 area.removeFromTop(5);
             }
-            const int chipColumns = compact ? 4 : 8;
-            for (int row = 0; row < 8 / chipColumns; ++row) {
-                auto chips = area.removeFromTop(24);
-                for (int col = 0; col < chipColumns; ++col)
-                    bandButtons[size_t(row * chipColumns + col)].setBounds(
-                        chips.removeFromLeft(chips.getWidth() / (chipColumns - col)).reduced(1));
-            }
-            area.removeFromTop(4);
+            layoutBandChips(area, compact);
             auto actions = area.removeFromTop(24);
             bandOn.setBounds(actions.removeFromLeft(56));
             actions.removeFromLeft(2);
@@ -258,22 +373,12 @@ private:
                 levelMatch.setButtonText("Match");
                 levelMatch.setBounds(toggles.removeFromLeft(64));
                 area.removeFromTop(2);
-                if (wide) {
-                    auto qualityRow = area.removeFromTop(29);
-                    qualityLabel.setBounds(qualityRow.removeFromLeft(52));
-                    quality.setBounds(qualityRow);
-                } else {
-                    qualityLabel.setBounds(area.removeFromTop(18));
-                    quality.setBounds(area.removeFromTop(29));
-                }
+                qualityLabel.setBounds(area.removeFromTop(20));
+                quality.setBounds(area.removeFromTop(29));
                 area.removeFromTop(2);
             }
             knobGrid();
-            for (auto& control : controls) {
-                if (control->slider.getSliderStyle() != juce::Slider::LinearHorizontal) continue;
-                control->setBounds(area.removeFromTop(mixHeight));
-                area.removeFromTop(2);
-            }
+
         }
         area.removeFromTop(6);
         hint.setBounds(wide ? plotArea : area);
@@ -281,12 +386,12 @@ private:
 private:
     class ExpandedWindow final : public juce::DocumentWindow {
     public:
-        ExpandedWindow(Processor& owner, size_t slot, NodeType type, Theme selectedTheme)
-            : juce::DocumentWindow("EQ8 | expanded editor", themePalette(selectedTheme).background, juce::DocumentWindow::closeButton) {
+        ExpandedWindow(Processor& owner, size_t slot, NodeType type, Theme selectedTheme, juce::Component& anchor)
+            : juce::DocumentWindow(type == NodeType::spatialEq ? "3D EQ | expanded editor" : "EQ8 | expanded editor", themePalette(selectedTheme).background, juce::DocumentWindow::closeButton) {
             // Desktop windows do not inherit the plugin editor's component tree.
             getProperties().set(vocalstackThemeProperty, int(selectedTheme));
             setUsingNativeTitleBar(true);
-            panel = new ToneEffectPanel(owner, slot, type);
+            panel = new ToneEffectPanel(owner, slot, type, true);
             panel->expand.setVisible(false);
             panel->expandedView = true;
             setContentOwned(panel, false);
@@ -294,7 +399,8 @@ private:
             setResizeLimits(400, 650, 1400, 1000);
             setWantsKeyboardFocus(false);
             setMouseClickGrabsKeyboardFocus(false);
-            centreWithSize(780, 700);
+            centreAroundComponent(&anchor, 780, 700);
+            panel->setNeon(selectedTheme == Theme::neon);
         }
         void closeButtonPressed() override { setVisible(false); }
         void setTheme(Theme selectedTheme) {
@@ -306,10 +412,19 @@ private:
     private:
         ToneEffectPanel* panel = nullptr; // owned by DocumentWindow
     };
-    // These values are the appended Routing.h contract; keeping this header
-    // independent of enum spellings permits parallel routing/backend work.
-    bool isWave() const { return type == static_cast<NodeType>(6); }
-    bool isEq() const { return type == static_cast<NodeType>(7); }
+    bool isWave() const { return type == NodeType::waveshaper; }
+    bool isEq() const { return type == NodeType::equalizer; }
+    bool isSpatialEq() const { return type == NodeType::spatialEq; }
+    void layoutBandChips(juce::Rectangle<int>& area, bool compact) {
+        const int columns = compact ? 4 : 8;
+        for (int row = 0; row < 8 / columns; ++row) {
+            auto chips = area.removeFromTop(24);
+            for (int col = 0; col < columns; ++col)
+                bandButtons[size_t(row * columns + col)].setBounds(
+                    chips.removeFromLeft(chips.getWidth() / (columns - col)).reduced(1));
+        }
+        area.removeFromTop(4);
+    }
     void addControl(const char* field, const char* title, const char* unit) {
         auto c = std::make_unique<toneui::Control>(owner, toneParameterId(slot, field), title, unit);
         content.addAndMakeVisible(*c);
@@ -354,6 +469,9 @@ private:
         mode.setTooltip("Original transfer curves grouped by family; the first three preserve legacy identities");
         attachMode(toneParameterId(slot, "WaveAlgorithm"));
         qualityLabel.setText("Quality", juce::dontSendNotification);
+        qualityLabel.setFont(juce::Font(pixelFontOptions(fxui::controlFontSize)));
+        for (auto* combo : { &mode, &quality })
+            combo->getProperties().set("vocalstackControlFontSize", fxui::controlFontSize);
         qualityLabel.setInterceptsMouseClicks(false, false); content.addAndMakeVisible(qualityLabel);
         quality.setName("Waveshaper quality");
         quality.addItem("Off / project-rate ADAA", 1); quality.addItem("2x IIR", 2); quality.addItem("4x IIR", 3);
@@ -378,11 +496,6 @@ private:
         levelMatch.setTooltip("Bounded stereo RMS matching for audition; settles over time, not a limiter or LUFS match. Manual Output trim remains active.");
         content.addAndMakeVisible(levelMatch);
         levelMatchAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(owner.parameters, levelMatch.getComponentID(), levelMatch);
-        auto mix = std::make_unique<toneui::Control>(owner, fxParameterId(slot, "Mix"), "Dry / wet", "%");
-        mix->setLinear(true);
-        mix->slider.setTooltip("True dry/wet blend; drive can increase level. Output trim is not a limiter.");
-        content.addAndMakeVisible(*mix);
-        controls.push_back(std::move(mix));
         if (controls.size() > 2) controls[2]->setEnabled(Waveshaper::hasShapeAmount(toneui::effectiveWaveShape(owner, slot)));
         hint.setText("Raw adds aliasing; Quality reduces it.\nLevel match aids RMS comparison, not peak limiting.", juce::dontSendNotification);
     }
@@ -394,26 +507,15 @@ private:
         expand.setTooltip("Open a larger, resizable EQ editor. Both views follow host automation.");
         expand.onClick = [this] {
             const auto selectedTheme = componentTheme(*this, neon);
-            if (!expanded) expanded = std::make_unique<ExpandedWindow>(owner, slot, type, selectedTheme);
+            if (!expanded) expanded = std::make_unique<ExpandedWindow>(owner, slot, type, selectedTheme, *this);
             expanded->setTheme(selectedTheme);
             expanded->setVisible(true);
             expanded->toFront(false);
         };
         content.addAndMakeVisible(expand);
-        for (size_t b = 0; b < bandButtons.size(); ++b) {
-            auto& button = bandButtons[b];
-            button.setButtonText(juce::String(int(b + 1)));
-            button.setName("Select EQ band " + juce::String(int(b + 1)));
-            button.setTooltip("Select band " + juce::String(int(b + 1)) + "; selection does not alter audio");
-            button.onClick = [this, b] { selectBand(b); };
-            content.addAndMakeVisible(button);
-        }
+        setupBandChips();
         for (size_t m = 0; m < toneui::modeLabels.size(); ++m) mode.addItem(toneui::modeLabels[m], int(m + 1));
         mode.setName("Band filter mode");
-        bandOn.setButtonText("On");
-        bandOn.setClickingTogglesState(true);
-        bandOn.setTooltip("Enable this band, retaining its frequency, gain, Q and mode");
-        content.addAndMakeVisible(bandOn);
         remove.setButtonText("Remove");
         remove.setTooltip("Disable the selected band; its stable automation slot and values are retained");
         remove.onClick = [this] {
@@ -437,6 +539,217 @@ private:
         hint.setText("Click: bell | drag ends: shelf / sides: cut\nBottom: notch | Alt-wheel: Q | FFT: right dBFS scale", juce::dontSendNotification);
         selectBand(0);
     }
+    void setupBandChips() {
+        for (size_t b = 0; b < bandButtons.size(); ++b) {
+            auto& button = bandButtons[b];
+            button.setButtonText(juce::String(int(b + 1)));
+            button.setName("Select EQ band " + juce::String(int(b + 1)));
+            button.setTooltip("Select band " + juce::String(int(b + 1)) + "; selection does not alter audio");
+            button.onClick = [this, b] { selectBand(b); };
+            content.addAndMakeVisible(button);
+        }
+        bandOn.setButtonText("On");
+        bandOn.setClickingTogglesState(true);
+        bandOn.setTooltip("Enable this band without resetting its controls");
+        content.addAndMakeVisible(bandOn);
+    }
+    using CameraView = SpatialEqView::CameraView;
+    static constexpr double spatialLow = 20.0, spatialHigh = 20000.0;
+    static double spatialFrequencyAt(float position) {
+        return spatialLow * std::pow(spatialHigh / spatialLow, std::clamp(position, 0.0f, 1.0f));
+    }
+    float spatialFrequencyForEdit(float position) const {
+        return float(std::min(spatialFrequencyAt(position), .475 * toneui::visualSampleRate(owner.getSampleRate())));
+    }
+    void finishSpatialGesture() {
+        if (spatialFrequencyGesture) spatialFrequencyGesture->endGesture();
+        if (spatialGainGesture) spatialGainGesture->endGesture();
+        spatialFrequencyGesture.reset();
+        spatialGainGesture.reset();
+    }
+    void moveSpatialBand(size_t index, float position, std::optional<float> gainDelta) {
+        using namespace processorRouting;
+        if (index >= spatialSlots.size()) return;
+        const auto band = spatialSlots[index];
+        const auto id = [&](size_t field) { return spatialEqBandParameterId(slot, band, field); };
+        if (toneui::value(owner, id(spatialOn)) < .5f) return;
+        const auto makeGesture = [&](size_t field) -> std::unique_ptr<juce::ParameterAttachment> {
+            if (auto* p = owner.parameters.getParameter(id(field))) {
+                auto attachment = std::make_unique<juce::ParameterAttachment>(*p, nullptr);
+                attachment->beginGesture();
+                return attachment;
+            }
+            return {};
+        };
+        if (!spatialFrequencyGesture) spatialFrequencyGesture = makeGesture(spatialFrequency);
+        if (spatialFrequencyGesture) spatialFrequencyGesture->setValueAsPartOfGesture(spatialFrequencyForEdit(position));
+        if (gainDelta && (spatialGainGesture || *gainDelta != 0.0f)
+            && toneui::value(owner, id(spatialShape)) <= int(SpatialEqShape::HighShelf)) {
+            if (!spatialGainGesture) {
+                spatialDragStartGain = toneui::value(owner, id(spatialGain));
+                spatialGainGesture = makeGesture(spatialGain);
+            }
+            if (spatialGainGesture) spatialGainGesture->setValueAsPartOfGesture(spatialDragStartGain + *gainDelta);
+        }
+        refreshSpatialView();
+    }
+    void addSpatialBand(float position, float gain, float depth) {
+        using namespace processorRouting;
+        for (size_t b = 0; b < bandButtons.size(); ++b) {
+            const auto id = [&](size_t field) { return spatialEqBandParameterId(slot, b, field); };
+            if (toneui::value(owner, id(spatialOn)) >= .5f) continue;
+            toneui::edit(owner, id(spatialShape), 0);
+            toneui::edit(owner, id(spatialFrequency), spatialFrequencyForEdit(position));
+            toneui::edit(owner, id(spatialGain), gain);
+            toneui::edit(owner, id(spatialQ), 1);
+            toneui::edit(owner, id(spatialDepth), depth * 100);
+            toneui::edit(owner, spatialEqSlopeParameterId(slot, b), float(spatialEqDefaultSlopeIndex));
+            toneui::edit(owner, spatialEqDynamicParameterId(slot, b, dynamicMode), 0);
+            toneui::edit(owner, id(spatialOn), 1);
+            selectBand(b);
+            refreshSpatialView();
+            return;
+        }
+    }
+    void removeSpatialBand(size_t band) {
+        toneui::edit(owner, spatialEqBandParameterId(slot, band, processorRouting::spatialOn), 0);
+        refreshSpatialView();
+        updateBandButtons();
+    }
+    void refreshSpatialView() {
+        if (!spatialView || !spatialView->isShowing()) return;
+        using namespace processorRouting;
+        const auto rate = toneui::visualSampleRate(owner.getSampleRate());
+        if (!spatialResponse || spatialResponseRate != rate) {
+            spatialResponse.reset();
+            spatialCurves = {};
+            spatialResponseRate = rate;
+            spatialResponse = std::make_unique<SpatialEqResponse>(rate, spatialLow, spatialHigh,
+                [this](size_t band, SpatialEqResponse::Revision revision, const SpatialEqView::Samples& samples) {
+                    auto& curve = spatialCurves[band];
+                    if (curve.revision != revision) return;
+                    curve.samples = samples;
+                    curve.measuredPosition = curve.requestedPosition;
+                    spatialCurvesDirty = true;
+                });
+        }
+        const auto parameter = [&](const juce::String& id, float fallback) {
+            return toneui::visualParameter(owner, id, fallback, &spatialModulation);
+        };
+        std::vector<size_t> slots;
+        std::vector<SpatialEqView::Band> bands;
+        int selected = -1;
+        bool bandsChanged = std::exchange(spatialCurvesDirty, false);
+        for (size_t b = 0; b < spatialCurves.size(); ++b) {
+            SpatialEqValues values{};
+            for (size_t field = 0; field < values.size(); ++field)
+                values[field] = parameter(spatialEqBandParameterId(slot, b, field), spatialEqFields[field].initial);
+            auto band = spatialEqBandFromValues(values);
+            auto& curve = spatialCurves[b];
+            if (!band.enabled) {
+                if (curve.revision) spatialResponse->discard(b);
+                curve = {};
+                continue;
+            }
+            band.slopeDbPerOctave = spatialEqSlopeFromIndex(parameter(spatialEqSlopeParameterId(slot, b), float(spatialEqDefaultSlopeIndex)));
+            const auto hz = std::min(double(band.frequency), rate * .475);
+            const float position = float(std::log(hz / spatialLow) / std::log(spatialHigh / spatialLow));
+            const bool cut = band.shape == SpatialEqShape::LowCut || band.shape == SpatialEqShape::HighCut;
+            const auto key = std::tuple{band.shape, hz, band.shape <= SpatialEqShape::HighShelf ? band.gainDb : 0.f,
+                cut && band.slopeDbPerOctave == 6 ? 0.f : band.q, cut ? band.slopeDbPerOctave : 0};
+            if (!curve.revision || curve.key != key) {
+                if (std::get<0>(curve.key) != band.shape) {
+                    curve.samples = {};
+                    curve.measuredPosition.reset();
+                }
+                curve.key = key;
+                curve.requestedPosition = position;
+                curve.revision = spatialResponse->request(b, band);
+                bandsChanged = true;
+            }
+            if (curve.depth != band.depth) bandsChanged = true;
+            curve.depth = band.depth;
+            if (b == selectedBand) selected = int(bands.size());
+            bands.push_back({curve.samples, position, band.depth, {}, int(b), curve.measuredPosition});
+            slots.push_back(b);
+        }
+        if (bandsChanged || slots != spatialSlots) spatialView->setBands(bands);
+        spatialSlots = std::move(slots);
+        spatialView->setSelectedBand(selected);
+    }
+    void refreshSpatialSpectrum() {
+        SpatialEqView::Samples levels{};
+        if (spatialMonitor->hasLiveFrame()) {
+            const auto rate = spatialMonitor->monitorFrame().sampleRate;
+            for (size_t i = 0; i < levels.size(); ++i) {
+                const auto hz = spatialFrequencyAt(float(i) / float(levels.size() - 1));
+                const auto db = spatialMonitor->inputSpectrum().levelDbAt(hz, rate);
+                levels[i] = std::clamp((db + 96.f) / 96.f, 0.f, 1.f);
+            }
+        }
+        spatialView->setSpectrum(levels, {});
+    }
+    void setupSpatialEq() {
+        setupBandChips();
+        spatialMonitor = std::make_unique<toneui::FxMonitorView>(owner, slot, true);
+        spatialMonitor->setInterceptsMouseClicks(false, false);
+        content.addAndMakeVisible(*spatialMonitor);
+        spatialView = std::make_unique<SpatialEqView>();
+        spatialView->setName("3D EQ response and input spectrum");
+        spatialView->setReferenceStyle(true);
+        content.addAndMakeVisible(*spatialView);
+        spatialView->setBandEditCallbacks({
+            [this](float position, float gain) { addSpatialBand(position, gain, 0); },
+            [this](size_t index) { if (index < spatialSlots.size()) selectBand(spatialSlots[index]); },
+            [this](size_t index) { if (index < spatialSlots.size()) removeSpatialBand(spatialSlots[index]); },
+            {},
+            [this](size_t index, float delta) {
+                if (index >= spatialSlots.size()) return;
+                const auto id = spatialEqBandParameterId(slot, spatialSlots[index], processorRouting::spatialQ);
+                toneui::edit(owner, id, std::clamp(toneui::value(owner, id, 1.f) * std::pow(2.f, delta), .1f, 30.f));
+                refreshSpatialView();
+            },
+            [this](size_t index, float position) { moveSpatialBand(index, position, std::nullopt); },
+            [this](float position, float gain, float depth) { addSpatialBand(position, gain, depth); },
+            [this] { finishSpatialGesture(); },
+            [this](size_t index, float position, float delta) { moveSpatialBand(index, position, delta); }});
+        for (size_t i = 0; i < cameraButtons.size(); ++i) {
+            auto& button = cameraButtons[i];
+            button.setButtonText(std::array{"3D", "Top", "Front"}[i]);
+            button.onClick = [this, i] { spatialView->setCameraView(static_cast<CameraView>(i)); };
+            content.addAndMakeVisible(button);
+        }
+        spatialView->onCameraViewChanged = [this](CameraView view) {
+            for (size_t i = 0; i < cameraButtons.size(); ++i)
+                cameraButtons[i].setToggleState(i == size_t(view), juce::dontSendNotification);
+        };
+        spatialView->onCameraViewChanged(CameraView::threeD);
+        expand.setButtonText("Expand");
+        expand.onClick = [this] {
+            const auto selectedTheme = componentTheme(*this, neon);
+            if (!expanded) expanded = std::make_unique<ExpandedWindow>(owner, slot, type, selectedTheme, *this);
+            expanded->setVisible(true);
+            expanded->toFront(false);
+        };
+        content.addChildComponent(expand);
+        remove.setButtonText("Remove");
+        remove.onClick = [this] { removeSpatialBand(selectedBand); };
+        content.addAndMakeVisible(remove);
+        mode.addItemList(processorRouting::spatialEqShapeNames, 1);
+        mode.setName("3D EQ band shape");
+        slope.addItemList(processorRouting::spatialEqSlopeNames, 1);
+        slope.setName("3D EQ cut slope");
+        slope.setTooltip("Slope applies only to Low Cut and High Cut. A 6 dB/oct cut ignores Q.");
+        dynamicsLabel.setText("Internal dynamics", juce::dontSendNotification);
+        dynamicsLabel.setFont(hint.getFont());
+        dynamicsLabel.setInterceptsMouseClicks(false, false);
+        content.addAndMakeVisible(dynamicsLabel);
+        dynamicsMode.addItemList(processorRouting::spatialEqDynamicModeNames, 1);
+        dynamicsMode.setName("3D EQ internal dynamics");
+        dynamicsMode.setTooltip("Bell and shelves only. Downward cuts and Upward boosts above threshold using the internal detector.");
+        hint.setText("Depth is per band. At 0%, only the direct EQ is heard.", juce::dontSendNotification);
+        selectBand(0);
+    }
     void setupBands() {
         visual = std::make_unique<toneui::CrossoverVisual>(owner, slot);
         content.addAndMakeVisible(*visual);
@@ -451,6 +764,41 @@ private:
         controls[1]->slider.setTooltip("Mid / High boundary in 3-band mode. Keep above the low crossover.");
         updateBands();
     }
+    void bindSpatialChoice(toneui::PassiveComboBox& combo, const juce::String& id,
+                           std::unique_ptr<juce::ParameterAttachment>& attachment) {
+        combo.onChange = nullptr;
+        attachment.reset();
+        combo.setComponentID(id);
+        content.addAndMakeVisible(combo);
+        if (auto* parameter = owner.parameters.getParameter(id)) {
+            attachment = std::make_unique<juce::ParameterAttachment>(*parameter, [this, &combo](float raw) {
+                combo.setSelectedId(int(std::lround(raw)) + 1, juce::dontSendNotification);
+                updateSpatialBandControls();
+            });
+            combo.onChange = [&combo, &attachment] {
+                if (attachment && combo.getSelectedId() > 0)
+                    attachment->setValueAsCompleteGesture(float(combo.getSelectedId() - 1));
+            };
+            attachment->sendInitialUpdate();
+        }
+    }
+    void updateSpatialBandControls() {
+        const int shape = mode.getSelectedId() - 1;
+        const bool cut = shape == int(SpatialEqShape::LowCut) || shape == int(SpatialEqShape::HighCut);
+        const bool tonal = shape >= int(SpatialEqShape::Bell) && shape <= int(SpatialEqShape::HighShelf);
+        slope.setEnabled(cut);
+        dynamicsMode.setEnabled(tonal);
+        const bool showDynamics = tonal && dynamicsMode.getSelectedId() > 1;
+        for (auto& control : dynamicControls) control->setVisible(showDynamics);
+        if (bandControls.size() == 4) {
+            bandControls[1]->setEnabled(tonal);
+            bandControls[2]->setEnabled(!cut || processorRouting::spatialEqSlopeFromIndex(float(slope.getSelectedId() - 1)) != 6);
+        }
+        if (spatialDynamicsVisible != showDynamics) {
+            spatialDynamicsVisible = showDynamics;
+            if (!dynamicControls.empty()) resized();
+        }
+    }
     void selectBand(size_t band) {
         if (band > 7) return;
         // Re-selecting the current chip must not interrupt a live text/slider edit.
@@ -459,8 +807,14 @@ private:
         modeAttachment.reset();
         enabledAttachment.reset();
         bandControls.clear();
-        attachMode(eqBandParameterId(slot, band, "Mode"));
-        const auto onId = eqBandParameterId(slot, band, "On");
+        dynamicControls.clear();
+        if (isSpatialEq()) {
+            bindSpatialChoice(mode, spatialEqBandParameterId(slot, band, processorRouting::spatialShape), spatialShapeAttachment);
+            bindSpatialChoice(slope, spatialEqSlopeParameterId(slot, band), spatialSlopeAttachment);
+            bindSpatialChoice(dynamicsMode, spatialEqDynamicParameterId(slot, band, processorRouting::dynamicMode), spatialDynamicModeAttachment);
+        } else attachMode(eqBandParameterId(slot, band, "Mode"));
+        const auto onId = isSpatialEq() ? spatialEqBandParameterId(slot, band, processorRouting::spatialOn)
+                                       : eqBandParameterId(slot, band, "On");
         bandOn.setComponentID(onId);
         if (owner.parameters.getParameter(onId)) {
             bandOn.setEnabled(true);
@@ -469,35 +823,60 @@ private:
         const std::array<const char*, 3> fields{"Frequency", "Gain", "Q"};
         const std::array<const char*, 3> titles{"Frequency", "Gain", "Q"};
         const std::array<const char*, 3> units{"Hz", "dB", "Q"};
-        for (size_t i = 0; i < fields.size(); ++i) {
-            auto c = std::make_unique<toneui::Control>(owner, eqBandParameterId(slot, band, fields[i]), titles[i], units[i]);
+        const auto add = [&](const juce::String& id, const char* title, const char* unit) {
+            auto c = std::make_unique<toneui::Control>(owner, id, title, unit);
             content.addAndMakeVisible(*c);
             c->setNeon(neon);
             bandControls.push_back(std::move(c));
+        };
+        if (isSpatialEq()) {
+            for (size_t p = processorRouting::spatialFrequency; p <= processorRouting::spatialDepth; ++p) {
+                const auto& d = processorRouting::spatialEqFields[p];
+                add(spatialEqBandParameterId(slot, band, p), d.label, d.unit);
+            }
+            constexpr std::array<const char*, 4> tips{"Detector level above which the band engages.",
+                "Maximum dynamic cut or boost, in dB.", "How quickly the band engages.", "How quickly the band returns to its static gain."};
+            for (size_t field = processorRouting::dynamicThreshold; field < spatialEqDynamicFieldsPerBand; ++field) {
+                const auto& d = processorRouting::spatialEqDynamicFields[field];
+                auto c = std::make_unique<toneui::Control>(owner, spatialEqDynamicParameterId(slot, band, field), d.label, d.unit);
+                c->slider.setTooltip(tips[field - processorRouting::dynamicThreshold]);
+                content.addChildComponent(*c);
+                c->setNeon(neon);
+                dynamicControls.push_back(std::move(c));
+            }
+            updateSpatialBandControls();
+        } else {
+            for (size_t i = 0; i < fields.size(); ++i) add(eqBandParameterId(slot, band, fields[i]), titles[i], units[i]);
+            graph->select(band);
         }
-        graph->select(band);
+        if (spatialView) refreshSpatialView();
         updateBandButtons();
         detail::passiveControl(*this);
         resized();
     }
     void updateBandButtons() {
-        if (!isEq()) return;
+        if (!isEq() && !isSpatialEq()) return;
         for (size_t b = 0; b < bandButtons.size(); ++b) {
             auto& button = bandButtons[b];
-            const bool enabled = toneui::value(owner, eqBandParameterId(slot, b, "On")) >= 0.5f;
-            const auto colour = toneui::bandColour(b, *this, neon);
+            const auto id = isSpatialEq() ? spatialEqBandParameterId(slot, b, processorRouting::spatialOn)
+                                          : eqBandParameterId(slot, b, "On");
+            const bool enabled = toneui::value(owner, id) >= 0.5f;
+            const auto p = themePalette(*this, neon);
+            const auto back = spatialBackColour(componentTheme(*this, neon), p);
+            const auto colour = isSpatialEq() ? p.accent.interpolatedWith(back, .01f * toneui::value(owner,
+                spatialEqBandParameterId(slot, b, processorRouting::spatialDepth))) : toneui::bandColour(b, *this, neon);
             button.setToggleState(b == selectedBand, juce::dontSendNotification);
             button.setColour(juce::TextButton::buttonColourId, colour.withAlpha(enabled ? 0.30f : 0.08f));
             button.setColour(juce::TextButton::buttonOnColourId, colour.withAlpha(enabled ? 0.85f : 0.4f));
-            const auto p = themePalette(*this, neon);
             const bool device = componentTheme(*this, neon) == Theme::device;
             button.setColour(juce::TextButton::textColourOffId, enabled ? colour.brighter(0.25f)
                 : device ? juce::Colour(0xff89959d) : p.muted);
             button.setColour(juce::TextButton::textColourOnId, device ? juce::Colour(0xffeef2ee)
                 : enabled ? p.background : p.text);
         }
-        const auto bandMode = int(std::lround(toneui::value(owner, eqBandParameterId(slot, selectedBand, "Mode"))));
-        if (bandControls.size() == 3) {
+        if (isSpatialEq()) remove.setEnabled(bandOn.getToggleState());
+        if (isEq() && bandControls.size() == 3) {
+            const auto bandMode = int(std::lround(toneui::value(owner, eqBandParameterId(slot, selectedBand, "Mode"))));
             bandControls[1]->setEnabled(bandMode <= 4);
             bandControls[2]->setEnabled(bandMode != 5 && bandMode != 9);
         }
@@ -524,6 +903,13 @@ private:
     void timerCallback() override {
         if (!isShowing()) return;
         if (graph) { graph->refresh(); updateBandButtons(); }
+        else if (spatialView) {
+            auto snapshot = owner.getModulationSnapshot();
+            if (snapshot.consistent) spatialModulation = std::move(snapshot);
+            refreshSpatialView();
+            refreshSpatialSpectrum();
+            updateBandButtons();
+        }
         else if (!isWave() && slot >= 1 && slot <= 15) updateBands();
         if (isWave()) {
             updateWaveQuality();
@@ -539,19 +925,38 @@ private:
     Processor& owner;
     size_t slot, selectedBand = 0;
     NodeType type;
-    bool neon = false, expandedView = false;
+    bool neon = false, expandedView = false, spatialDynamicsVisible = false;
     FluidBackground background;
     juce::Component content;
     PassiveViewport contentViewport;
-    juce::Label heading, hint, qualityLabel;
-    toneui::PassiveComboBox mode, quality;
+    juce::Label heading, hint, qualityLabel, dynamicsLabel;
+    toneui::PassiveComboBox mode, quality, slope, dynamicsMode;
     juce::TextButton expand, remove;
         modulationui::Button bandOn, adaptive, raw, levelMatch;
     std::array<juce::TextButton, 8> bandButtons;
-    std::vector<std::unique_ptr<toneui::Control>> controls, bandControls;
+    std::vector<std::unique_ptr<toneui::Control>> controls, bandControls, dynamicControls;
+    struct SpatialCurve {
+        SpatialEqResponse::Revision revision = 0;
+        std::tuple<SpatialEqShape, double, float, float, int> key{};
+        SpatialEqView::Samples samples{};
+        float depth = 0, requestedPosition = 0;
+        std::optional<float> measuredPosition;
+    };
+    std::array<SpatialCurve, SpatialEqSettings::bandCount> spatialCurves{};
+    std::vector<size_t> spatialSlots;
+    ModulationSnapshot spatialModulation;
+    double spatialResponseRate = 0;
+    bool spatialCurvesDirty = false;
+    float spatialDragStartGain = 0;
+    std::unique_ptr<juce::ParameterAttachment> spatialFrequencyGesture, spatialGainGesture;
+    std::array<juce::TextButton, 3> cameraButtons;
+    std::unique_ptr<toneui::FxMonitorView> spatialMonitor;
+    std::unique_ptr<SpatialEqView> spatialView;
+    std::unique_ptr<SpatialEqResponse> spatialResponse;
     std::unique_ptr<toneui::EqGraph> graph;
     std::unique_ptr<toneui::FxMonitorView> visual;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeAttachment, qualityAttachment;
+    std::unique_ptr<juce::ParameterAttachment> spatialShapeAttachment, spatialSlopeAttachment, spatialDynamicModeAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> enabledAttachment, adaptiveAttachment, rawAttachment, levelMatchAttachment;
     std::unique_ptr<ExpandedWindow> expanded;
 };

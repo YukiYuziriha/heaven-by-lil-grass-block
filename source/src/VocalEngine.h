@@ -12,6 +12,8 @@
 
 namespace vocalstack {
 
+class Vst3SpatialEqAutomation;
+
 struct Settings {
     float level = 0.50f;
     float doubles = 0.35f; // True Mix: 0 = processed lead, 1 = doubles only.
@@ -24,6 +26,10 @@ struct Settings {
     bool bypass = false;
     float outputGainDb = 0.0f;
     bool advanced = false;
+    bool masterGainMatch = false;
+    uint64_t masterGainMatchRequest = 0;
+    std::array<bool, 16> fxVolumeMatch{};
+    std::array<uint64_t, 16> fxVolumeMatchRequests{};
     std::array<VoiceSettings, 8> voiceSettings = basicVoiceSettings(0.35f);
     bool choraleOn = false;
     float choraleMix = 0.25f, choraleMotion = 0.35f;
@@ -60,15 +66,16 @@ public:
     // Quiescent audio required. prepare installs defaultGraph(); restore a saved
     // graph with requestGraph AFTER prepare. reset preserves the active graph.
     // With no vocal budget, spectral Lead/Sidechain and all generated voices
-    // stay bypassed until reprepare. A set bit in independentVoices keeps that enabled slot
-    // eligible even at main Mix zero (use a conservative union across graph edits).
+    // stay bypassed until reprepare. With DOUBLE on, a set bit in independentVoices
+    // keeps that enabled slot eligible at main Mix zero (use a conservative union across graph edits).
     void prepare(double sampleRate, int inputChannels, int outputChannels, const Settings&,
                  int routingLatencyReserve = 0, bool needsVocalLatency = true,
                  std::uint8_t independentVoices = 0xff);
     void reset(const Settings&);
     void process(const float* const* input, float* const* output, int count,
                  const Settings&, bool hostBypass = false,
-                                  const float* const* auxiliary = nullptr, int auxiliaryChannels = 0);
+                 const float* const* auxiliary = nullptr, int auxiliaryChannels = 0,
+                 Vst3SpatialEqAutomation* spatialAutomation = nullptr, int hostOffset = 0);
     int vocalLatency() const noexcept { return latencySamples; }
     int latency() const noexcept { return vocalLatency() + routingReserve; }
     // Active routing plan's longest connected tail, plus source delay/latency.
@@ -77,6 +84,8 @@ public:
     double tailSeconds() const noexcept {
         return (latencySamples + routingReserve + maxDoubleDelay) / rate + routing.tailSeconds();
     }
+    uint64_t masterGainMatchSnapshot() const noexcept { return masterMatch.packedSnapshot(); }
+    std::array<uint64_t, 16> fxVolumeMatchSnapshots() noexcept;
     Meters meters() const noexcept;
     void resetMeters() noexcept;
     // Off audio, one serialized control caller. prepare must have completed.
@@ -156,7 +165,7 @@ private:
     void updateControls(const Settings&, bool hostBypass);
     void resetLeveler() noexcept;
     float leveler(float power);
-    bool voiceRequested(size_t index, const VoiceSettings&, bool mainMixActive) const noexcept;
+    bool voiceRequested(size_t index, const VoiceSettings&, bool doubleOn, bool mainMixActive) const noexcept;
     float consonantWeight(float sample);
     float matchedGain(LevelMatch&, float referencePower, float renderedPower);
     void advanceLocalVoice(Voice&, float seconds);
@@ -167,12 +176,14 @@ private:
                                      int rightChannel, float& blend);
     StereoSample applyLocalVoice(Voice&, std::array<DelayLine, 2>&, StereoSample, float timeStep);
     void processChunk(const float* const* input, float* const* output, int offset, int count,
-                          const float* const* auxiliary, int auxiliaryChannels);
+                      const float* const* auxiliary, int auxiliaryChannels,
+                      Vst3SpatialEqAutomation*, int hostOffset);
     float coefficient(double seconds) const;
 
     double rate = 48000.0;
     int inChannels = 1, outChannels = 2, latencySamples = 0, maxDoubleDelay = 0, untilUpdate = 0;
     Settings targets{};
+    FixedVolumeMatch masterMatch;
     Motion controls{};
     float parameterStep = 0, rmsStep = 0, gainDownStep = 0, gainUpStep = 0;
     float activityStep = 0, energyStep = 0, matchDownStep = 0, matchUpStep = 0;
@@ -180,6 +191,7 @@ private:
     float rms = 0, activity = 0, gainDb = 0, gain = 1;
     float lowPass = 0, edgeEnergy = 0, bodyEnergy = 0, articulation = 1;
     bool active = false, levelerRunning = false, articulationRunning = false;
+    bool mainDoubleWaking = false;
     unsigned routedVoices = 0xffffu, defaultRoutedVoices = 0xffffu;
     StereoSpectral leadSpectral{421}, sidechainSpectral{829};
     Voice leadMotion{613}, sidechainMotion{947};

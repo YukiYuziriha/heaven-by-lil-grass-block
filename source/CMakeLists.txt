@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(VocalStack VERSION 1.15.1 LANGUAGES C CXX)
+project(VocalStack VERSION 1.16.8 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
@@ -9,32 +9,43 @@ endif()
 include(FetchContent)
 option(VOCALSTACK_BUILD_PLUGIN "Build the CLAP and VST3 plugins" ON)
 option(VOCALSTACK_BUILD_TESTS "Build the DSP and host validation tests" ON)
+option(VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW "Build the standalone Spatial EQ GUI preview" OFF)
 
-FetchContent_Declare(signalsmith-linear
-    GIT_REPOSITORY https://github.com/Signalsmith-Audio/linear.git
-    GIT_TAG 7bb1c8f36794d6980080ce817c91f8da8fe56a66)
-FetchContent_Declare(signalsmith-stretch
-    GIT_REPOSITORY https://github.com/Signalsmith-Audio/signalsmith-stretch.git
-    GIT_TAG 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da
-    GIT_SUBMODULES "")
-FetchContent_MakeAvailable(signalsmith-linear signalsmith-stretch)
+# Preserve the DSP library-only configuration when all optional targets are off.
+if(VOCALSTACK_BUILD_PLUGIN OR VOCALSTACK_BUILD_TESTS OR NOT VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW)
+    FetchContent_Declare(signalsmith-linear
+        GIT_REPOSITORY https://github.com/Signalsmith-Audio/linear.git
+        GIT_TAG 7bb1c8f36794d6980080ce817c91f8da8fe56a66)
+    FetchContent_Declare(signalsmith-stretch
+        GIT_REPOSITORY https://github.com/Signalsmith-Audio/signalsmith-stretch.git
+        GIT_TAG 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da
+        GIT_SUBMODULES "")
+    FetchContent_MakeAvailable(signalsmith-linear signalsmith-stretch)
 
-add_library(vocalstack_dsp STATIC src/VocalEngine.cpp)
-set_target_properties(vocalstack_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(vocalstack_dsp PUBLIC src)
-target_link_libraries(vocalstack_dsp PUBLIC signalsmith-stretch)
+    add_library(vocalstack_dsp STATIC src/VocalEngine.cpp src/SpatialEq.cpp)
+    set_target_properties(vocalstack_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(vocalstack_dsp PUBLIC src)
+    target_link_libraries(vocalstack_dsp PUBLIC signalsmith-stretch)
+endif()
 
-if(VOCALSTACK_BUILD_PLUGIN)
+if(VOCALSTACK_BUILD_PLUGIN OR VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW)
     FetchContent_Declare(JUCE
         URL https://codeload.github.com/juce-framework/JUCE/tar.gz/refs/tags/8.0.12
         URL_HASH SHA256=dec1a8baee5aaec4502b717a421b850e257ab7e9c2efd03766185ec1957cf102)
+    FetchContent_MakeAvailable(JUCE)
+    if(WIN32)
+        include(cmake/PatchOpenGLWindowsClipping.cmake)
+    endif()
+endif()
+
+if(VOCALSTACK_BUILD_PLUGIN)
     FetchContent_Declare(clap_juce
         GIT_REPOSITORY https://github.com/free-audio/clap-juce-extensions.git
         GIT_TAG 6bde108329ff9fc24404b79b8b397261a75cf6a8
         PATCH_COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRECTORY=<SOURCE_DIR>
             -DPATCH_FILE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/clap-ports.patch
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchClap.cmake)
-    FetchContent_MakeAvailable(JUCE clap_juce)
+    FetchContent_MakeAvailable(clap_juce)
     include(cmake/PatchClapTail.cmake)
     include(cmake/PatchClapSidechain.cmake)
     include(cmake/PatchClapGlitchClock.cmake)
@@ -56,12 +67,13 @@ if(VOCALSTACK_BUILD_PLUGIN)
         assets/OxaniumMedium.ttf
         assets/OxaniumSemiBold.ttf)
     target_link_libraries(VocalStack PUBLIC VocalStackFonts)
-    target_sources(VocalStack PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/MeterPanel.cpp)
+    target_sources(VocalStack PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/MeterPanel.cpp src/SpatialEqView.cpp src/SpatialEqResponse.cpp)
     target_compile_definitions(VocalStack PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0)
     target_link_libraries(VocalStack PRIVATE
-        vocalstack_dsp juce::juce_audio_processors juce::juce_recommended_config_flags)
+        vocalstack_dsp juce::juce_audio_processors juce::juce_opengl juce::juce_dsp juce::juce_recommended_config_flags)
     include(cmake/PatchVst3Activation.cmake)
+    include(cmake/PatchVst3SpatialEq.cmake)
     clap_juce_extensions_plugin(TARGET VocalStack
         CLAP_ID "audio.vocalstack.effect"
         CLAP_FEATURES audio-effect pitch-shifter utility stereo mono
@@ -75,8 +87,29 @@ if(VOCALSTACK_BUILD_PLUGIN)
     endif()
 endif()
 
+if(VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW)
+    juce_add_gui_app(SpatialEqPreview PRODUCT_NAME "SpatialEqPreview")
+    target_sources(SpatialEqPreview PRIVATE
+        tools/SpatialEqPreview.cpp tools/SpatialEqPreviewAudio.cpp src/SpatialEqResponse.cpp
+        src/SpatialEqView.cpp src/SpatialEq.cpp)
+    target_include_directories(SpatialEqPreview PRIVATE src)
+    target_compile_definitions(SpatialEqPreview PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(SpatialEqPreview PRIVATE
+        juce::juce_gui_basics juce::juce_opengl juce::juce_audio_formats juce::juce_dsp
+        juce::juce_recommended_config_flags)
+endif()
+
 if(VOCALSTACK_BUILD_TESTS)
     enable_testing()
+    add_executable(vocalstack_spatial_eq_harness tests/SpatialEqHarness.cpp)
+    target_link_libraries(vocalstack_spatial_eq_harness PRIVATE vocalstack_dsp)
+    add_test(NAME VocalStackSpatialEq COMMAND vocalstack_spatial_eq_harness --self-test)
+    foreach(suite IN ITEMS SpatialEqShape SpatialEqDynamics VolumeMatch)
+        string(TOLOWER "${suite}" suite_lower)
+        add_executable(vocalstack_${suite_lower}_tests tests/${suite}Tests.cpp)
+        target_link_libraries(vocalstack_${suite_lower}_tests PRIVATE vocalstack_dsp)
+        add_test(NAME VocalStack${suite} COMMAND vocalstack_${suite_lower}_tests)
+    endforeach()
     add_executable(vocalstack_spectralmorph_benchmark tests/SpectralMorphBenchmark.cpp)
     target_include_directories(vocalstack_spectralmorph_benchmark PRIVATE src)
     add_executable(vocalstack_spectralmorph_tests tests/SpectralMorphTests.cpp)
@@ -89,23 +122,26 @@ if(VOCALSTACK_BUILD_TESTS)
     target_link_libraries(vocalstack_sidechainsource_tests PRIVATE vocalstack_dsp)
     add_test(NAME VocalStackSidechainSource COMMAND vocalstack_sidechainsource_tests)
     add_executable(vocalstack_factoryfx_tests tests/FactoryFxTests.cpp)
-    target_include_directories(vocalstack_factoryfx_tests PRIVATE src)
+    target_link_libraries(vocalstack_factoryfx_tests PRIVATE vocalstack_dsp)
     add_test(NAME VocalStackFactoryFx COMMAND vocalstack_factoryfx_tests)
     add_executable(vocalstack_creative_tests tests/CreativeEffectsTests.cpp)
     target_include_directories(vocalstack_creative_tests PRIVATE src)
     add_test(NAME VocalStackCreative COMMAND vocalstack_creative_tests)
     add_executable(vocalstack_creativetail_tests tests/CreativeTailTests.cpp)
-    target_include_directories(vocalstack_creativetail_tests PRIVATE src)
+    target_link_libraries(vocalstack_creativetail_tests PRIVATE vocalstack_dsp)
     add_test(NAME VocalStackCreativeTail COMMAND vocalstack_creativetail_tests)
     # Explicit opt-in: audio assertions plus timings that need an otherwise idle machine.
     add_executable(vocalstack_sidechainvoice_regression tests/SidechainVoiceRegressionTests.cpp)
     target_link_libraries(vocalstack_sidechainvoice_regression PRIVATE vocalstack_dsp)
     # Informational, run separately to avoid timings polluted by parallel CTest jobs.
     add_executable(vocalstack_effects_benchmark tests/EffectsBenchmark.cpp)
-    target_include_directories(vocalstack_effects_benchmark PRIVATE src)
+    target_link_libraries(vocalstack_effects_benchmark PRIVATE vocalstack_dsp)
     add_executable(vocalstack_utilityfilters_tests tests/UtilityFiltersTests.cpp)
     target_include_directories(vocalstack_utilityfilters_tests PRIVATE src)
     add_test(NAME VocalStackUtilityFilters COMMAND vocalstack_utilityfilters_tests)
+    add_executable(vocalstack_autolevel_tests tests/AutoLevelTests.cpp)
+    target_include_directories(vocalstack_autolevel_tests PRIVATE src)
+    add_test(NAME VocalStackAutoLevel COMMAND vocalstack_autolevel_tests)
     add_executable(vocalstack_dsp_tests tests/DspTests.cpp)
     target_link_libraries(vocalstack_dsp_tests PRIVATE vocalstack_dsp)
     add_test(NAME VocalStackDSP COMMAND vocalstack_dsp_tests)
@@ -160,6 +196,12 @@ if(VOCALSTACK_BUILD_TESTS)
         add_test(NAME VocalStackUtilityVisualUpdate COMMAND VocalStackEditorTests --filter "Utility visual telemetry")
         set_tests_properties(VocalStackEditor VocalStackControlLayoutUpdate VocalStackCompressorHistory VocalStackUtilityVisualUpdate
             PROPERTIES RESOURCE_LOCK VocalStackNativeGui)
+
+        juce_add_console_app(AutoLevelUiPreview PRODUCT_NAME "Auto Level UI Preview")
+        set_target_properties(AutoLevelUiPreview PROPERTIES EXCLUDE_FROM_ALL TRUE)
+        target_sources(AutoLevelUiPreview PRIVATE tests/AutoLevelUiPreview.cpp)
+        target_link_libraries(AutoLevelUiPreview PRIVATE VocalStack vocalstack_dsp
+            juce::juce_audio_processors clap_juce_extensions juce::juce_recommended_config_flags)
 
         juce_add_console_app(VocalStackModulationTests PRODUCT_NAME "Vocal Stack Modulation Tests")
         target_sources(VocalStackModulationTests PRIVATE tests/ModulationBackendTests.cpp)

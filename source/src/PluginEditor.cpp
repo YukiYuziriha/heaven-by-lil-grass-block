@@ -53,8 +53,20 @@ const std::array<Rectangle<int>, 4> controlPlates{{
 }};
 constexpr std::array<const char*, 4> controlCaptions{"", "GENERATED TAKES", "PITCH PRESERVED", "OUTPUT TRIM"};
 constexpr int knobLabelWidth = 100, leadStackLabelPadding = 4;
+constexpr int canvasInset = 18, sidechainLabelHeight = 24, fxOnlyRackY = 76;
+constexpr int headerButtonY = 25, headerButtonHeight = 28;
+constexpr int minWindowHeight = 560, maxWindowHeight = 2200, maxRoutingWidth = 2400;
+
+int stackWindowHeight(const ValueTree& layout) {
+    return jlimit(minWindowHeight, maxWindowHeight, int(layout.getProperty("stackEditorHeight",
+        layout.getProperty("editorHeight", defaultWindowHeight))));
+}
 constexpr uint32_t night = 0x090d17, outline = 0x2b3a53;
 constexpr uint32_t signPink = 0xff4ca0, signCyan = 0x64f5e3, signYellow = 0xf8de6b;
+
+int fixedStackWidth(const Viewport& viewport) {
+    return jmin(viewport.getWidth(), editorWidth) - viewport.getScrollBarThickness();
+}
 
 constexpr std::array<const char*, knobParameterIds.size()> knobNames{
     "Gain Rider", "Lead / Stack", "Human", "Width", "Formant", "Output"
@@ -96,23 +108,18 @@ void text(const Component& source, Graphics& g, const String& value, Rectangle<i
     g.drawText(value, box, align, false);
 }
 
-Font fitTextWidth(Font font, const String& value, int width) {
-    const int textWidth = GlyphArrangement::getStringWidthInt(font, value);
-    return textWidth > width ? font.withHeight(font.getHeight() * float(width) / float(textWidth)) : font;
-}
-
 void drawControlCaption(const Component& source, Graphics& g, size_t index, Colour colour) {
     const auto& plate = controlPlates[index];
     const Rectangle<int> bounds{plate.getX() + 3, 267, plate.getWidth() - 6, 18};
     const String caption(controlCaptions[index]);
-    g.setFont(fitTextWidth(themeFont(source, 11.5f), caption, bounds.getWidth() - 2));
+    g.setFont(typography::fit(themeFont(source, typography::caption), caption, bounds));
     g.setColour(colour);
     g.drawText(caption, bounds, Justification::centred, false);
 }
 }
 
 Editor::Editor(Processor& processor)
-    : AudioProcessorEditor(processor), owner(processor), presets(processor), globalMix(processor, "globalMix", "Mix", "%"), routingPanel(processor),
+    : AudioProcessorEditor(processor), owner(processor), presets(processor), globalMix(processor, "globalMix", "MIX", "%"), routingPanel(processor),
       advancedPanel(processor), mainBusFxRack(processor) {
     style.setTooltipThemeSource(*this);
     setLookAndFeel(&style);
@@ -129,12 +136,7 @@ Editor::Editor(Processor& processor)
     layoutCanvas.setOpaque(true); // Every skin paints its full canvas background.
     stackViewport.setViewedComponent(&layoutCanvas, false);
     stackViewport.setScrollBarsShown(true, false);
-    layoutCanvas.draw = [this](Graphics& g) {
-        const auto skin = componentTheme(*this);
-        if (skin == Theme::spectral) drawSpectral(g);
-        else if (skin == Theme::neon || skin == Theme::grass) drawGrid(g);
-        else drawDevice(g);
-    };
+    layoutCanvas.draw = [this](Graphics& g) { drawCanvas(g); };
     addAndMakeVisible(presets);
     presets.onPatchLoaded = [this] {
 
@@ -142,9 +144,7 @@ Editor::Editor(Processor& processor)
         syncDrawer();
     };
     setResizable(true, true);
-    setResizeLimits(940, 560, 2400, 2200);
-    const auto savedLayout = owner.getRoutingLayout();
-    selectedVoiceSlot = juce::jlimit(-1, 7, int(savedLayout.getProperty("selectedVoiceSlot", -1)));
+
     layoutCanvas.addAndMakeVisible(motion);
     motion.setComponentID("decorativeMotion");
     motion.setName("Motion"); motion.setTitle("Motion");
@@ -154,7 +154,7 @@ Editor::Editor(Processor& processor)
     motion.setRange(0, 100, .01);
     motion.setValue(owner.getMotionPercent(), dontSendNotification);
     motion.setTextBoxStyle(Slider::TextBoxAbove, false, 100, 25);
-    motion.setDoubleClickReturnValue(true, 3);
+    motion.setDoubleClickReturnValue(true, Processor::defaultMotionPercent);
     motion.setScrollWheelEnabled(false);
     motion.textFromValueFunction = [](double v) { return String(v, 2).trimCharactersAtEnd("0").trimCharactersAtEnd(".") + "%"; };
     motion.valueFromTextFunction = [](const String& s) { return s.getDoubleValue(); };
@@ -167,6 +167,7 @@ Editor::Editor(Processor& processor)
     layoutCanvas.addAndMakeVisible(globalMix);
     globalMix.slider.getProperties().set("vocalstackSeparateBarValue", true);
     globalMix.setLinear(true);
+    globalMix.slider.setTextBoxStyle(Slider::NoTextBox, false, 0, 0);
     globalMix.slider.setTooltip("Untouched input / complete processed output. Bypass preserves this setting");
     assignmentBanner.setComponentID("stackAssignmentBanner");
     assignmentBanner.setInterceptsMouseClicks(false, false);
@@ -185,13 +186,14 @@ Editor::Editor(Processor& processor)
     sidechainBlend.setTextBoxStyle(Slider::TextBoxBelow, false, 96, 26);
     sidechainBlend.setDoubleClickReturnValue(true, 0.0);
     sidechainBlend.setTooltip("Blend the Lead branch with the host sidechain. 0% leaves the Lead unchanged.");
-    layoutCanvas.addAndMakeVisible(sidechainBlend);
+    sidechainBlendControls.addAndMakeVisible(sidechainBlend);
     sidechainLink = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(
         owner.parameters, sidechainParameterId, sidechainBlend);
     sidechainLabel.setComponentID("sidechainBlendLabel");
     sidechainLabel.setJustificationType(Justification::centred);
     sidechainLabel.setInterceptsMouseClicks(false, false);
-    layoutCanvas.addAndMakeVisible(sidechainLabel);
+    sidechainBlendControls.addAndMakeVisible(sidechainLabel);
+    layoutCanvas.addAndMakeVisible(sidechainBlendControls);
     updateSidechainAppearance(false);
 
     for (size_t i = 0; i < knobs.size(); ++i) {
@@ -258,49 +260,46 @@ Editor::Editor(Processor& processor)
         paste.setButtonText(owner.pasteSettings(SystemClipboard::getTextFromClipboard()) ? "Pasted" : "Invalid");
         feedbackTicks = 48;
     };
-    // Stack controls are always visible; legacy activation/state remains host-compatible.
     stackTab.setButtonText("Stack");
     stackTab.setTooltip("Show the vocal stack controls");
-    stackTab.onClick = [this] { routingVisible = false; syncDrawer(); };
+    stackTab.onClick = [this] { openView(View::stack); };
     routingTab.setButtonText("Routing");
     routingTab.setTooltip("Show the audio graph and independent FX inspector");
     routingTab.onClick = [this] { openRouting(); };
-    layoutCanvas.addAndMakeVisible(stackTab);
-    layoutCanvas.addAndMakeVisible(routingTab);
+    fxOnlyTab.setButtonText("FX Only");
+    fxOnlyTab.setTooltip("Show only the main-bus FX rack without changing audio routing");
+    fxOnlyTab.onClick = [this] { openView(View::fxOnly); };
+    for (auto* button : {&stackTab, &routingTab, &fxOnlyTab}) layoutCanvas.addAndMakeVisible(*button);
     addChildComponent(routingPanel);
 
     layoutCanvas.addChildComponent(advancedPanel);
-    advancedPanel.setLeadExtras(gainRiderControls);
-    advancedPanel.onVoiceSelected = [this](int slot) {
-        selectedVoiceSlot = slot;
-        auto tree = owner.getRoutingLayout();
-        tree.setProperty("selectedVoiceSlot", slot, nullptr);
-        owner.setRoutingLayout(tree);
-        if (!restoringWindow) routingPanel.selectVoice(slot);
-    };
-    routingPanel.onSelectVoice = [this](int slot) {
-        selectedVoiceSlot = slot;
-        advancedPanel.selectVoice(slot, false, false);
-    };
+    gainRiderControls.setComponentID("gainRiderControls");
+    advancedPanel.setLeadExtra(gainRiderControls);
+    advancedPanel.onPreferredHeightChanged = [this] { if (view == View::stack) layoutStackRack(); };
     routingPanel.onRevealParameter = [this](const String& id) { revealParameter(id); };
     addChildComponent(revealBubble);
-    advancedPanel.selectVoice(selectedVoiceSlot, false, false);
+
     connectMainBusUndo(mainBusFxRack, routingPanel);
     mainBusFxRack.onOpenRouting = [this] { openRouting(); };
     layoutCanvas.addAndMakeVisible(mainBusFxRack);
-    mainBusFxRack.onPreferredHeightChanged = [this] { if (!routingVisible) layoutStackRack(); };
+    mainBusFxRack.onPreferredHeightChanged = [this] { if (view != View::routing) layoutStackRack(); };
     mainBusFxRack.sync();
     layoutCanvas.addAndMakeVisible(meterPanel);
+    meterPanel.setGainMatch(masterMatch);
     meterPanel.onReset = [this] { owner.requestMeterReset(); };
     meterPanel.setMeters(owner.getMeters());
+    const auto savedView = owner.getRoutingLayout().getProperty("editorView").toString();
+    view = savedView == "routing" ? View::routing : savedView == "fxOnly" ? View::fxOnly : View::stack;
     syncDrawer();
     applyTheme();
-    setSize(juce::jlimit(940, 2400, int(savedLayout.getProperty("editorWidth", editorWidth))),
-            juce::jlimit(560, 2200, int(savedLayout.getProperty("editorHeight", defaultWindowHeight))));
+    restoreViewWindow();
     restoringWindow = false;
+    if (view == View::routing) openRouting();
     bypassUiLink = std::make_unique<ParameterAttachment>(*owner.parameters.getParameter("bypass"),
         [this](float value) { updateBypassControls(value); }, nullptr);
     bypassUiLink->sendInitialUpdate();
+    sidechainOnUiLink = std::make_unique<ParameterAttachment>(*owner.parameters.getParameter(sidechainParameterIds[0]),
+        [this](float) { if (view == View::stack) syncSidechain(true); }, nullptr);
     timerCallback();
     startTimerHz(30);
 }
@@ -308,15 +307,28 @@ Editor::Editor(Processor& processor)
 Editor::~Editor() {
     stopTimer();
     motion.setLookAndFeel(nullptr);
+
     bypassUiLink.reset();
+    sidechainOnUiLink.reset();
     rememberWindow();
+    rememberView();
     tips.setLookAndFeel(nullptr);
     setLookAndFeel(nullptr);
 }
 
-void Editor::openRouting() {
-    routingVisible = true;
+void Editor::openView(View next) {
+    if (view == next) return;
+    rememberWindow();
+    if (next == View::fxOnly && owner.modulationAssignmentId() != 0) owner.endModulationAssignment();
+    view = next;
+    rememberView();
+    stackViewport.setViewPosition(0, 0);
+    restoreViewWindow();
     syncDrawer();
+}
+
+void Editor::openRouting() {
+    openView(View::routing);
     if (!routingOpened) {
         routingOpened = true;
         routingPanel.fitIfUnpositioned();
@@ -349,6 +361,7 @@ void Editor::applyTheme() {
     assignmentBanner.setFont(themeFont(*this, 12.f, Font::bold));
     assignmentBanner.setColour(Label::textColourId, usePalette ? palette.accent : rgb(0xb798ff));
     meterPanel.setNeon(style.flash);
+    masterMatch.refreshTheme();
     advancedPanel.setNeon(style.flash);
     mainBusFxRack.setNeon(style.flash);
     routingPanel.setNeon(style.flash);
@@ -361,12 +374,12 @@ void Editor::applyTheme() {
                      : style.flash ? "SKIN  /  NEON" : "SKIN  /  DEVICE");
     for (auto& label : labels) {
         label.setColour(Label::textColourId, foreground);
-        label.setFont(themeFont(*this, 14.f));
+        label.setFont(themeFont(*this, typography::control));
     }
     auto& leadStackLabel = labels[1];
     leadStackLabel.setBorderSize({0, leadStackLabelPadding, 0, leadStackLabelPadding});
-    leadStackLabel.setFont(fitTextWidth(leadStackLabel.getFont(), leadStackLabel.getText(),
-                                      knobLabelWidth - 2 * leadStackLabelPadding - 2));
+    leadStackLabel.setFont(typography::fit(leadStackLabel.getFont(), leadStackLabel.getText(),
+                        {0, 0, knobLabelWidth - 2 * leadStackLabelPadding, 24}));
     const auto themeKnob = [&](Slider& knob) {
         knob.setColour(Slider::trackColourId, palette.accent);
         knob.setColour(Slider::thumbColourId, palette.text);
@@ -379,11 +392,10 @@ void Editor::applyTheme() {
     };
     for (auto& knob : knobs) themeKnob(knob);
     themeKnob(sidechainBlend);
-    sidechainLabel.setFont(themeFont(*this, 14.f));
     updateSidechainAppearance(sidechainBlend.isEnabled());
     gainRiderReadout.setFont(themeFont(*this, 11.5f, Font::bold));
     updateGainRiderReadout(owner.getMeters().correctionDb);
-    for (auto* button : {&theme, &reset, &copy, &paste, &stackTab, &routingTab}) {
+    for (auto* button : {&theme, &reset, &copy, &paste, &stackTab, &routingTab, &fxOnlyTab}) {
         button->setColour(TextButton::textColourOffId, foreground);
         button->setColour(TextButton::textColourOnId, rgb(0x17171c));
         button->repaint();
@@ -401,89 +413,107 @@ void Editor::applyTheme() {
 
 void Editor::resized() {
     if (getWidth() <= 0 || getHeight() <= 0) return;
-    const int contentHeight = jmax(1, getHeight() - presetFooterHeight);
-    presets.setBounds(18, contentHeight + 4, jmax(0, getWidth() - 36), presetFooterHeight - 8);
-    const int viewportWidth = routingVisible ? getWidth() : jmin(getWidth(), editorWidth + stackViewport.getScrollBarThickness());
-    stackViewport.setBounds((getWidth() - viewportWidth) / 2, 0, viewportWidth, contentHeight);
-    stackViewport.setScrollBarsShown(!routingVisible, false);
+    const bool routing = view == View::routing;
+    const int contentHeight = jmax(1, getHeight() - (view == View::fxOnly ? 0 : presetFooterHeight));
+    stackViewport.setBounds(0, 0, getWidth(), contentHeight);
+    stackViewport.setScrollBarsShown(!routing, false, !routing);
+    const int footerSpace = routing ? getWidth() : getWidth() - stackViewport.getScrollBarThickness();
+    const int footerWidth = routing ? footerSpace : fixedStackWidth(stackViewport);
+    presets.setBounds((footerSpace - footerWidth) / 2 + canvasInset, contentHeight + 4,
+                      jmax(0, footerWidth - 2 * canvasInset), presetFooterHeight - 8);
     layoutCanvas.setTransform(AffineTransform());
-    if (routingVisible) {
+    if (routing) {
         layoutCanvas.setSize(getWidth(), contentHeight);
         stackViewport.setViewPosition(0, 0);
     } else {
         layoutStackRack();
     }
+    const int sectionWidth = routing ? layoutCanvas.getWidth() : fixedStackWidth(stackViewport);
+    const int left = (layoutCanvas.getWidth() - sectionWidth) / 2;
+    const int right = left + sectionWidth - canvasInset;
     constexpr std::array<int, 6> centers{70, 183, 285, 387, 500, 614};
     for (size_t i = 1; i < knobs.size(); ++i) {
-        labels[i].setBounds(centers[i] - knobLabelWidth / 2, 120, knobLabelWidth, 24);
-        knobs[i].setBounds(centers[i] - 50, 148, 100, 116);
+        labels[i].setBounds(left + centers[i] - knobLabelWidth / 2, 120, knobLabelWidth, 24);
+        knobs[i].setBounds(left + centers[i] - 50, 148, 100, 116);
     }
-    sidechainLabel.setBounds(centers[0] - 50, 120, 100, 24);
-    sidechainBlend.setBounds(centers[0] - 50, 148, 100, 116);
+    const auto& sidechainPlate = controlPlates.front();
+    sidechainBlendControls.setBounds(sidechainPlate.translated(left, 0));
+    sidechainLabel.setBounds(2, 120 - sidechainPlate.getY(), knobLabelWidth, sidechainLabelHeight);
+    sidechainBlend.setBounds(2, 148 - sidechainPlate.getY(), 100, 116);
     switches[0].setBounds(10, 4, 80, 28);
     labels[0].setBounds(0, 37, 100, 24);
     knobs[0].setBounds(0, 65, 100, 116);
     gainRiderReadout.setBounds(0, 184, 100, 18);
-    switches[1].setBounds(242, 86, 86, 28);
-    switches[2].setBounds(456, 86, 88, 28);
-    const int right = routingVisible ? getWidth() - 18 : 922;
-    switches[3].setBounds(right - 85, 25, 85, 28);
-    globalMix.setBounds(right - 185, 10, 90, 54);
-    theme.setBounds(right - 332, 25, 138, 28);
+    switches[1].setBounds(left + 242, 86, 86, 28);
+    switches[2].setBounds(left + 456, 86, 88, 28);
+    switches[3].setBounds(right - 85, headerButtonY, 85, headerButtonHeight);
+    // The textured slider has an 8 px top lane, even without a value field.
+    globalMix.setBounds(right - 185, headerButtonY - 8, 90, headerButtonHeight + 8);
+    theme.setBounds(right - 332, headerButtonY, 138, headerButtonHeight);
     versionLabel.setBounds(right - 332, 53, 138, 13);
-    reset.setBounds(24, 304, 72, 28);
-    copy.setBounds(106, 304, 116, 28);
-    paste.setBounds(232, 304, 72, 28);
-    meterPanel.setBounds(678, 76, 244, 246);
+    reset.setBounds(left + 24, 304, 72, 28);
+    copy.setBounds(left + 106, 304, 116, 28);
+    paste.setBounds(left + 232, 304, 72, 28);
+    meterPanel.setBounds(jmax(left + 678, right - 244), 76, jmin(244, right - left - 678), 246);
 
-    motion.setBounds(228, 14, 140, 46);
-    stackTab.setBounds(376, 25, 76, 28);
-    routingTab.setBounds(458, 25, 86, 28);
+    motion.setBounds(left + 228, 14, 88, 46);
+    stackTab.setBounds(left + 324, headerButtonY, 66, headerButtonHeight);
+    routingTab.setBounds(left + 396, headerButtonY, 80, headerButtonHeight);
+    fxOnlyTab.setBounds(left + 482, headerButtonY, 76, headerButtonHeight);
     routingPanel.setBounds(18, 100, jmax(0, getWidth() - 36), jmax(0, contentHeight - 118));
-    const int assignmentY = routingVisible ? 70 : stackAssignmentY;
-    const int assignmentDoneX = routingVisible ? getWidth() - 98 : 790;
-    const int assignmentGap = routingVisible ? 6 : 8;
-    assignmentBanner.setBounds(24, assignmentY, jmax(0, assignmentDoneX - 24 - assignmentGap), assignmentRowHeight);
+    const int assignmentY = routing ? 70 : stackAssignmentY;
+    const int assignmentDoneX = routing ? getWidth() - 98 : right - 74;
+    const int assignmentLeft = left + 24;
+    const int assignmentGap = routing ? 6 : 8;
+    assignmentBanner.setBounds(assignmentLeft, assignmentY,
+                               jmax(0, assignmentDoneX - assignmentLeft - assignmentGap), assignmentRowHeight);
     endAssignment.setBounds(assignmentDoneX, assignmentY, 74, assignmentRowHeight);
-    advancedPanel.setBounds(18, stackPanelY, 904, stackPanelHeight);
     if (!restoringWindow) rememberWindow();
 }
 
 void Editor::layoutStackRack() {
-    constexpr int inset = 18, width = editorWidth - 2 * inset;
-    const int rackHeight = mainBusFxRack.preferredHeightForWidth(width);
-    mainBusFxRack.setBounds(inset, stackRackY, width, rackHeight);
-    layoutCanvas.setSize(editorWidth, mainBusFxRack.getBottom() + stackBottomPadding);
+    const int canvasWidth = stackViewport.getWidth() - stackViewport.getScrollBarThickness();
+    const int fixedWidth = fixedStackWidth(stackViewport) - 2 * canvasInset;
+    if (fixedWidth <= 0) return;
+    int rackY = fxOnlyRackY;
+    if (view == View::stack) {
+        const int voiceWidth = canvasWidth - 2 * canvasInset;
+        advancedPanel.setHeaderWidth(fixedWidth);
+        advancedPanel.setBounds(canvasInset, stackPanelY, voiceWidth, advancedPanel.preferredHeightForWidth(voiceWidth));
+        rackY = advancedPanel.getBottom() + 12;
+    }
+    const int rackHeight = mainBusFxRack.preferredHeightForWidth(fixedWidth);
+    mainBusFxRack.setBounds((canvasWidth - fixedWidth) / 2, rackY, fixedWidth, rackHeight);
+    layoutCanvas.setSize(canvasWidth, mainBusFxRack.getBottom() + stackBottomPadding);
 }
 
 void Editor::syncDrawer() {
-
+    const bool stack = view == View::stack;
+    const bool routing = view == View::routing;
     for (size_t i = 1; i < knobs.size(); ++i) {
-        knobs[i].setVisible(!routingVisible);
-        labels[i].setVisible(!routingVisible);
+        knobs[i].setVisible(stack);
+        labels[i].setVisible(stack);
     }
-    sidechainBlend.setVisible(!routingVisible);
-    sidechainLabel.setVisible(!routingVisible);
     for (size_t i = 1; i < switches.size() - 1; ++i)
-        switches[i].setVisible(!routingVisible);
-    for (auto* button : {&theme, &reset, &copy, &paste})
-        button->setVisible(!routingVisible);
-    meterPanel.setVisible(!routingVisible);
-    mainBusFxRack.setVisible(!routingVisible);
-    advancedPanel.setVisible(!routingVisible);
-    routingPanel.setVisible(routingVisible);
-    stackTab.setToggleState(!routingVisible, dontSendNotification);
-    routingTab.setToggleState(routingVisible, dontSendNotification);
-
-    if (!routingVisible) {
-        const auto tree = owner.getRoutingLayout();
-        selectedVoiceSlot = jlimit(-1, 7, int(tree.getProperty("selectedVoiceSlot", selectedVoiceSlot)));
-        advancedPanel.selectVoice(selectedVoiceSlot, true, false);
-        syncSidechain(true);
-        mainBusFxRack.sync();
+        switches[i].setVisible(stack);
+    for (auto* button : {&theme, &reset, &copy, &paste}) button->setVisible(stack);
+    presets.setVisible(view != View::fxOnly);
+    meterPanel.setVisible(stack);
+    sidechainBlendControls.setVisible(stack);
+    mainBusFxRack.setVisible(!routing);
+    advancedPanel.setVisible(stack);
+    routingPanel.setVisible(routing);
+    stackTab.setToggleState(stack, dontSendNotification);
+    routingTab.setToggleState(routing, dontSendNotification);
+    fxOnlyTab.setToggleState(view == View::fxOnly, dontSendNotification);
+    if (view == View::fxOnly) {
+        assignmentBanner.setVisible(false);
+        endAssignment.setVisible(false);
     }
+    if (stack) syncSidechain(true);
+    if (!routing) mainBusFxRack.sync();
     resized();
-    advancedPanel.sync();
+    if (stack) advancedPanel.sync();
     leaveKeyboardToHost(*this);
     repaint();
 }
@@ -527,7 +557,8 @@ void Editor::syncSidechain(bool force) {
             String ignored;
             if (owner.ensureSidechainBlend(ignored)) graph = owner.getRoutingGraph();
         }
-        available = hasUsableSidechainBlend(graph) && !owner.routingRestartPending();
+        const bool cardOn = owner.parameters.getRawParameterValue(sidechainParameterIds[0])->load() >= 0.5f;
+        available = cardOn && hasUsableSidechainBlend(graph) && !owner.routingRestartPending();
     }
     if (available != sidechainBlend.isEnabled()) updateSidechainAppearance(available);
 }
@@ -535,12 +566,15 @@ void Editor::syncSidechain(bool force) {
 void Editor::updateSidechainAppearance(bool available) {
     const auto accent = sidechainAccent(componentTheme(*this));
     sidechainBlend.setEnabled(available);
+    sidechainBlend.setAlpha(available ? 1.f : .55f);
     sidechainBlend.setColour(Slider::trackColourId, available ? accent : rgb(0x717171));
     sidechainBlend.setColour(Slider::textBoxTextColourId, available ? accent : rgb(0xa5a5a5));
     sidechainLabel.setEnabled(available);
     sidechainLabel.setText(available ? "Sidechain" : "Sidechain?", dontSendNotification);
+    sidechainLabel.setFont(typography::fit(themeFont(*this, typography::control), sidechainLabel.getText(),
+                                          {0, 0, controlPlates.front().getWidth() - 4, sidechainLabelHeight}));
     sidechainLabel.setColour(Label::textColourId, available ? accent : rgb(0xa5a5a5));
-    layoutCanvas.repaint(controlPlates[0]);
+    sidechainBlendControls.repaint();
 }
 
 void Editor::visibilityChanged() {
@@ -578,9 +612,7 @@ void Editor::timerCallback() {
     } else {
         decorativeMotion.pause();
     }
-    if (advancedPanel.isVisible() != !routingVisible)
-        syncDrawer();
-    advancedPanel.sync();
+    if (view == View::stack) advancedPanel.sync();
     if (themeFromInt(owner.getSkin()) != componentTheme(*this))
         applyTheme();
     if (feedbackTicks > 0 && --feedbackTicks == 0) {
@@ -588,9 +620,9 @@ void Editor::timerCallback() {
         paste.setButtonText("Paste");
     }
     const auto meters = owner.getMeters();
-    meterPanel.setMeters(meters);
-    if (!routingVisible) {
+    if (view == View::stack) {
         syncSidechain();
+        meterPanel.setMeters(meters);
         updateGainRiderReadout(meters.correctionDb);
     }
     updateBypassControls(owner.parameters.getRawParameterValue("bypass")->load());
@@ -602,9 +634,10 @@ void Editor::timerCallback() {
         for (auto* child : component.getChildren()) if (child->isVisible()) self(self, *child);
     };
     repaintSwitches(repaintSwitches, *this);
-    assignmentBanner.setVisible(assigning != 0);
-    endAssignment.setVisible(assigning != 0);
-    if (assigning != 0) {
+    const bool showAssignment = assigning != 0 && view != View::fxOnly;
+    assignmentBanner.setVisible(showAssignment);
+    endAssignment.setVisible(showAssignment);
+    if (showAssignment) {
         String name = "Modulator " + String(assigning);
         for (const auto& mod : modulationState.modulators) if (mod.id == assigning)
             name = String(mod.type == ModulatorType::lfo ? "LFO " : "Random ") + String(assigning);
@@ -621,13 +654,15 @@ void Editor::revealParameter(const String& id) {
     };
     auto* target = find(find, layoutCanvas);
     if (target == nullptr) return;
-    routingVisible = false;
-    syncDrawer();
-    if (gainRiderControls.isParentOf(target)) {
-        advancedPanel.selectVoice(-1);
-        const auto bounds = layoutCanvas.getLocalArea(target, target->getLocalBounds());
-        stackViewport.setViewPosition(0, jmax(0, bounds.getBottom() - stackViewport.getHeight() + 12));
-    }
+    openView(View::stack);
+    if (gainRiderControls.isParentOf(target)) advancedPanel.openLead();
+    for (auto* part = target; part != nullptr && part != &layoutCanvas; part = part->getParentComponent())
+        if (!part->isVisible()) return;
+    const auto bounds = layoutCanvas.getLocalArea(target, target->getLocalBounds());
+    const auto view = stackViewport.getViewArea();
+    if (bounds.getY() < view.getY()) stackViewport.setViewPosition(0, bounds.getY());
+    else if (bounds.getBottom() > view.getBottom())
+        stackViewport.setViewPosition(0, bounds.getBottom() - view.getHeight() + 12);
     revealBubble.toFront(false);
     AttributedString text;
     text.append("Target: " + (target->getName().isNotEmpty() ? target->getName() : id),
@@ -636,13 +671,54 @@ void Editor::revealParameter(const String& id) {
     leaveKeyboardToHost(revealBubble);
 }
 
+void Editor::rememberView() {
+    auto layout = owner.getRoutingLayout();
+    const String name = view == View::routing ? "routing" : view == View::fxOnly ? "fxOnly" : "stack";
+    if (layout.getProperty("editorView", "stack").toString() != name) {
+        layout.setProperty("editorView", name, nullptr);
+        owner.setRoutingLayout(layout);
+    }
+}
+
+void Editor::restoreViewWindow() {
+    const ScopedValueSetter<bool> restoring(restoringWindow, true);
+    const auto layout = owner.getRoutingLayout();
+    const int stackHeight = stackWindowHeight(layout);
+    const bool routing = view == View::routing;
+    const int minHeight = routing ? stackHeight : minWindowHeight;
+    const int maxWidth = routing ? maxRoutingWidth : editorWidth;
+    const int width = routing ? jlimit(editorWidth, maxWidth, int(layout.getProperty("routingEditorWidth",
+        layout.getProperty("editorWidth", editorWidth)))) : editorWidth;
+    const int height = view == View::stack ? stackHeight : jlimit(minHeight, maxWindowHeight,
+        int(routing ? layout.getProperty("routingEditorHeight", layout.getProperty("editorHeight", defaultWindowHeight))
+                    : layout.getProperty("fxOnlyEditorHeight", layout.getProperty("editorHeight", minWindowHeight))));
+    setResizeLimits(editorWidth, minHeight, maxWidth, maxWindowHeight);
+    setSize(width, height);
+    // A size clamped on entry (for example by Stack's height) isn't a user preference.
+    lastWindowSize = {getWidth(), getHeight()};
+}
+
 void Editor::rememberWindow() {
     if (restoringWindow || getWidth() <= 0 || getHeight() <= 0) return;
-    auto tree = owner.getRoutingLayout();
-    if (int(tree.getProperty("editorWidth")) == getWidth() && int(tree.getProperty("editorHeight")) == getHeight()) return;
-    tree.setProperty("editorWidth", getWidth(), nullptr);
-    tree.setProperty("editorHeight", getHeight(), nullptr);
-    owner.setRoutingLayout(tree);
+    const Point<int> size{getWidth(), getHeight()};
+    if (size == lastWindowSize) return;
+    auto layout = owner.getRoutingLayout();
+    bool changed = false;
+    const auto save = [&](const Identifier& key, int value) {
+        if (layout.hasProperty(key) && int(layout.getProperty(key)) == value) return;
+        layout.setProperty(key, value, nullptr);
+        changed = true;
+    };
+    if (view == View::routing && size.x != lastWindowSize.x)
+        save("routingEditorWidth", jlimit(editorWidth, maxRoutingWidth, size.x));
+    if (size.y != lastWindowSize.y) {
+        const auto* key = view == View::stack ? "stackEditorHeight"
+                         : view == View::routing ? "routingEditorHeight" : "fxOnlyEditorHeight";
+        save(key, jlimit(view == View::routing ? stackWindowHeight(layout) : minWindowHeight,
+                         maxWindowHeight, size.y));
+    }
+    lastWindowSize = size;
+    if (changed) owner.setRoutingLayout(layout);
 }
 
 bool Editor::keyPressed(const KeyPress& key) {
@@ -658,48 +734,16 @@ void Editor::paint(Graphics& g) {
     rootBackground.paint(g, getLocalBounds(), palette.background, tint, fluidAnimationSeconds(*this));
 }
 
-void Editor::drawDevice(Graphics& g) {
-    canvasBackground.paint(g, layoutCanvas.getLocalBounds(), rgb(0x292b2a),
-                           themePalette(*this).accent, fluidAnimationSeconds(*this));
-    headerBackground.paint(g, {18, 14, routingVisible ? getWidth() - 36 : 904, 50},
-        rgb(0x373a37), themePalette(*this).accent, fluidAnimationSeconds(*this), .45f);
-    g.setColour(rgb(0xf5a24b));
-    g.fillRect(27.0f, 25.0f, 4.0f, 25.0f);
-    text(*this, g, "HEAVEN", {41, 16, 168, 27}, rgb(0xf4f4ea), 23.0f, true);
-    text(*this, g, "by lil grass block", {41, 42, 168, 18}, rgb(0xf4f4ea), 12.0f);
-
-
-    if (routingVisible)
-        return;
-
-    plateSurround.paint(g, {14, 72, 656, 222}, rgb(0x1c1f1e),
-        themePalette(*this).accent, fluidAnimationSeconds(*this), .45f);
-    for (size_t i = 0; i < controlPlates.size(); ++i) {
-        const auto& plate = controlPlates[i];
-        const auto area = plate.toFloat();
-        {
-            Graphics::ScopedSaveState state(g);
-            Path clip; clip.addRectangle(area);
-            g.reduceClipRegion(clip);
-            controlBackgrounds[i].paint(g, plate, rgb(0x252826), themePalette(*this).accent, fluidAnimationSeconds(*this), 1.f, 24);
-        }
-        g.setColour(rgb(0x343a35));
-        g.drawRect(area, 1.0f);
-    }
-    text(*this, g, "FINAL GAIN", {570, 88, 88, 23}, rgb(0xaeb1a9), 12.0f, true, Justification::centred);
-    for (size_t i = 1; i < controlPlates.size(); ++i)
-        drawControlCaption(*this, g, i, rgb(0xaeb1a9));
-    text(*this, g, "TRUE MIX", {542, 306, 124, 23},
-         rgb(0x9b9f96), 12.0f, true, Justification::centredRight);
-}
-
-void Editor::drawGrid(Graphics& g) {
+void Editor::drawCanvas(Graphics& g) {
     const auto skin = componentTheme(*this);
     const auto p = themePalette(skin);
     const bool grass = skin == Theme::grass;
     const double phase = fluidAnimationSeconds(*this);
     canvasBackground.paint(g, layoutCanvas.getLocalBounds(), p.background, grass ? p.secondary : p.accent, phase);
-    const Rectangle<int> header{18, 14, routingVisible ? getWidth() - 36 : 904, 50};
+    const int headerWidth = view == View::routing ? layoutCanvas.getWidth() : fixedStackWidth(stackViewport);
+    const Graphics::ScopedSaveState save(g);
+    g.setOrigin((layoutCanvas.getWidth() - headerWidth) / 2, 0);
+    const Rectangle<int> header{canvasInset, 14, headerWidth - 2 * canvasInset, 50};
     headerBackground.paint(g, header, p.panel, p.accent, phase, .45f);
     g.setColour(p.border);
     g.drawRect(header);
@@ -709,57 +753,36 @@ void Editor::drawGrid(Graphics& g) {
     g.drawRect(35, 22, 32, 32);
     for (int x = 40; x <= 52; x += 6)
         g.drawLine(static_cast<float>(x), 46.0f, static_cast<float>(x + 8), 30.0f, 2.3f);
-    text(*this, g, "HEAVEN", {78, 16, 142, 27}, p.text, 23.0f, !grass);
+    text(*this, g, "HEAVEN", {78, 16, 142, 27}, p.text, 23.0f, true);
     text(*this, g, "by lil grass block", {78, 42, 142, 18}, p.text, 12.0f);
 
-    if (routingVisible) return;
+    if (view != View::stack) return;
 
     for (size_t i = 0; i < controlPlates.size(); ++i) {
         const auto& plate = controlPlates[i];
-        controlBackgrounds[i].paint(g, plate, p.panel, p.accent, phase, 1.f, 24);
+        const auto accent = i == 0 ? sidechainBlend.findColour(Slider::trackColourId)
+                         : i == 2 ? p.secondary : p.accent;
+        controlBackgrounds[i].paint(g, plate, p.panel, i == 0 ? accent : p.accent, phase, 1.f, 24);
         g.setColour(p.border);
         g.drawRect(plate);
-        g.setColour(i == 0 ? (sidechainBlend.isEnabled() ? sidechainAccent(skin) : p.border)
-                           : i == 2 && !grass ? p.secondary : p.accent);
+        g.setColour(accent);
         g.fillRect(plate.getX(), plate.getY(), plate.getWidth(), 2);
         if (i != 0) drawControlCaption(*this, g, i, p.muted);
     }
-    text(*this, g, "FINAL GAIN", {570, 88, 88, 23}, p.accent, 12.0f, !grass, Justification::centred);
+    text(*this, g, "FINAL GAIN", {570, 88, 88, 23}, p.accent, 12.0f, true, Justification::centred);
     g.setColour(p.border);
     for (const int x : {234, 336})
         g.drawVerticalLine(x, 121.0f, 260.0f);
     g.drawHorizontalLine(298, 18.0f, 666.0f);
 
-    text(*this, g, "TRUE MIX", {542, 306, 124, 23}, p.muted, 12.0f, !grass, Justification::centredRight);
-}
-
-void Editor::drawSpectral(Graphics& g) {
-    const auto p = themePalette(*this);
-    canvasBackground.paint(g, layoutCanvas.getLocalBounds(), p.background, p.accent, fluidAnimationSeconds(*this));
-    headerBackground.paint(g, {18, 14, routingVisible ? getWidth() - 36 : 904, 50},
-        p.panel, p.accent, fluidAnimationSeconds(*this), .45f);
-    g.setColour(p.accent);
-    g.fillRect(18, 14, 3, 50);
-    text(*this, g, "HEAVEN", {36, 16, 168, 27}, p.text, 23.0f);
-    text(*this, g, "by lil grass block", {36, 42, 168, 18}, p.text, 12.0f);
-
-    if (routingVisible) return;
-    for (size_t i = 0; i < controlPlates.size(); ++i) {
-        const auto& plate = controlPlates[i];
-        controlBackgrounds[i].paint(g, plate, p.panel, p.accent, fluidAnimationSeconds(*this), 1.f, 24);
-        g.setColour(p.border);
-        g.drawRect(plate);
-        if (i != 0) drawControlCaption(*this, g, i, p.muted);
-    }
-    text(*this, g, "FINAL GAIN", {570, 88, 88, 23}, p.muted, 12.0f, false, Justification::centred);
-    text(*this, g, "TRUE MIX", {542, 306, 124, 23}, p.muted, 12.0f, false, Justification::centredRight);
+    text(*this, g, "TRUE MIX", trueMixCaption, p.muted, 12.0f, true, Justification::centredRight);
 }
 
 void Editor::Style::drawRotarySlider(Graphics& g, int x, int y, int w, int h, float position,
                                     float start, float end, Slider& slider) {
     const auto area = Rectangle<float>(static_cast<float>(x), static_cast<float>(y),
                                        static_cast<float>(w), static_cast<float>(h));
-    const float radius = std::min(area.getWidth(), area.getHeight()) * (flash ? 0.41f : 0.37f);
+    const float radius = std::min(area.getWidth(), area.getHeight()) * 0.41f;
     const float ringWidth = ParameterKnob::Style::rotaryRingWidth(radius + 2.56f);
     const float ringRadius = radius + 2.56f - ringWidth * .5f;
     const auto centre = area.getCentre();
@@ -768,8 +791,7 @@ void Editor::Style::drawRotarySlider(Graphics& g, int x, int y, int w, int h, fl
     const auto skin = componentTheme(slider);
     const auto p = themePalette(skin);
     const bool usePalette = skin == Theme::spectral || skin == Theme::grass;
-    const bool sidechain = slider.getComponentID() == sidechainParameterId;
-    const auto accent = sidechain ? slider.findColour(Slider::trackColourId)
+    const auto accent = slider.getComponentID() == sidechainParameterId ? slider.findColour(Slider::trackColourId)
         : usePalette ? (name == "Formant" ? p.secondary : p.accent)
         : rgb(!flash ? 0xf5a24b : name == "Formant" ? signCyan
              : slider.getComponentID() == "level" || name == "Output" ? signYellow : signPink);
@@ -786,7 +808,7 @@ void Editor::Style::drawRotarySlider(Graphics& g, int x, int y, int w, int h, fl
         PathStrokeType(ringWidth, PathStrokeType::curved, PathStrokeType::butt).createStrokedPath(stroke, value);
         const Graphics::ScopedSaveState save(g);
         g.reduceClipRegion(stroke);
-        arcTexture.paint(g, stroke.getBounds().getSmallestIntegerContainer(), accent, sidechain ? accent : p.accent,
+        arcTexture.paint(g, stroke.getBounds().getSmallestIntegerContainer(), accent, p.accent,
                          fluidAnimationSeconds(slider), .45f);
     }
     if (name == "Formant" || name == "Output") {
@@ -805,14 +827,14 @@ void Editor::Style::drawRotarySlider(Graphics& g, int x, int y, int w, int h, fl
     { Path clip; clip.addEllipse(face); Graphics::ScopedSaveState state(g);
       g.reduceClipRegion(clip); g.setOpacity(.18f);
       buttonBackground.paint(g, slider, face.toNearestInt(), usePalette || flash ? p.inset : rgb(0x343a34),
-                             sidechain && !slider.isEnabled() ? accent : p.accent); }
+                             p.accent); }
     g.setColour(usePalette ? p.border : rgb(flash ? outline : 0x555b54));
     g.drawEllipse(face, 1.0f);
     g.setColour(accent);
     const auto a = centre.getPointOnCircumference(inner - 3.6f, angle);
     const auto b = centre.getPointOnCircumference(inner - 11.0f, angle);
     g.drawLine({a, b}, 2.6f);
-    if (auto* modulation = dynamic_cast<ModulationSlider*>(&slider); modulation && !sidechain)
+    if (auto* modulation = dynamic_cast<ModulationSlider*>(&slider))
         modulation->drawModulation(g, centre, radius, start, end);
 }
 
@@ -821,7 +843,7 @@ void Editor::Style::drawButtonBackground(Graphics& g, Button& button, const Colo
     const auto area = button.getLocalBounds().toFloat().reduced(0.7f);
     const bool lit = button.getToggleState();
     const auto name = button.getButtonText();
-    const bool viewTab = name == "Routing" || name == "Stack";
+    const bool viewTab = name == "Routing" || name == "Stack" || name == "FX Only";
     const bool routingAction = name == "Open Routing" || viewTab;
     const auto selectedTheme = componentTheme(button);
     const bool grassTab = selectedTheme == Theme::grass && viewTab;
@@ -851,13 +873,14 @@ void Editor::Style::drawButtonBackground(Graphics& g, Button& button, const Colo
         g.drawRect(area, focused ? 2.0f : 1.0f);
     } else {
         g.setColour(lit || routingAction ? accent.brighter(0.13f) : rgb(0x515850));
-        g.drawRect(area, focused ? 1.6f : 0.7f);
+        g.drawRect(area, focused ? 2.0f : 1.0f);
     }
 }
 
 juce::Font Editor::Style::getTextButtonFont(juce::TextButton& button, int) {
     const auto skin = componentTheme(button);
-    return themeFont(skin, 12.f, skin == Theme::device || skin == Theme::neon ? Font::bold : Font::plain);
+    return typography::fit(themeFont(skin, typography::control, Font::bold), button.getButtonText(),
+                           button.getLocalBounds().reduced(4, 0));
 }
 
 } // namespace vocalstack

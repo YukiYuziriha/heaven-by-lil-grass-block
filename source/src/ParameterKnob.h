@@ -59,6 +59,19 @@ public:
     }
 };
 
+namespace fxui {
+enum class Density { stack, routing };
+enum class KnobSize { small, medium, large };
+struct KnobCell { int width, height; };
+inline constexpr int mixHeight = 44, gap = 2;
+inline constexpr float controlFontSize = 12.5f;
+inline constexpr KnobCell knobCell(Density density, KnobSize size) noexcept {
+    constexpr KnobCell stack[] {{68, 100}, {82, 108}, {104, 130}};
+    constexpr KnobCell routing[] {{62, 90}, {78, 104}, {98, 124}};
+    return (density == Density::routing ? routing : stack)[static_cast<int>(size)];
+}
+}
+
 // Presentation only: the underlying parameter remains an unsigned 0..100 crossfade.
 inline void configureCrossfadeDisplay(juce::Slider& slider, bool leadStack = false) {
     slider.getProperties().set("vocalstackMidpointCrossfade", false);
@@ -70,6 +83,12 @@ inline void configureCrossfadeDisplay(juce::Slider& slider, bool leadStack = fal
         return juce::jlimit(0.0, 100.0, wet.retainCharacters("0123456789.+-").getDoubleValue());
     };
     slider.updateText();
+}
+
+inline void configureFxMixSlider(juce::Slider& slider) {
+    configureCrossfadeDisplay(slider);
+    slider.getProperties().set("vocalstackTexturedBar", true);
+    slider.setSliderStyle(juce::Slider::LinearHorizontal);
 }
 
 inline bool hasMidpointCrossfade(const juce::Slider& slider) {
@@ -147,6 +166,13 @@ public:
         juce::Slider::enablementChanged();
         restoreIdleFocusPolicy();
     }
+    void reverseTravel() { reversedTravel = true; repaint(); }
+    double valueToProportionOfLength(double value) override {
+        return displayProportion(juce::Slider::valueToProportionOfLength(value));
+    }
+    double proportionOfLengthToValue(double proportion) override {
+        return juce::Slider::proportionOfLengthToValue(displayProportion(proportion));
+    }
     // displayedSource may be selected without being in assignment mode.
     void refreshModulation(const ModulationSnapshot& snapshot, const ModulationState& state, uint32_t displayedSource) {
         const auto oldAssignment = assignment;
@@ -159,7 +185,7 @@ public:
             effective = float(valueToProportionOfLength(getValue()));
             hasEffective = false;
             for (const auto& target : snapshot.targets) if (target.parameterId == id) {
-                effective = target.effectiveNormalized; hasEffective = true; break;
+                effective = float(displayProportion(target.effectiveNormalized)); hasEffective = true; break;
             }
         }
         depth = 0; bipolar = true;
@@ -211,7 +237,7 @@ public:
             if (owner->modulationAssignmentId() != dragAssignment) return;
             const float fine = e.mods.isShiftDown() || e.mods.isCtrlDown() || e.mods.isCommandDown() ? 0.1f : 1.0f;
             const auto amount = juce::jlimit(-1.0f, 1.0f,
-                dragDepth + fine * float(e.getDistanceFromDragStartX() - e.getDistanceFromDragStartY()) / 180.0f);
+                dragDepth + (reversedTravel ? -fine : fine) * float(e.getDistanceFromDragStartX() - e.getDistanceFromDragStartY()) / 180.0f);
             if (owner->setModulationDepth(dragAssignment, id, amount)) { depth = amount; repaint(); }
             return;
         }
@@ -239,8 +265,9 @@ public:
         // Never composite a small cyan dot over the base thumb: near-coincident
         // values otherwise look like one broken thin/fat pointer.
         if (assignment != 0 && depth != 0) {
-            const float lo = bipolar ? base - std::abs(depth) : base + juce::jmin(0.0f, depth);
-            const float hi = bipolar ? base + std::abs(depth) : base + juce::jmax(0.0f, depth);
+            const float travelDepth = reversedTravel ? -depth : depth;
+            const float lo = bipolar ? base - std::abs(depth) : base + juce::jmin(0.0f, travelDepth);
+            const float hi = bipolar ? base + std::abs(depth) : base + juce::jmax(0.0f, travelDepth);
             g.setColour(componentTheme(*this) == Theme::spectral
                 ? (depth < 0 ? themePalette(*this).secondary : themePalette(*this).accent)
                 : juce::Colour(depth < 0 ? 0xffff96c8 : 0xffb798ff));
@@ -263,8 +290,9 @@ public:
             juce::Path eligible;
             eligible.addCentredArc(centre.x, centre.y, radius + 5, radius + 5, 0, start, end, true);
             g.strokePath(eligible, juce::PathStrokeType(1));
-            const float lo = bipolar ? base - std::abs(depth) : base + juce::jmin(0.0f, depth);
-            const float hi = bipolar ? base + std::abs(depth) : base + juce::jmax(0.0f, depth);
+            const float travelDepth = reversedTravel ? -depth : depth;
+            const float lo = bipolar ? base - std::abs(depth) : base + juce::jmin(0.0f, travelDepth);
+            const float hi = bipolar ? base + std::abs(depth) : base + juce::jmax(0.0f, travelDepth);
             juce::Path range;
             range.addCentredArc(centre.x, centre.y, radius + 5, radius + 5, 0, angle(lo), angle(hi), true);
             g.setColour(componentTheme(*this) == Theme::spectral
@@ -279,6 +307,8 @@ public:
         }
     }
 private:
+    double displayProportion(double proportion) const noexcept { return reversedTravel ? 1.0 - proportion : proportion; }
+    bool reversedTravel = false;
     void restoreIdleFocusPolicy() {
         // JUCE Label::setEditable restores keyboard focusability. Keep the idle
         // label passive without touching the deliberate transient TextEditor.
@@ -305,7 +335,7 @@ private:
 class ParameterKnob final : public juce::Component {
 public:
     // Baseline input to pixelFontOptions; the shared policy adds 2 exactly once.
-    static constexpr float controlFontSize = 12.5f;
+    static constexpr float controlFontSize = typography::control;
     class Style final : public PixelLookAndFeel {
     public:
         static constexpr float linearPointerHeight = 10.f;
@@ -335,7 +365,8 @@ public:
             juce::Slider::SliderLayout layout;
             if (bool(slider.getProperties()["vocalstackSeparateBarValue"])) {
                 auto area = slider.getLocalBounds();
-                layout.textBoxBounds = area.removeFromTop(22);
+                if (slider.getTextBoxPosition() != juce::Slider::NoTextBox)
+                    layout.textBoxBounds = area.removeFromTop(22);
                 layout.sliderBounds = area.reduced(4, 0);
                 return layout;
             }
@@ -356,7 +387,7 @@ public:
                               float position, float, float, juce::Slider::SliderStyle,
                               juce::Slider& slider) override {
             if (bool(slider.getProperties()["vocalstackTexturedBar"])) {
-                drawTexturedBar(g, {float(x), float(y), float(juce::jmax(1, w)), float(h)}, position, slider);
+                drawTexturedBar(g, {float(x), float(y), float(juce::jmax(1, w)), float(h)}, slider);
                 return;
             }
             const auto track = juce::Rectangle<float>(float(x), float(y) + float(h) * .5f + 1.f - linearPointerHeight * .5f,
@@ -450,17 +481,19 @@ public:
             juce::Graphics g(texture);
             barMaterial.paint(g, texture.getBounds(), accent, accent, seconds, .35f, 64);
         }
-        void drawTexturedBar(juce::Graphics& g, juce::Rectangle<float> area, float position, juce::Slider& slider) {
+        void drawTexturedBar(juce::Graphics& g, juce::Rectangle<float> area, juce::Slider& slider) {
             const auto track = texturedBarBounds(area).toNearestInt();
             const auto palette = themePalette(slider);
             const auto accent = slider.findColour(juce::Slider::trackColourId);
             prepareTexture(accent, fluidAnimationSeconds(slider));
-            const float thumb = juce::jlimit(float(track.getX()), float(track.getRight()), position);
+            // JUCE's supplied position includes thumb insets; the rail spans its full width.
+            const auto proportion = juce::jlimit(0., 1., slider.valueToProportionOfLength(slider.getValue()));
+            const float thumb = float(track.getX()) + float(proportion) * float(track.getWidth());
             const bool bipolar = slider.getMinimum() < 0 && slider.getMaximum() > 0;
             const float origin = hasMidpointCrossfade(slider) ? float(track.getCentreX())
                 : bipolar ? float(track.getX()) + float(slider.valueToProportionOfLength(0)) * float(track.getWidth()) : float(track.getX());
             g.setColour(palette.inset); g.fillRect(track);
-            {
+            if (thumb != origin) {
                 const juce::Graphics::ScopedSaveState save(g);
                 g.reduceClipRegion(juce::Rectangle<float>(juce::jmin(origin, thumb), float(track.getY()),
                     std::abs(thumb - origin), float(track.getHeight())).getSmallestIntegerContainer());
@@ -471,7 +504,7 @@ public:
             if (bool(slider.getProperties()["vocalstackSeparateBarValue"])) {
                 const auto id = slider.getComponentID();
                 const auto caption = id == "outputGain" || id == "globalOutput" ? "Output"
-                    : id == "double" ? "Blend" : "Mix";
+                    : id == "double" ? "Blend" : id == "globalMix" ? "MIX" : "Mix";
                 g.setFont(themeFont(slider, controlFontSize));
                 g.setColour(palette.text);
                 g.drawText(caption, track.reduced(4, 0), juce::Justification::centred, false);
@@ -554,11 +587,13 @@ public:
         setWantsKeyboardFocus(false); setMouseClickGrabsKeyboardFocus(false);
     }
     void setLinear(bool value) {
-        slider.setSliderStyle(value ? juce::Slider::LinearHorizontal : juce::Slider::RotaryHorizontalVerticalDrag);
+        if (value && slider.getComponentID().startsWith("fx") && slider.getComponentID().endsWith("Mix"))
+            configureFxMixSlider(slider);
         slider.getProperties().set("vocalstackTexturedBar", value &&
             (slider.getComponentID() == "globalOutput" || slider.getComponentID() == "outputGain" || slider.getComponentID() == "globalMix" || slider.getComponentID() == "double"
                          || slider.getComponentID().startsWith("fx") || slider.getComponentID() == "choraleMix" || slider.getComponentID() == "choraleMotion"
                          || (slider.getComponentID().startsWith("mix") && slider.getComponentID().endsWith("Balance"))));
+        slider.setSliderStyle(value ? juce::Slider::LinearHorizontal : juce::Slider::RotaryHorizontalVerticalDrag);
         slider.setTextBoxStyle(juce::Slider::TextBoxAbove, false, 80, value ? 20 : 21);
         resized();
     }
@@ -566,7 +601,12 @@ public:
     void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override {
         forwardPassiveWheel(*this, event, wheel);
     }
+    void useVoiceCaption() {
+        voiceCaption = true;
+        resized();
+    }
     int captionHeightForWidth(int width) const {
+        if (voiceCaption) return 19;
         juce::AttributedString caption;
         caption.append(label.getText(), themeFont(label, controlFontSize));
         juce::TextLayout layout;
@@ -575,10 +615,15 @@ public:
     }
     void resized() override {
         auto area = getLocalBounds();
-                const bool merged = bool(slider.getProperties()["vocalstackTexturedBar"]);
-                label.setVisible(!merged);
-                if (!merged) label.setBounds(area.removeFromBottom(captionHeightForWidth(area.getWidth())));
-                slider.setBounds(area);
+        const bool merged = bool(slider.getProperties()["vocalstackTexturedBar"]);
+        label.setVisible(!merged);
+        if (!merged) {
+            label.setBounds(area.removeFromBottom(captionHeightForWidth(area.getWidth())));
+            if (voiceCaption && !label.getLocalBounds().isEmpty())
+                label.setFont(typography::fit(themeFont(label, typography::caption), label.getText(),
+                                              label.getBorderSize().subtractedFrom(label.getLocalBounds())));
+        }
+        slider.setBounds(area);
     }
     void setNeon(bool neon) {
         const auto p = themePalette(*this, neon);
@@ -599,6 +644,7 @@ public:
     ModulationSlider slider;
 private:
     Style style;
+    bool voiceCaption = false;
     juce::Label label;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> link;
 };

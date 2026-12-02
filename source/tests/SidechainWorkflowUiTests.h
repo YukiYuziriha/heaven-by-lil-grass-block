@@ -55,8 +55,11 @@ inline void gainRiderReadout() {
         std::unique_ptr<juce::AudioProcessorEditor> editor(owner->createEditor());
         fitAndAttach(*editor, 940, 700);
         auto* lead = find(*editor, "leadCard");
+        auto* leadTab = dynamic_cast<juce::TextButton*>(find(*editor, "leadCardTab"));
         auto* viewport = dynamic_cast<juce::Viewport*>(find(*editor, "stackViewport"));
-        require(lead && viewport && viewport->getViewedComponent(), "Selected Lead card or Stack viewport missing");
+        require(lead && leadTab && leadTab->onClick && viewport && viewport->getViewedComponent(), "Lead card, tab or Stack viewport missing");
+        require(!lead->isShowing() && leadTab->isShowing(), "Lead starts collapsed");
+        leadTab->onClick();
         auto* strength = find(*lead, "level");
         auto* readout = dynamic_cast<juce::Label*>(find(*lead, "gainRiderReadout"));
         auto* ride = dynamic_cast<juce::Button*>(find(*lead, "levelOn"));
@@ -127,32 +130,81 @@ inline void sidechainVoiceCard() {
     auto* firstVoice = find(*editor, "voice1Card");
     auto* fifthVoice = find(*editor, "voice5Card");
     auto* monitor = findMatching<VoiceMonitor>(*editor, [](auto&) { return true; });
-    require(lead && sidechain && firstVoice && fifthVoice && monitor && monitor->onSelect, "Stack cards or voice monitor missing");
+    auto* sidechainTab = dynamic_cast<juce::TextButton*>(find(*editor, "sidechainCardTab"));
+    auto* fifthTab = dynamic_cast<juce::TextButton*>(find(*editor, "voice5CardTab"));
+    auto* collapse = dynamic_cast<juce::TextButton*>(find(*editor, "collapseVoices"));
+    auto* stack = dynamic_cast<juce::Viewport*>(find(*editor, "stackViewport"));
+    require(lead && sidechain && firstVoice && fifthVoice && monitor && fifthTab && fifthTab->onClick
+            && sidechainTab && sidechainTab->onClick && collapse && collapse->onClick && stack && stack->getViewedComponent(),
+        "Stack cards, tabs or voice monitor missing");
     auto* strip = sidechain->findParentComponentOfClass<juce::Viewport>();
-    require(strip && !sidechain->isShowing(), "Stack Sidechain card was visible with a disabled bus");
+    require(strip && !sidechain->isShowing() && !sidechainTab->isShowing(), "Stack Sidechain was visible with a disabled bus");
+    const auto openFifthTab = [&] {
+        const auto routingBefore = owner->getRoutingLayout().toXmlString();
+        require(fifthTab->isShowing(), "Voice 5 tab must be available before expanding");
+        fifthTab->onClick();
+        require(lead->isShowing() && firstVoice->isShowing() && fifthVoice->isShowing()
+            && strip->getViewArea().contains(fifthVoice->getBounds()) && !fifthTab->getToggleState()
+            && owner->getRoutingLayout().toXmlString() == routingBefore,
+            "Voice 5 tab must expand all cards and reveal Voice 5 without selecting it");
+    };
+    std::array<VoiceSnapshot, 8> snapshots{};
+    snapshots[4].present = snapshots[4].enabled = true;
+    monitor->update(snapshots);
+    const auto monitorBefore = monitor->createComponentSnapshot(monitor->getLocalBounds());
+    const auto routingBeforeMonitor = owner->getRoutingLayout().toXmlString();
+    const auto marker = monitor->getLocalBounds().getCentre().toFloat();
+    monitor->mouseDown(mouse(*monitor, marker, marker));
+    const auto monitorAfter = monitor->createComponentSnapshot(monitor->getLocalBounds());
+    bool monitorUnchanged = monitorBefore.isValid() && monitorAfter.isValid()
+        && monitorBefore.getBounds() == monitorAfter.getBounds();
+    for (int y = 0; y < monitorBefore.getHeight() && monitorUnchanged; ++y)
+        for (int x = 0; x < monitorBefore.getWidth() && monitorUnchanged; ++x)
+            monitorUnchanged = monitorBefore.getPixelAt(x, y) == monitorAfter.getPixelAt(x, y);
+    require(monitorUnchanged && fifthTab->isShowing() && !fifthVoice->isShowing()
+        && owner->getRoutingLayout().toXmlString() == routingBeforeMonitor,
+        "Clicking a monitor marker must not highlight it, expand cards or write Routing selection");
+    openFifthTab();
     const int originalFirstVoiceX = firstVoice->getX();
-    monitor->onSelect(4);
-    require(strip->getViewArea().contains(fifthVoice->getBounds()), "Voice 5 was not revealed before bus change");
+    require(lead->getX() == 0 && originalFirstVoiceX == lead->getRight() + 8,
+        "Disabled Sidechain must not leave a gap before Lead or between cards");
     const int originalViewX = strip->getViewPositionX();
 
     configureBus(juce::AudioChannelSet::mono());
     awaitUi([&] { return sidechain->isShowing(); }, "Stack Sidechain card did not appear on the open editor");
-    const int gap = originalFirstVoiceX - lead->getRight();
-    require(sidechain->getX() == originalFirstVoiceX && firstVoice->getX() == sidechain->getRight() + gap,
-        "Sidechain did not insert immediately after Lead");
-    require(strip->getViewPositionX() > originalViewX && strip->getViewArea().contains(fifthVoice->getBounds())
-        && int(owner->getRoutingLayout().getProperty("selectedVoiceSlot")) == 4,
-        "Showing Sidechain displaced the revealed voice or changed its selection");
-    monitor->onSelect(VoiceMonitor::leadSlot);
-    require(strip->getViewPositionX() == 0 && strip->getViewArea().contains(sidechain->getBounds()),
-        "Revealing Lead did not show the adjacent Sidechain card");
-
-    auto* process = dynamic_cast<juce::Button*>(find(*sidechain, sidechainParameterIds[0]));
+    require(sidechain->getX() == 0 && sidechain->getY() == lead->getY()
+        && sidechain->getWidth() == 282 && sidechain->getHeight() == 278
+        && lead->getX() == sidechain->getRight() + 8 && firstVoice->getX() == lead->getRight() + 8,
+        "Sidechain did not insert its full-size card 8 px to the left of Lead");
+    require(strip->getViewPositionX() > originalViewX && strip->getViewArea().contains(fifthVoice->getBounds()),
+        "Showing Sidechain displaced the revealed voice");
+    collapse->onClick();
+    auto* tabCell = sidechainTab->getParentComponent();
+    auto* leadTab = find(*editor, "leadCardTab");
+    auto* process = dynamic_cast<juce::Button*>(find(*tabCell, sidechainParameterIds[0]));
     auto* on = owner->parameters.getParameter(sidechainParameterIds[0]);
     const auto* leadOn = owner->parameters.getRawParameterValue(leadParameterIds[0]);
-    require(process && on && leadOn && process->getButtonText() == "Process" && !process->getWantsKeyboardFocus(),
-        "Sidechain processing switch missing or claiming keyboard focus");
+    require(process && on && leadOn && leadTab && sidechainTab->isShowing() && !sidechain->isShowing()
+        && tabCell->getX() == 0 && tabCell->getWidth() == 142 && tabCell->getRight() < leadTab->getParentComponent()->getX(),
+        "Connected Sidechain must have a narrow tab to the left of Lead when collapsed");
+    auto& canvas = *stack->getViewedComponent();
+    stack->setViewPosition(0, canvas.getLocalPoint(sidechainTab, juce::Point<int>{}).y - 12);
+    for (auto* button : std::array<juce::Button*, 2>{sidechainTab, process})
+        require(editor->getComponentAt(editor->getLocalPoint(button, button->getLocalBounds().getCentre())) == button,
+            "Sidechain tab body and switch must be separately reachable");
     const float originalLeadOn = leadOn->load();
+    const bool wasProcessing = process->getToggleState();
+    process->setToggleState(!wasProcessing, juce::sendNotificationSync);
+    require(!sidechain->isShowing() && sidechainTab->isShowing() && (on->getValue() > .5f) == !wasProcessing
+        && leadOn->load() == originalLeadOn, "Compact Sidechain switch must edit only Sidechain and not expand the row");
+    const auto routingBeforeSidechainTab = owner->getRoutingLayout().toXmlString();
+    sidechainTab->onClick();
+    require(!sidechainTab->getToggleState() && owner->getRoutingLayout().toXmlString() == routingBeforeSidechainTab,
+        "Opening the Sidechain tab must not highlight it or write Routing selection");
+    require(sidechain->isShowing() && lead->isShowing() && fifthVoice->isShowing() && !sidechainTab->isShowing()
+        && strip->getViewArea().contains(sidechain->getBounds()) && process->getParentComponent() == sidechain
+        && process->getButtonText() == "Process" && !process->getWantsKeyboardFocus(),
+        "Sidechain tab must reveal every card and move the processing switch into Sidechain");
     on->setValueNotifyingHost(1.f);
     require(process->getToggleState(), "Sidechain processing switch did not follow host automation");
     process->setToggleState(false, juce::sendNotificationSync);
@@ -191,11 +243,12 @@ inline void sidechainVoiceCard() {
         }
     }
 
-    monitor->onSelect(4);
+    collapse->onClick();
+    openFifthTab();
     configureBus(juce::AudioChannelSet::disabled());
     awaitUi([&] { return !sidechain->isShowing(); }, "Stack Sidechain card did not hide on the open editor");
-    require(firstVoice->getX() == originalFirstVoiceX && strip->getViewArea().contains(fifthVoice->getBounds())
-        && int(owner->getRoutingLayout().getProperty("selectedVoiceSlot")) == 4,
+    require(!sidechainTab->isShowing() && lead->getX() == 0 && firstVoice->getX() == originalFirstVoiceX
+        && strip->getViewArea().contains(fifthVoice->getBounds()),
         "Hiding Sidechain left a layout gap or displaced the revealed voice");
     configureBus(juce::AudioChannelSet::stereo());
     awaitUi([&] { return sidechain->isShowing(); }, "Stack Sidechain card did not return for a stereo bus");
@@ -227,15 +280,45 @@ inline void sidechainBlendControls() {
         "Loaded plugin version must be visible in the header");
     auto* blend = dynamic_cast<juce::Slider*>(find(*editor, "sidechainBlend"));
     auto* label = dynamic_cast<juce::Label*>(find(*editor, "sidechainBlendLabel"));
-    require(blend && label && blend->isShowing() && label->isShowing(), "Sidechain Blend Stack controls missing");
-    require(!blend->isEnabled() && !label->isEnabled() && label->getText() == "Sidechain?",
-        "Sidechain? should be disabled without a configured host bus");
+    auto* sidechainTab = dynamic_cast<juce::TextButton*>(find(*editor, "sidechainCardTab"));
+    auto* stack = dynamic_cast<juce::Viewport*>(find(*editor, "stackViewport"));
+    auto* collapse = dynamic_cast<juce::TextButton*>(find(*editor, "collapseVoices"));
+    require(blend && label && sidechainTab && sidechainTab->onClick && stack && stack->getViewedComponent()
+            && collapse && collapse->onClick, "Sidechain Mix Stack controls missing");
+    auto& canvas = *stack->getViewedComponent();
+    const auto mixBounds = [&] {
+        return canvas.getLocalArea(blend, blend->getLocalBounds()).getUnion(canvas.getLocalArea(label, label->getLocalBounds()));
+    };
+    const auto visibleMix = [&](bool usable) {
+        return blend->isShowing() && label->isShowing() && blend->isEnabled() == usable && label->isEnabled() == usable
+            && label->getText() == (usable ? "Sidechain" : "Sidechain?");
+    };
+    const auto initialBounds = mixBounds();
+    require(!blend->getBounds().isEmpty() && !label->getBounds().isEmpty()
+        && stack->getViewArea().contains(initialBounds)
+        && initialBounds.getCentreX() < canvas.getWidth() / 3 && initialBounds.getY() < 76,
+        "Sidechain Mix must be in the visible top-left Stack area");
+    const auto disabledColour = label->findColour(juce::Label::textColourId);
+    require(visibleMix(false) && !sidechainTab->isShowing() && disabledColour.getSaturation() < .1f,
+        "Without a configured host bus, Stack must show a grey, disabled Sidechain? control");
+    collapse->onClick();
+    require(visibleMix(false) && mixBounds() == initialBounds,
+        "Expanding voices must not hide or move the unavailable Sidechain Mix");
+    collapse->onClick();
     auto buses = owner->getBusesLayout();
     buses.inputBuses.set(1, juce::AudioChannelSet::mono());
     require(owner->setBusesLayout(buses), "Could not configure GUI fixture sidechain bus");
     owner->prepareToPlay(48000, 128);
-    awaitUi([&] { return blend->isEnabled() && label->isEnabled() && label->getText() == "Sidechain"; },
-        "Sidechain Blend did not enable on bus configuration");
+    awaitUi([&] { return sidechainTab->isShowing() && visibleMix(true); },
+        "A usable sidechain must activate Sidechain Mix while voices are collapsed");
+    require(mixBounds() == initialBounds && label->findColour(juce::Label::textColourId) != disabledColour,
+        "Activating Sidechain Mix must recolour it without moving it");
+    sidechainTab->onClick();
+    require(visibleMix(true) && mixBounds() == initialBounds && !sidechainTab->isShowing(),
+        "Expanding the Sidechain card must not hide or move the active Sidechain Mix");
+    collapse->onClick();
+    require(sidechainTab->isShowing() && visibleMix(true) && mixBounds() == initialBounds,
+        "Collapsing voices must leave Sidechain Mix active in the same place");
     require(!blend->getWantsKeyboardFocus(), "Sidechain control claims host keyboard focus");
     auto* parameter = owner->parameters.getParameter("sidechainBlend");
     require(parameter != nullptr, "Sidechain Blend host parameter missing");
@@ -245,13 +328,28 @@ inline void sidechainBlendControls() {
     parameter->setValueNotifyingHost(parameter->convertTo0to1(72.f));
     require(blend->getValue() == 72., "Host automation did not update the Sidechain slider");
 
+    const auto connected = owner->getRoutingGraph();
+    auto disconnected = connected;
+    disconnected.links.erase(std::remove_if(disconnected.links.begin(), disconnected.links.end(), [](const auto& link) {
+        return link.source == sidechainNodeId && link.destination == sidechainBlendNodeId && link.inputPin == 1;
+    }), disconnected.links.end());
+    require(disconnected.links.size() < connected.links.size() && owner->setRoutingGraph(disconnected, error),
+        "Could not disconnect the Sidechain Blend donor for the unusable-source fixture");
+    awaitUi([&] { return visibleMix(false); }, "Sidechain Mix stayed active without a routed donor");
+    require(sidechainTab->isShowing() && mixBounds() == initialBounds
+        && label->findColour(juce::Label::textColourId) == disabledColour && blend->getValue() == 72.,
+        "An unrouted donor must grey out Sidechain Mix without hiding the tab, moving the mix or resetting its value");
+    require(owner->setRoutingGraph(connected, error), "Could not restore the Sidechain Blend donor");
+    awaitUi([&] { return visibleMix(true); }, "Sidechain Mix did not reactivate when its donor was restored");
+    sidechainTab->onClick();
+
     auto* skin = findMatching<juce::TextButton>(*editor, [](auto& button) { return button.getButtonText().startsWith("SKIN"); });
     require(skin && skin->isShowing(), "Skin switch is missing");
     for (int index = 0; index <= int(Theme::grass); ++index) {
         const auto theme = static_cast<Theme>(index);
         require(owner->getSkin() == index && componentTheme(*label) == theme, "Skin switch did not update Sidechain controls");
         const auto font = label->getFont();
-        const juce::Font expected(themeFontOptions(theme, 14.f));
+        const juce::Font expected(themeFontOptions(theme, typography::control));
         require(font.getTypefaceName() == expected.getTypefaceName() && font.getTypefaceStyle() == expected.getTypefaceStyle(),
             "Sidechain label did not use the selected theme font");
         if (theme == Theme::neon) require(font.getTypefaceName().startsWith("Oxanium"), "Neon label did not use Oxanium");
@@ -270,7 +368,7 @@ inline void sidechainBlendControls() {
     auto* routing = findMatching<juce::TextButton>(*editor, [](auto& button) { return button.getButtonText() == "Routing"; });
     require(routing && routing->isShowing(), "Routing tab missing");
     routing->onClick();
-    require(!blend->isShowing(), "Stack knob stayed visible in Routing");
+    require(!blend->isShowing() && !label->isShowing(), "Stack Sidechain Mix stayed visible in Routing");
     auto layout = owner->getRoutingLayout();
     layout.removeProperty("selectedVoiceSlot", nullptr);
     layout.setProperty("selectedNode", int(sidechainBlendNodeId), nullptr);

@@ -5,6 +5,7 @@
 #include "VisualTheme.h"
 #include "FluidBackground.h"
 #include "MeterPanel.h"
+#include "VolumeMatchControls.h"
 #include "DoublerPanel.h"
 #include "RoutingPanel.h"
 #include "MainBusFxRackPanel.h"
@@ -18,11 +19,11 @@ constexpr int presetFooterHeight = PresetBar::preferredHeight + 8;
 // Reserve only the growth beyond the original 12px voice scrollbar in the
 // scrollable design; saved/default window dimensions must not grow with it.
 constexpr int additionalVoiceScrollbarHeight = scrollbarMetrics::voiceStrip - 12;
-constexpr int drawerHeight = baseDrawerHeight + additionalVoiceScrollbarHeight;
 // Reserve an assignment row below the main controls, even when not assigning.
 constexpr int stackAssignmentY = 338, assignmentRowHeight = 26;
 constexpr int stackPanelY = stackAssignmentY + assignmentRowHeight + 8;
-constexpr int stackPanelHeight = drawerHeight - 12;
+inline const juce::Rectangle<int> trueMixCaption{542, 306, 124, 23};
+constexpr int stackPanelHeight = voiceLayout::collapsedHeight;
 constexpr int stackRackY = stackPanelY + stackPanelHeight + 12;
 constexpr int stackBottomPadding = 12;
 constexpr int defaultWindowHeight = editorHeight + baseDrawerHeight + presetFooterHeight;
@@ -61,10 +62,12 @@ private:
     void updateSidechainAppearance(bool available);
     void syncDrawer();
     void layoutStackRack();
+    enum class View { stack, routing, fxOnly };
+    void openView(View);
     void openRouting();
-    void drawDevice(juce::Graphics&);
-    void drawGrid(juce::Graphics&);
-    void drawSpectral(juce::Graphics&);
+    void drawCanvas(juce::Graphics&);
+    void rememberView();
+    void restoreViewWindow();
     void rememberWindow();
     void revealParameter(const juce::String&);
     bool keyPressed(const juce::KeyPress&) override;
@@ -88,30 +91,32 @@ private:
     PassiveViewport stackViewport;
 
     bool restoringWindow = true;
-    int selectedVoiceSlot = -1;
+    juce::Point<int> lastWindowSize;
+
     std::array<ModulationSlider, knobParameterIds.size()> knobs;
     ParameterKnob globalMix;
     ModulationSlider sidechainBlend;
     juce::Label assignmentBanner, sidechainLabel, gainRiderReadout, versionLabel;
-    juce::Component gainRiderControls;
+    juce::Component gainRiderControls, sidechainBlendControls;
     bool sidechainInsertionChecked = false;
     double nextSidechainPollMs = 0.0;
     juce::TextButton endAssignment;
     std::array<juce::Label, knobParameterIds.size()> labels;
     std::array<modulationui::Button, switchParameterIds.size()> switches;
-    juce::TextButton theme, reset, copy, paste, stackTab, routingTab;
+    juce::TextButton theme, reset, copy, paste, stackTab, routingTab, fxOnlyTab;
     RoutingPanel routingPanel;
-    bool routingVisible = false;
+    View view = View::stack;
     bool routingOpened = false;
     DoublerPanel advancedPanel;
     MainBusFxRackPanel mainBusFxRack;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, knobParameterIds.size()> knobLinks;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>, switchParameterIds.size()> switchLinks;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> sidechainLink;
-    std::unique_ptr<juce::ParameterAttachment> bypassUiLink;
+    std::unique_ptr<juce::ParameterAttachment> bypassUiLink, sidechainOnUiLink;
     juce::TooltipWindow tips{this, 530};
     juce::BubbleMessageComponent revealBubble;
     MeterPanel meterPanel;
+    VolumeMatchControls masterMatch{owner, -1};
     int feedbackTicks = 0;
 };
 

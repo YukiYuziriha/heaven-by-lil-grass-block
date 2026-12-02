@@ -12,9 +12,16 @@ namespace vocalstack {
 class VoiceMonitor final : public juce::Component {
 public:
     static constexpr size_t leadSlot = 8;
+    enum class Interaction { selectable, passive };
+    explicit VoiceMonitor(Interaction mode = Interaction::selectable)
+        : interaction(mode), selected(mode == Interaction::passive ? leadSlot : 0) {}
     std::function<void(size_t)> onSelect;
     void setNeon(bool value) { neon = value; repaint(); }
-    void select(size_t slot) { if (slot <= leadSlot) selected = slot; repaint(); }
+    void select(size_t slot) {
+        if (interaction == Interaction::passive || slot > leadSlot) return;
+        selected = slot;
+        repaint();
+    }
     void update(const std::array<VoiceSnapshot, 8>& values,
                 std::optional<VoiceSnapshot> lead = std::nullopt) {
         for (size_t i = 0; i < values.size(); ++i) snapshots[i] = values[i];
@@ -60,7 +67,7 @@ public:
             const float activity = juce::jlimit(0.0f, 1.0f, (juce::Decibels::gainToDecibels(s.activity, -72.0f) + 60.0f) / 48.0f);
             g.setColour(colour.withAlpha(s.enabled ? 0.28f + 0.72f * activity : 0.18f));
             g.fillRect(p.x - 7, p.y - 7, 14.0f, 14.0f);
-            if (i == selected) {
+            if (interaction == Interaction::selectable && i == selected) {
                 g.setColour(device ? juce::Colours::white : palette.text);
                 g.drawRect(p.x - 9, p.y - 9, 18.0f, 18.0f, 1.0f);
             }
@@ -79,6 +86,7 @@ public:
         g.drawText(info, 10, getHeight() - 21, getWidth() - 20, 19, juce::Justification::centredLeft);
     }
     void mouseDown(const juce::MouseEvent& e) override {
+        if (interaction == Interaction::passive) return;
         float closest = 18.0f;
         // Prefer the topmost marker when Lead and a generated voice overlap.
         for (size_t i = snapshots.size(); i-- > 0;) {
@@ -101,8 +109,9 @@ private:
                 p.getCentreY() - juce::jlimit(-150.0f, 150.0f, value.y) / 150.0f * p.getHeight() * 0.5f};
     }
     FluidBackground surfaceMaterial;
-        bool neon = false;
-    size_t selected = 0;
+    const Interaction interaction;
+    bool neon = false;
+    size_t selected;
     std::array<VoiceSnapshot, 9> snapshots{};
     std::array<std::deque<juce::Point<float>>, 9> trails;
 };

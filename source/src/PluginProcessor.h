@@ -7,6 +7,7 @@
 #include "VoiceBridge.h"
 #include "FxMonitor.h"
 #include "Modulation.h"
+#include "ProcessorRoutingState.h"
 #include <map>
 #include <mutex>
 #include <string_view>
@@ -235,9 +236,78 @@ inline constexpr std::array<const char*, 9> sidechainParameterIds{
     "sidechainOn", "sidechainGain", "sidechainPan", "sidechainDelay", "sidechainDetune",
     "sidechainFormant", "sidechainDepth", "sidechainRate", "sidechainPitch"
 };
+inline constexpr size_t spatialEqParameterStart = sidechainParameterStart + sidechainParameterIds.size();
+inline constexpr size_t spatialEqFieldsPerBand = processorRouting::spatialEqFields.size();
+inline constexpr size_t spatialEqParametersPerSlot = SpatialEqSettings::bandCount * spatialEqFieldsPerBand;
+inline constexpr size_t spatialEqParameterCount = 15 * spatialEqParametersPerSlot;
+static_assert(spatialEqParameterStart == 2457);
+inline constexpr size_t spatialEqParameterIndex(size_t slot, size_t band, size_t field) noexcept {
+    return spatialEqParameterStart + (slot - 1) * spatialEqParametersPerSlot + band * spatialEqFieldsPerBand + field;
+}
+inline const auto spatialEqParameterIdStorage = [] {
+    std::array<std::string, spatialEqParameterCount> ids;
+    for (size_t slot = 1; slot < 16; ++slot)
+        for (size_t band = 0; band < SpatialEqSettings::bandCount; ++band)
+            for (size_t p = 0; p < spatialEqFieldsPerBand; ++p)
+                ids[spatialEqParameterIndex(slot, band, p) - spatialEqParameterStart] = "fx" + std::to_string(slot)
+                    + "SpatialEqBand" + std::to_string(band + 1) + processorRouting::spatialEqFields[p].id;
+    return ids;
+}();
+inline constexpr size_t spatialEqSlopeParameterStart = spatialEqParameterStart + spatialEqParameterCount;
+inline constexpr size_t spatialEqSlopeParameterCount = 15 * SpatialEqSettings::bandCount;
+static_assert(spatialEqSlopeParameterStart == 3177);
+inline constexpr size_t spatialEqSlopeParameterIndex(size_t slot, size_t band) noexcept {
+    return spatialEqSlopeParameterStart + (slot - 1) * SpatialEqSettings::bandCount + band;
+}
+inline const auto spatialEqSlopeParameterIdStorage = [] {
+    std::array<std::string, spatialEqSlopeParameterCount> ids;
+    for (size_t slot = 1; slot < 16; ++slot)
+        for (size_t band = 0; band < SpatialEqSettings::bandCount; ++band)
+            ids[spatialEqSlopeParameterIndex(slot, band) - spatialEqSlopeParameterStart] = "fx" + std::to_string(slot)
+                + "SpatialEqBand" + std::to_string(band + 1) + "Slope";
+    return ids;
+}();
+inline constexpr size_t spatialEqDynamicParameterStart = spatialEqSlopeParameterStart + spatialEqSlopeParameterCount;
+inline constexpr size_t spatialEqDynamicFieldsPerBand = processorRouting::spatialEqDynamicFields.size();
+inline constexpr size_t spatialEqDynamicParametersPerSlot = SpatialEqSettings::bandCount * spatialEqDynamicFieldsPerBand;
+inline constexpr size_t spatialEqDynamicParameterCount = 15 * spatialEqDynamicParametersPerSlot;
+static_assert(spatialEqDynamicParameterStart == 3297);
+inline constexpr size_t spatialEqDynamicParameterIndex(size_t slot, size_t band, size_t field) noexcept {
+    return spatialEqDynamicParameterStart + (slot - 1) * spatialEqDynamicParametersPerSlot
+        + band * spatialEqDynamicFieldsPerBand + field;
+}
+inline const auto spatialEqDynamicParameterIdStorage = [] {
+    std::array<std::string, spatialEqDynamicParameterCount> ids;
+    for (size_t slot = 1; slot < 16; ++slot)
+        for (size_t band = 0; band < SpatialEqSettings::bandCount; ++band)
+            for (size_t field = 0; field < spatialEqDynamicFieldsPerBand; ++field)
+                ids[spatialEqDynamicParameterIndex(slot, band, field) - spatialEqDynamicParameterStart] = "fx" + std::to_string(slot)
+                    + "SpatialEqBand" + std::to_string(band + 1) + processorRouting::spatialEqDynamicFields[field].id;
+    return ids;
+}();
+inline constexpr size_t fxVolumeMatchParameterStart = spatialEqDynamicParameterStart + spatialEqDynamicParameterCount;
+inline constexpr size_t masterGainMatchParameterIndex = fxVolumeMatchParameterStart + 16;
+inline constexpr const char* masterGainMatchParameterId = "masterGainMatch";
+inline const auto fxVolumeMatchParameterIdStorage = [] {
+    std::array<std::string, 16> ids;
+    for (size_t slot = 0; slot < ids.size(); ++slot)
+        ids[slot] = "fx" + std::to_string(slot) + "VolumeMatch";
+    return ids;
+}();
+inline const char* fxVolumeMatchParameterId(size_t slot) noexcept {
+    return slot < fxVolumeMatchParameterIdStorage.size() ? fxVolumeMatchParameterIdStorage[slot].c_str() : nullptr;
+}
+// Append after all released blocks. The original Utility stride stays fixed.
+inline constexpr size_t autoLevelParameterStart = masterGainMatchParameterIndex + 1;
+static_assert(utilityParameterStart + 15 * legacyUtilityParameterCount == newCreativeParameterStart);
+static_assert(autoLevelParameterStart == 3914 && autoLevelParameterCount == 10);
+inline constexpr size_t utilityParameterIndex(size_t slot, size_t field) noexcept {
+    return field < legacyUtilityParameterCount
+        ? utilityParameterStart + (slot - 1) * legacyUtilityParameterCount + field
+        : autoLevelParameterStart + (slot - 1) * autoLevelParameterCount + field - legacyUtilityParameterCount;
+}
 inline const auto parameterIds = [] {
-    std::array<const char*, sidechainParameterStart + sidechainParameterIds.size()> ids{};
-        static_assert(utilityParameterStart + 15 * utilityParameterCount == newCreativeParameterStart);
+    std::array<const char*, autoLevelParameterStart + 15 * autoLevelParameterCount> ids{};
     for (size_t i = 0; i < legacyParameterIds.size(); ++i) ids[i] = legacyParameterIds[i];
     for (size_t i = 0; i < toneParameterIdStorage.size(); ++i)
         ids[legacyParameterIds.size() + i] = toneParameterIdStorage[i].c_str();
@@ -256,17 +326,36 @@ inline const auto parameterIds = [] {
     for (size_t slot = 1; slot < 16; ++slot)
         for (size_t p = 0; p < creativeParameterCount; ++p)
             ids[creativeParameterIndex(slot, p)] = creativeParameterIdStorage[(slot - 1) * creativeParameterCount + p].c_str();
-    for (size_t i = 0; i < utilityParameterIdStorage.size(); ++i)
-        ids[utilityParameterStart + i] = utilityParameterIdStorage[i].c_str();
+    for (size_t slot = 1; slot < 16; ++slot)
+        for (size_t p = 0; p < utilityParameterCount; ++p)
+            ids[utilityParameterIndex(slot, p)] = utilityParameterIdStorage[(slot - 1) * utilityParameterCount + p].c_str();
     for (size_t i = 0; i < spectralMorphIdStorage.size(); ++i) ids[spectralMorphParameterStart + i] = spectralMorphIdStorage[i].c_str();
     for (size_t i = 0; i < stereoMonoIdStorage.size(); ++i) ids[stereoMonoParameterStart + i] = stereoMonoIdStorage[i].c_str();
     ids[sidechainBlendParameterIndex] = "sidechainBlend";
     for (size_t i = 0; i < sidechainParameterIds.size(); ++i) ids[sidechainParameterStart + i] = sidechainParameterIds[i];
+    for (size_t i = 0; i < spatialEqParameterCount; ++i) ids[spatialEqParameterStart + i] = spatialEqParameterIdStorage[i].c_str();
+    for (size_t i = 0; i < spatialEqSlopeParameterCount; ++i) ids[spatialEqSlopeParameterStart + i] = spatialEqSlopeParameterIdStorage[i].c_str();
+    for (size_t i = 0; i < spatialEqDynamicParameterCount; ++i) ids[spatialEqDynamicParameterStart + i] = spatialEqDynamicParameterIdStorage[i].c_str();
+    for (size_t slot = 0; slot < 16; ++slot)
+        ids[fxVolumeMatchParameterStart + slot] = fxVolumeMatchParameterId(slot);
+    ids[masterGainMatchParameterIndex] = masterGainMatchParameterId;
     return ids;
 }();
 static_assert(parameterIds.size() <= ModulationBackend::maxTargets);
 juce::String toneParameterId(size_t slot, const char* field);
 juce::String eqBandParameterId(size_t slot, size_t band, const char* field);
+inline juce::String spatialEqDynamicParameterId(size_t slot, size_t band, size_t field) {
+    return slot > 0 && slot < 16 && band < SpatialEqSettings::bandCount && field < spatialEqDynamicFieldsPerBand
+        ? juce::String(parameterIds[spatialEqDynamicParameterIndex(slot, band, field)]) : juce::String();
+}
+inline juce::String spatialEqSlopeParameterId(size_t slot, size_t band) {
+    return slot > 0 && slot < 16 && band < SpatialEqSettings::bandCount
+        ? juce::String(parameterIds[spatialEqSlopeParameterIndex(slot, band)]) : juce::String();
+}
+inline juce::String spatialEqBandParameterId(size_t slot, size_t band, size_t field) {
+    return slot > 0 && slot < 16 && band < SpatialEqSettings::bandCount && field < spatialEqFieldsPerBand
+        ? juce::String(parameterIds[spatialEqParameterIndex(slot, band, field)]) : juce::String();
+}
 
 // All slots are zero-based. Voice fields: On, Gain, Pan, Delay, Detune,
 // Formant, Depth, Rate. FX slot 0 is legacy node 12; 1..15 are nodes 100..114.
@@ -398,15 +487,23 @@ public:
 
     int getSkin() const noexcept { return skin.load(std::memory_order_relaxed); }
     void setSkin(int);
+    static constexpr double defaultMotionPercent = 100.0;
     double getMotionPercent() const noexcept { return motionPercent.load(std::memory_order_relaxed); }
     void setMotionPercent(double);
     bool isFlash() const noexcept { return getSkin() == 1; }
     void setFlash(bool enabled);
+    // Message/control thread: snapshots include a retained trim even while Off.
+    VolumeMatchSnapshot getFxVolumeMatchSnapshot(size_t slot) const noexcept;
+    VolumeMatchSnapshot getMasterGainMatchSnapshot() const noexcept;
+    void requestFxVolumeMatchRelearn(size_t slot) noexcept;
+    void requestMasterGainMatchRelearn() noexcept;
     Meters getMeters() const;
     void requestMeterReset() noexcept { meterResetRequested.store(true, std::memory_order_relaxed); }
     juce::AudioProcessorValueTreeState parameters;
 
 private:
+    friend class ScopedVst3SpatialEqAutomation;
+    Vst3SpatialEqAutomation* vst3SpatialAutomation = nullptr;
     static juce::AudioProcessorValueTreeState::ParameterLayout makeParameters();
     void parameterChanged(const juce::String&, float) override;
     void setParameterValue(const char* id, float value);
@@ -463,6 +560,14 @@ private:
     std::atomic<double> hostTempo{120};
     std::atomic<int> skin{1};
     std::atomic<bool> advancedVisible{false}, advancedInitialized{false};
+    struct MatchBridge {
+        static_assert(std::atomic<uint64_t>::is_always_lock_free);
+        std::atomic<uint64_t> request{0}, published{0};
+        void send(float seed) noexcept;
+        VolumeMatchSnapshot read(bool enabled) const noexcept;
+    };
+    std::array<MatchBridge, 16> fxMatches;
+    MatchBridge masterMatch;
     MeterBridge metering;
     std::atomic<bool> meterResetRequested{false};
     VoiceBridge voiceBridge;
@@ -470,19 +575,15 @@ private:
     // on a non-message control thread; all engine control calls are serialized.
     mutable std::recursive_mutex controlMutex;
     Graph routingDraft = defaultGraph(false, true), routingActive = routingDraft;
-    // Retain owners even when their nodes are absent. Graph history may restore
-    // an owner but can never roll these records back.
+    // Recalling state restores ownership; deleted slots can be assigned anew.
     FxSlotOwners fxSlotOwners{};
     juce::String fxSlotLineage = juce::Uuid().toString();
-    // Returning to an older preset in this instance must not forget allocations
-    // made before switching away. Save files carry their own lineage only.
-    std::map<juce::String, FxSlotOwners> previousFxLineages;
     uint64_t routingStateRevision = 0;
     juce::ValueTree routingLayout{"RoutingLayout"};
     juce::String routingError;
     // FxMonitor's large windows live on its heap, not the Processor/test stack.
     // Declared before engine so the non-owning executor pointer outlives it.
-    std::atomic<double> motionPercent{3.0}; // Presentation state, never a host parameter.
+    std::atomic<double> motionPercent{defaultMotionPercent}; // Presentation state, never a host parameter.
     FxMonitor fxMonitor;
     GrainSnapshotBridge grainBridge;
     SpectralMorphBridge spectralBridge;

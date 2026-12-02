@@ -62,7 +62,7 @@ class EqGraph final : public FxMonitorView, public juce::SettableTooltipClient {
 public:
     EqGraph(Processor& processor, size_t fxSlot) : FxMonitorView(processor, fxSlot, true), owner(processor), slot(fxSlot) {
         setName("EQ response graph");
-        setTitle("EQ response and live stereo spectrum: click to add, drag bands, Alt-wheel for Q");
+        setTitle("EQ response and live stereo spectrum: click to add, double-click to remove, drag bands, Alt-wheel for Q");
         setWantsKeyboardFocus(false);
         setMouseClickGrabsKeyboardFocus(false);
         setTooltipText();
@@ -187,8 +187,8 @@ public:
         const int mode = edgeMode(e.position);
         const juce::String next = owner.modulationAssignmentId() != 0
             ? (onBand ? "Assign: drag X = frequency depth, Y = gain depth (bell/shelves); Alt-wheel = Q depth. Signed normalized range; base unchanged."
-                      : "Assign: drag an existing band or Alt-wheel over it for Q depth. Adding bands is disabled.")
-            : onBand ? "Drag: frequency / gain | Alt-wheel: Q"
+                      : "Assign: drag an existing band or Alt-wheel over it for Q depth. Adding and removing bands is disabled.")
+            : onBand ? "Double-click: remove | Drag: frequency / gain | Alt-wheel: Q"
             : mode == 13 ? "Click: bell | drag inward: notch"
             : mode == 1 || mode == 2 ? "Click: bell | drag curve end: shelf"
             : mode >= 0 ? "Click: bell | drag edge: cut" : "Click empty space: add bell";
@@ -200,9 +200,18 @@ public:
         finishGesture();
         pendingMode = -1;
         pendingClick = false;
-        if (!e.mods.isLeftButtonDown() || e.getNumberOfClicks() > 1) return;
+        doubleClickBand = -1;
+        if (!e.mods.isLeftButtonDown()) { firstClickBand = -1; return; }
         refresh();
         const int found = hit(e.position);
+        if (e.getNumberOfClicks() != 1) {
+            if (e.getNumberOfClicks() == 2 && found == firstClickBand && !owner.modulationAssignmentId())
+                doubleClickBand = found;
+            firstClickBand = -1;
+            return;
+        }
+        // A double-click that started in empty space must not delete its own new band.
+        firstClickBand = owner.modulationAssignmentId() ? -1 : found;
         dragAssignment = owner.modulationAssignmentId();
         if (found >= 0) {
             choose(size_t(found)); dragBand = found;
@@ -221,6 +230,7 @@ public:
     void mouseDrag(const juce::MouseEvent& e) override {
         if (!e.mods.isLeftButtonDown() || e.getDistanceFromDragStart() < 3) return;
         pendingClick = false;
+        firstClickBand = doubleClickBand = -1;
         if (dragAssignment) {
             if (owner.modulationAssignmentId() != dragAssignment || dragBand < 0) return;
             const auto b = size_t(dragBand);
@@ -260,9 +270,14 @@ public:
             if (found >= 0) choose(size_t(found)); else create(0, e.position);
         }
     }
-    // The first mouseUp already added/selected a band. Never duplicate it on
-    // the second click, even when the first click filled the last free slot.
-    void mouseDoubleClick(const juce::MouseEvent&) override { pendingClick = false; }
+    void mouseDoubleClick(const juce::MouseEvent& e) override {
+        const int band = std::exchange(doubleClickBand, -1);
+        if (band < 0 || owner.modulationAssignmentId() || e.getDistanceFromDragStart() >= 3) return;
+        refresh();
+        if (hit(e.position) != band) return;
+        edit(owner, eqBandParameterId(slot, size_t(band), "On"), 0);
+        refresh();
+    }
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
         // In cards/inspectors an unmodified wheel is navigation, even over a
         // handle or at a scroll boundary. Keep standalone graph Q compatibility.
@@ -294,11 +309,11 @@ private:
     FluidBackground surfaceMaterial;
     void setTooltipText() {
         // Component is deliberately not a keyboard command target.
-        const juce::String instructions = "Single-click empty space: bell. Click a band: select. Drag a curve end: shelf. "
+        const juce::String instructions = "Single-click empty space: bell. Click a band: select. Double-click a band: remove. Drag a curve end: shelf. "
             "Drag a side edge: cut. Drag bottom edge: notch. Wheel: scroll enclosing card. Alt-wheel on a band: Q (plain wheel also edits Q in standalone graphs). "
             "Assign mode: drag an existing band horizontally for frequency depth, vertically for gain depth (bell/shelves); "
             "Alt-wheel over a band for Q depth. Depth is signed normalized target range; base values stay unchanged. "
-            "No bands are added in Assign mode. Solid numbered handle: requested; outlined dot: effective; purple/pink lines: selected source range. "
+            "No bands are added or removed in Assign mode. Solid numbered handle: requested; outlined dot: effective; purple/pink lines: selected source range. "
             "Left scale: requested EQ gain dB. Right: live FFT peak dBFS, Hann window, stereo power. "
             "Input dim, output bright; FFT is independent of the +/-24 dB response scale.";
         setDescription(instructions);
@@ -489,6 +504,7 @@ private:
     juce::Point<float> dragStart;
     double sampleRate = 48000;
     bool pendingClick = false;
+    int firstClickBand = -1, doubleClickBand = -1;
     int dragBand = -1, pendingMode = -1;
     std::vector<juce::RangedAudioParameter*> gestures;
     juce::String hoverHint;

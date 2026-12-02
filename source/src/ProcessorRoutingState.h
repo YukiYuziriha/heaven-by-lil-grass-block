@@ -7,7 +7,7 @@ namespace vocalstack::processorRouting {
 
 inline bool isEffect(NodeType type) noexcept {
     return type == NodeType::chorale || type == NodeType::waveshaper
-        || type == NodeType::equalizer || type == NodeType::crossover || isCreativeEffect(type) || isUtilityEffect(type) || type == NodeType::spectralMorph;
+        || type == NodeType::equalizer || type == NodeType::spatialEq || type == NodeType::crossover || isCreativeEffect(type) || isUtilityEffect(type) || type == NodeType::spectralMorph;
 }
 
 inline float bounded(float value, float low, float high, float fallback) noexcept {
@@ -80,6 +80,92 @@ inline std::array<float, 49> toneValues(const RoutingNode& node) noexcept {
     return values;
 }
 
+enum SpatialEqField : size_t { spatialOn, spatialShape, spatialFrequency, spatialGain, spatialQ, spatialDepth };
+struct SpatialEqParameterDescriptor {
+    const char* id;
+    const char* label;
+    const char* unit;
+    float min, max, initial;
+    bool discrete;
+};
+inline constexpr std::array spatialEqFields{
+    // The host exposes Depth in percent; DSP uses [0, 1].
+    SpatialEqParameterDescriptor{"On", "On", "", 0, 1, 0, true},
+    SpatialEqParameterDescriptor{"Shape", "Shape", "", 0, 6, 0, true},
+    SpatialEqParameterDescriptor{"Frequency", "Frequency", "Hz", 20, 20000, 1000, false},
+    SpatialEqParameterDescriptor{"Gain", "Gain", "dB", -30, 30, 0, false},
+    SpatialEqParameterDescriptor{"Q", "Q", "", .1f, 30, 1, false},
+    SpatialEqParameterDescriptor{"Depth", "Depth", "%", 0, 100, 0, false},
+};
+inline constexpr std::array spatialEqShapes{SpatialEqShape::Bell, SpatialEqShape::LowShelf, SpatialEqShape::HighShelf,
+    SpatialEqShape::LowCut, SpatialEqShape::HighCut, SpatialEqShape::Notch, SpatialEqShape::BandPass};
+inline const juce::StringArray spatialEqShapeNames{"Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Band Pass"};
+inline constexpr std::array spatialEqSlopes{6, 12, 18, 24, 36, 48, 72, 96};
+inline const juce::StringArray spatialEqSlopeNames{"6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct",
+    "36 dB/oct", "48 dB/oct", "72 dB/oct", "96 dB/oct"};
+inline constexpr size_t spatialEqDefaultSlopeIndex = 3;
+
+inline int spatialEqSlopeIndex(float dbPerOctave) noexcept {
+    const auto slope = std::find(spatialEqSlopes.begin(), spatialEqSlopes.end(), dbPerOctave);
+    return slope != spatialEqSlopes.end() ? int(slope - spatialEqSlopes.begin()) : int(spatialEqDefaultSlopeIndex);
+}
+inline int spatialEqSlopeFromIndex(float value) noexcept {
+    return spatialEqSlopes[size_t(std::round(bounded(value, 0, float(spatialEqSlopes.size() - 1), float(spatialEqDefaultSlopeIndex))))];
+}
+
+enum SpatialEqDynamicField : size_t { dynamicMode, dynamicThreshold, dynamicRange, dynamicAttack, dynamicRelease };
+inline constexpr std::array spatialEqDynamicFields{
+    SpatialEqParameterDescriptor{"DynamicMode", "Dynamics", "", 0, 2, 0, true},
+    SpatialEqParameterDescriptor{"DynamicThreshold", "Threshold", "dB", -72, 0, -24, false},
+    SpatialEqParameterDescriptor{"DynamicRange", "Range", "dB", 0, 18, 4, false},
+    SpatialEqParameterDescriptor{"DynamicAttack", "Attack", "ms", .1f, 200, 15, false},
+    SpatialEqParameterDescriptor{"DynamicRelease", "Release", "ms", 10, 2000, 150, false},
+};
+inline const juce::StringArray spatialEqDynamicModeNames{"Off", "Downward", "Upward"};
+using SpatialEqDynamicValues = std::array<float, spatialEqDynamicFields.size()>;
+
+inline SpatialEqDynamicValues spatialEqDynamicValues(const SpatialEqBandSettings& band) noexcept {
+    SpatialEqDynamicValues values{float(band.dynamicMode), band.thresholdDb, band.rangeDb, band.attackMs, band.releaseMs};
+    for (size_t p = 0; p < values.size(); ++p) {
+        const auto& d = spatialEqDynamicFields[p];
+        values[p] = bounded(values[p], d.min, d.max, d.initial);
+    }
+    return values;
+}
+inline void applySpatialEqDynamics(SpatialEqBandSettings& band, const SpatialEqDynamicValues& values) noexcept {
+    band.dynamicMode = static_cast<SpatialEqDynamicMode>(int(bounded(values[dynamicMode], 0.f, 2.f, 0.f)));
+    band.thresholdDb = values[dynamicThreshold];
+    band.rangeDb = values[dynamicRange];
+    band.attackMs = values[dynamicAttack];
+    band.releaseMs = values[dynamicRelease];
+}
+
+using SpatialEqValues = std::array<float, spatialEqFields.size()>;
+inline SpatialEqValues spatialEqBandValues(const SpatialEqBandSettings& band) noexcept {
+    const auto shape = std::find(spatialEqShapes.begin(), spatialEqShapes.end(), band.shape);
+    SpatialEqValues values{band.active && band.enabled ? 1.f : 0.f,
+        shape == spatialEqShapes.end() ? 0.f : float(shape - spatialEqShapes.begin()),
+        band.frequency, band.gainDb, band.q, band.depth * 100.f};
+    for (size_t p = 0; p < values.size(); ++p) {
+        const auto& d = spatialEqFields[p];
+        values[p] = bounded(values[p], d.min, d.max, d.initial);
+    }
+    return values;
+}
+
+inline SpatialEqBandSettings spatialEqBandFromValues(const SpatialEqValues& v) noexcept {
+    // All eight slots exist; On changes enablement without removing the slot.
+    SpatialEqBandSettings band;
+    band.active = true;
+    band.enabled = v[spatialOn] >= .5f;
+    band.shape = spatialEqShapes[size_t(bounded(v[spatialShape], 0, float(spatialEqShapes.size() - 1), 0))];
+    band.frequency = v[spatialFrequency];
+    band.gainDb = v[spatialGain];
+    band.q = v[spatialQ];
+    band.depth = v[spatialDepth] * .01f;
+    return band;
+}
+
 inline juce::ValueTree encode(const Graph& graph, const char* type) {
     juce::ValueTree tree(type);
     for (const auto& n : graph.nodes) {
@@ -124,12 +210,29 @@ inline juce::ValueTree encode(const Graph& graph, const char* type) {
             eq.addChild(band, -1, nullptr);
         }
         node.addChild(eq, -1, nullptr);
+        if (n.type == NodeType::spatialEq) {
+            juce::ValueTree spatialEq("SpatialEq");
+            for (const auto& b : n.spatialEq.bands) {
+                juce::ValueTree band("Band");
+                const auto values = spatialEqBandValues(b);
+                for (size_t p = 0; p < values.size(); ++p)
+                    band.setProperty(spatialEqFields[p].id, values[p], nullptr);
+                band.setProperty("Slope", spatialEqSlopes[size_t(spatialEqSlopeIndex(float(b.slopeDbPerOctave)))], nullptr);
+                const auto dynamics = spatialEqDynamicValues(b);
+                for (size_t p = 0; p < dynamics.size(); ++p)
+                    band.setProperty(spatialEqDynamicFields[p].id, dynamics[p], nullptr);
+                spatialEq.addChild(band, -1, nullptr);
+            }
+            node.addChild(spatialEq, -1, nullptr);
+        }
         juce::ValueTree creative("Creative");
         for (size_t p = 0; p < creativeParameterCount; ++p)
             creative.setProperty(creativeParameters[p].id, n.creative.values[p], nullptr);
         node.addChild(creative, -1, nullptr);
         juce::ValueTree utility("Utility");
-        for (size_t p = 0; p < utilityParameterCount; ++p)
+        const auto firstUtility = n.type == NodeType::autoLevel ? legacyUtilityParameterCount : 0;
+        const auto endUtility = n.type == NodeType::autoLevel ? utilityParameterCount : legacyUtilityParameterCount;
+        for (size_t p = firstUtility; p < endUtility; ++p)
             utility.setProperty(utilityParameters[p].id, n.utility.values[p], nullptr);
         node.addChild(utility, -1, nullptr);
         juce::ValueTree spectral("SpectralMorph");
@@ -150,6 +253,23 @@ inline juce::ValueTree encode(const Graph& graph, const char* type) {
     return tree;
 }
 
+inline int savedNodeType(const juce::ValueTree& node, int bareType = -1) {
+    const int type = node.getProperty("type", -1);
+    if (type != int(NodeType::spatialEq)) return type;
+
+    // Both standalone branches wrote 28. The encoders always included
+    // their own payload, even at defaults. Only a caller with state-level
+    // evidence may supply a type when neither payload is present.
+    const bool hasSpatialEq = node.getChildWithName("SpatialEq").isValid();
+    const auto utility = node.getChildWithName("Utility");
+    bool hasAutoLevel = false;
+    for (size_t p = legacyUtilityParameterCount; p < utilityParameterCount; ++p)
+        hasAutoLevel |= utility.hasProperty(utilityParameters[p].id);
+    if (hasSpatialEq && hasAutoLevel) return -1;
+    if (!hasSpatialEq && !hasAutoLevel) return bareType;
+    return hasAutoLevel ? int(NodeType::autoLevel) : int(NodeType::spatialEq);
+}
+
 inline bool decode(const juce::ValueTree& tree, Graph& graph) {
     if (!tree.isValid() || tree.getNumChildren() > RoutingExecutor::maxNodes + RoutingExecutor::maxLinks)
         return false;
@@ -158,8 +278,8 @@ inline bool decode(const juce::ValueTree& tree, Graph& graph) {
         if (child.hasType("Node")) {
             RoutingNode n;
             n.id = static_cast<std::uint32_t>(static_cast<juce::int64>(child.getProperty("id", 0)));
-            const int type = child.getProperty("type", -1);
-            if (type < 0 || type > int(NodeType::wetOutput)) return false;
+            const int type = savedNodeType(child);
+            if (type < 0 || type > int(NodeType::autoLevel)) return false;
             n.type = static_cast<NodeType>(type);
             n.voiceSlot = child.getProperty("voiceSlot", 0);
             n.enabled = child.getProperty("enabled", true);
@@ -197,6 +317,30 @@ inline bool decode(const juce::ValueTree& tree, Graph& graph) {
                 band.gainDb = saved.getProperty("gainDb", band.gainDb);
                 band.q = saved.getProperty("q", band.q);
                 band.mode = saved.getProperty("mode", band.mode);
+            }
+            if (n.type == NodeType::spatialEq) {
+                const auto spatialEq = child.getChildWithName("SpatialEq");
+                if (spatialEq.getNumChildren() > int(n.spatialEq.bands.size())) return false;
+                for (int b = 0; b < spatialEq.getNumChildren(); ++b) {
+                    const auto saved = spatialEq.getChild(b);
+                    if (!saved.hasType("Band")) return false;
+                    SpatialEqValues values{};
+                    for (size_t p = 0; p < values.size(); ++p) {
+                        const auto& d = spatialEqFields[p];
+                        const auto v = bounded(float(saved.getProperty(d.id, d.initial)), d.min, d.max, d.initial);
+                        values[p] = d.discrete ? std::round(v) : v;
+                    }
+                    auto& band = n.spatialEq.bands[size_t(b)];
+                    band = spatialEqBandFromValues(values);
+                    band.slopeDbPerOctave = spatialEqSlopes[size_t(spatialEqSlopeIndex(float(saved.getProperty("Slope", 24))))];
+                    SpatialEqDynamicValues dynamics{};
+                    for (size_t p = 0; p < dynamics.size(); ++p) {
+                        const auto& d = spatialEqDynamicFields[p];
+                        const auto value = bounded(float(saved.getProperty(d.id, d.initial)), d.min, d.max, d.initial);
+                        dynamics[p] = d.discrete ? std::round(value) : value;
+                    }
+                    applySpatialEqDynamics(band, dynamics);
+                }
             }
             const auto creative = child.getChildWithName("Creative");
             for (size_t p = 0; p < creativeParameterCount; ++p) {

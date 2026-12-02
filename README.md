@@ -4,7 +4,7 @@
 
 **Build a vocal stack. Split it into parallel effects. Or run just the delay.**
 
-HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn one take into **up to eight generated voices plus an independent Lead**, shape each branch, and bring it all back together in a modular effects graph. Stack and Routing are two views of the same patch.
+HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn one take into **up to eight generated voices plus an independent Lead**, shape each branch, and bring it all back together in a modular effects graph. Stack, Routing and FX Only are three views of the same patch. The editor reopens in the last selected view. Each view remembers its own window size: Stack and FX Only resize vertically, and Routing can resize both ways without going smaller than Stack.
 
 [Download the latest release](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/latest) · [Install](#download--install) · [First patch](#first-patch) · [Routing](#routing-in-neon) · [Grass Block](#grass-block-theme)
 
@@ -30,6 +30,8 @@ Grass Block gives Stack pixel lettering and blocky textures without changing how
 
 - **Doubles and layered harmonies.** Shape pitch, fine detune, formant, gain, pan, delay and motion per generated voice, with independent Lead edits. Start clean or pick from [30 factory presets](docs/Factory-Presets.md).
 - **Parallel and multiband effects.** Give voices their own FX, split signals into two or three bands, and recombine branches with Dry/Wet mixers. Main Bus FX tabs edit the same nodes as Routing.
+- **3D EQ.** Eight bands with per-band Depth and an interactive 3D, Top, or Front view over the live input spectrum. The curves show each band’s settled direct EQ, not the spatial return or live dynamics. The Routing inspector can expand the graph into a resizable window.
+- **Auto Level.** Set a sustained RMS target for a vocal or bus, watch the gain correction, and blend it in with the shared Mix slider. No lookahead or added latency.
 - **Spectral crossbreeds.** Blend a donor’s spectrum into your vocal with Spectral Morph’s **MAIN** and **DONOR** inputs, Magnitude and Envelope modes, and donor Freeze. Feed it an internal branch or the raw mono/stereo host sidechain, independent of the Sidechain card.
 - **Recorded doubles.** [Blend a host sidechain into the Lead](docs/Getting-Started.md#blend-a-recorded-double-with-sidechain), raw or shaped independently with the Sidechain card.
 - **Glitch fills and evolving patches.** Grab a phrase and fire reverses or ratchets with MIDI-triggerable Vocal Glitch. Modulate supported controls with LFO or Random and save the whole patch as a preset.
@@ -47,10 +49,10 @@ Close hosts that have HEAVEN loaded before replacing it. Add the install locatio
 
 ## First patch
 
-1. Insert HEAVEN on a vocal track. Turn on **Doubler**, dial in **Human** and **Width**, then balance the Lead against the generated voices with **Lead / Stack**.
-2. Select a voice card to edit it, or use **+ Add voice** to expand the stack.
-3. Use **+ FX** for main-bus effects, or open **Routing** to build per-voice, multiband or sidechain paths.
-4. Set **Global Mix** to blend the original input with the whole patch, trim **Output**, and save a preset.
+1. Insert HEAVEN on a vocal track. For generated doubles, turn on **DOUBLE**, dial in **Human** and **Width**, then balance Lead against the voices with **Lead / Stack**. Leave DOUBLE off to suspend generated voices; Lead and Sidechain still work.
+2. Click any voice tab or **Expand Voices** to open the full row. Each voice switch remembers its setting independently of DOUBLE.
+3. Use **+ FX** for main-bus effects. Open **FX Only** to work on just that rack, or open **Routing** to build per-voice, multiband or sidechain paths.
+4. Set the header **MIX** slider to blend the original input with the whole patch, trim **Output**, and save a preset.
 
 [Getting Started](docs/Getting-Started.md) · [Build from source](docs/Building.md) · [Report an issue](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/issues)
 

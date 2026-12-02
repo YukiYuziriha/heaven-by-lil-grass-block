@@ -61,7 +61,7 @@ class CreativeEffectPanel final : public juce::Component, private juce::Timer {
         void resized() override {
             modulationui::ComboBox::resized();
             for (auto* child : getChildren()) if (auto* text = dynamic_cast<juce::Label*>(child)) {
-                text->setFont(juce::Font(pixelFontOptions(12.f))); text->setMinimumHorizontalScale(1.f);
+                text->setFont(juce::Font(pixelFontOptions(fxui::controlFontSize))); text->setMinimumHorizontalScale(1.f);
             }
         }
         void lookAndFeelChanged() override {
@@ -81,6 +81,7 @@ class CreativeEffectPanel final : public juce::Component, private juce::Timer {
             label.setInterceptsMouseClicks(false, false);
             addAndMakeVisible(label);
             if (!choices.isEmpty()) {
+                choice.getProperties().set("vocalstackControlFontSize", fxui::controlFontSize);
                 choice.addItemList(choices, 1);
                 choice.setComponentID(id); choice.setName(name); choice.setTitle(name); choice.setTooltip(tooltip);
                 choice.setModulationOwner(owner); choice.setScrollWheelEnabled(false);
@@ -112,8 +113,8 @@ class CreativeEffectPanel final : public juce::Component, private juce::Timer {
                 slider.textFromValueFunction = [suffix](double v) {
                     if (suffix == "Hz" && v >= 1000) return juce::String(v / 1000, 2) + " kHz";
                     if (suffix == "beats")
-                        return juce::String(v, 4).trimCharactersAtEnd("0").trimCharactersAtEnd(".") + " beats";
-                    const int decimals = suffix == "%" || suffix == "Hz" ? 0 : 2;
+                        return juce::String(v, 4).trimCharactersAtEnd("0").trimCharactersAtEnd(".") + " qn";
+                    const int decimals = suffix == "%" || suffix == "Hz" || suffix == "ms" ? 0 : 1;
                     return juce::String(v, decimals) + (suffix == ":1" ? suffix : " " + suffix);
                 };
                 slider.valueFromTextFunction = [suffix](const juce::String& text) {
@@ -159,7 +160,7 @@ class CreativeEffectPanel final : public juce::Component, private juce::Timer {
                 if (auto* value = dynamic_cast<juce::Label*>(child)) value->setMinimumHorizontalScale(1.f);
             choice.setBounds(area.withSizeKeepingCentre(area.getWidth(), 28));
             // Keep two-state controls button-sized, rather than filling a knob cell.
-            toggle.setBounds(getLocalBounds().withSizeKeepingCentre(juce::jmin(toggle.getComponentID().endsWith("saturator_level_match") ? 90 : 58, getWidth()), 28));
+            toggle.setBounds(getLocalBounds().withSizeKeepingCentre(juce::jmin(toggle.getComponentID().endsWith("saturator_level_match") ? 90 : preferredWidth() - 2, getWidth()), 28));
         }
         int captionHeight(int width) const {
             juce::AttributedString text; text.append(label.getText(), themeFont(label, ParameterKnob::controlFontSize));
@@ -174,8 +175,8 @@ class CreativeEffectPanel final : public juce::Component, private juce::Timer {
         }
         int preferredWidth() const {
             if (choiceLink) return 200;
-            if (buttonLink) return toggle.getComponentID().endsWith("saturator_level_match") ? 92 : 60;
-            return slider.getComponentID().endsWith("convolution_brightness") ? 100 : 82;
+            if (buttonLink) return toggle.getComponentID().endsWith("saturator_level_match") ? 92 : 68;
+            return fxui::knobCell(fxui::Density::stack, fxui::KnobSize::medium).width;
         }
         bool textEditing = false, inspectorLayout = false;
         int compactChoiceWidth = 0;
@@ -241,11 +242,11 @@ public:
                                 juce::dontSendNotification);
             content.addAndMakeVisible(midiMapping);
         }
-        addGroup("BLEND");
+        addGroup("");
         addRow(fxParameterId(slot, "Mix"), "Mix", "True dry/wet blend for this FX slot: 0% dry, 100% wet.", "%", false);
-        configureCrossfadeDisplay(groups.back().rows.back()->slider);
-        groups.back().rows.back()->slider.getProperties().set("vocalstackTexturedBar", true);
-        groups.back().rows.back()->slider.setSliderStyle(juce::Slider::LinearHorizontal);
+        mixRow = groups.back().rows.back().get();
+        configureFxMixSlider(mixRow->slider);
+        groups.back().heading->setVisible(false);
         const char* previous = "";
         for (size_t i = 0; i < creativeParameterCount; ++i) {
             const auto& d = creativeParameters[i];
@@ -271,10 +272,15 @@ public:
                         tip += "\n" + choices[index] + ": " + CreativeEffectVisual::glitchChoiceDescription(field, index);
                 }
             }
-            addRow(id, field == CreativeParameter::glitchGrid ? "Launch Grid" : d.label, tip, d.unit, d.discrete, choices);
+            using P = CreativeParameter;
+            const char* label = field == P::glitchGrid ? "Launch Grid" : field == P::delaySync ? "Tempo"
+                : field == P::delayBeats ? "Time" : field == P::granularJitter ? "Scatter" : d.label;
+            addRow(id, label, tip, d.unit, d.discrete, choices);
+            if (field == P::reverbHighCut) groups.back().rows.back()->slider.reverseTravel();
             if (groups.back().layout == Group::Layout::compactChoices)
                 groups.back().rows.back()->compactChoiceWidth = field == CreativeParameter::glitchPattern ? 152 : 124;
-            if (i == size_t(CreativeParameter::delayTime)) timeRow = groups.back().rows.back().get();
+            if (field == P::delayTime) timeRow = groups.back().rows.back().get();
+            if (field == P::delaySync) std::iter_swap(groups.back().rows.end() - 2, groups.back().rows.end() - 1);
             if (i == size_t(CreativeParameter::delayBeats)) beatsRow = groups.back().rows.back().get();
         }
         meter.setFont(juce::Font(pixelFontOptions(12.0f, juce::Font::bold)));
@@ -360,12 +366,14 @@ public:
         const bool split = innerWidth >= 680;
         const int visualWidth = split ? juce::jlimit(270, 440, innerWidth * 2 / 5) : innerWidth;
         const bool glitch = kind == CreativeKind::vocalGlitch;
-        int visualY = 8;
+        mixRow->setBounds(8, 8, innerWidth, fxui::mixHeight);
+        const int top = mixRow->getBottom() + 6;
+        int visualY = top;
         if (glitch) {
-            auto buttons = juce::Rectangle<int>(8, 8, juce::jmin(visualWidth, 184), 28);
+            auto buttons = juce::Rectangle<int>(8, top, juce::jmin(visualWidth, 184), 28);
             grab.setBounds(buttons.removeFromLeft(buttons.getWidth() / 2).withTrimmedRight(3));
             fire.setBounds(buttons.withTrimmedLeft(3));
-            midiMapping.setBounds(8, 39, visualWidth, 22);
+            midiMapping.setBounds(8, top + 31, visualWidth, 22);
             visualY = midiMapping.getBottom() + 6;
         }
         const int visualHeight = glitch ? 86 : split ? 254 : (width < 280 ? 216 : 238);
@@ -383,10 +391,19 @@ public:
         }
         const int controlsX = split ? visual.getRight() + 6 : 8;
         const int controlsWidth = split ? juce::jmax(1, width - controlsX - 8) : innerWidth;
-        int y = split ? 8 : visualBottom;
+        int y = split ? top : visualBottom;
+        const auto density = inspectorLayout ? fxui::Density::routing : fxui::Density::stack;
+        const bool compactDials = kind == CreativeKind::compressor || kind == CreativeKind::reverb
+            || kind == CreativeKind::convolution;
+        const auto cellFor = [&](const Row& row) {
+            const bool scatter = row.slider.getComponentID().contains("granular_lowcut")
+                || row.slider.getComponentID().contains("granular_highcut") || row.slider.getComponentID().contains("granular_jitter");
+            return fxui::knobCell(density, compactDials || scatter ? fxui::KnobSize::small : fxui::KnobSize::medium);
+        };
         for (auto& group : groups) {
+            if (group.rows.front().get() == mixRow) continue;
             const auto visibleCount = std::count_if(group.rows.begin(), group.rows.end(), [](const auto& row) { return row->isVisible(); });
-            const bool sparse = visibleCount > 0 && visibleCount <= 2;
+            const bool sparse = !compactDials && visibleCount > 0 && visibleCount <= 2;
             for (auto& row : group.rows) if (row->sliderLink) {
                 row->slider.getProperties().set("vocalstackTexturedBar", sparse);
                 row->slider.setSliderStyle(sparse ? juce::Slider::LinearHorizontal : juce::Slider::RotaryHorizontalVerticalDrag);
@@ -424,40 +441,24 @@ public:
             }
             if (sparse) {
                 // The style overlays the editable value and name inside the track.
-                constexpr int mixHeight = 44;
                 for (auto& row : group.rows) if (row->isVisible()) {
-                    row->setBounds(controlsX, y, controlsWidth, row->choiceLink ? 60 : mixHeight);
+                    row->setBounds(controlsX, y, controlsWidth, row->choiceLink ? 60 : fxui::mixHeight);
                     y += row->getHeight() + 6;
                 }
                 continue;
             }
             {
-                // Share existing row width with the dial faces rather than leaving
-                // blank cells. Dedicated value/caption lanes stay outside the face.
-                std::vector<Row*> line;
-                int used = 0;
-                const auto flush = [&] {
-                    if (line.empty()) return;
-                    int extra = juce::jmax(0, controlsWidth - used);
-                    int x = 0, height = 0;
-                    int rotaryCount = int(std::count_if(line.begin(), line.end(), [](auto* row) { return row->sliderLink != nullptr; }));
-                    for (auto* row : line) {
-                        int cellWidth = juce::jmin(controlsWidth, row->sliderLink && inspectorLayout ? 88 : row->preferredWidth());
-                        if (row->sliderLink) {
-                            const int growth = juce::jmin(110 - cellWidth, extra / juce::jmax(1, rotaryCount--));
-                            cellWidth += growth; extra -= growth;
-                        }
-                        const int cellHeight = row->inspectorHeight(cellWidth);
-                        row->setBounds(controlsX + x, y, cellWidth, cellHeight);
-                        x += cellWidth + 2; height = juce::jmax(height, cellHeight);
-                    }
-                    y += height + 2; line.clear(); used = 0;
-                };
+                int x = 0, height = 0;
+                const auto flush = [&] { y += height + fxui::gap; x = height = 0; };
                 for (auto& row : group.rows) if (row->isVisible()) {
-                    const int minimum = juce::jmin(controlsWidth, row->sliderLink && inspectorLayout ? 88 : row->preferredWidth());
-                    if (!line.empty() && used + 2 + minimum > controlsWidth) flush();
-                    used += (line.empty() ? 0 : 2) + minimum;
-                    line.push_back(row.get());
+                    const auto cell = cellFor(*row);
+                    const int w = juce::jmin(controlsWidth, row->sliderLink ? cell.width : row->preferredWidth());
+                    if (x != 0 && x + w > controlsWidth) flush();
+                    const int h = row->sliderLink
+                        ? juce::jmax(cell.height, row->captionHeight(w) + ParameterKnob::Style::rotaryValueLaneHeight + w - 4)
+                        : row->inspectorHeight(w);
+                    row->setBounds(controlsX + x, y, w, h);
+                    x += w + fxui::gap; height = juce::jmax(height, h);
                 }
                 flush(); y += 4;
                 continue;
@@ -533,7 +534,7 @@ private:
         if (p <= P::compressorSidechainHP) return "ENVELOPE & LEVEL";
         if (p <= P::crusherDither) return "DIGITAL TEXTURE";
         if (p <= P::granularReverse) return "GRAINS & CAPTURE";
-        return "COLOUR & SCATTER";
+        return "COLOR & SCATTER";
     }
     static juce::String parameterTip(CreativeParameter p) {
         using P = CreativeParameter;
@@ -551,7 +552,7 @@ private:
             case P::saturatorLevelMatch: return "Bounded smoothed RMS matching before Tone and manual Output; not perceptual loudness matching or peak protection.";
             case P::delaySync: return "Use host tempo and the Beats control instead of milliseconds.";
             case P::delayBeats: return "Quarter-note multiples: 0.25 = sixteenth, 0.5 = eighth, 0.75 = dotted eighth, 1 = quarter. Long times are limited to the delay buffer.";
-            case P::delayTime: return "Free-running repeat interval in milliseconds; inactive when Tempo sync is on.";
+            case P::delayTime: return "Free-running repeat interval in milliseconds; Tempo swaps to the stored synced time.";
             case P::delayFeedback: return "Amount returned to the delay input. Higher values sustain more repeats.";
             case P::delayPingPong: return "Cross-feedback between left and right repeat channels.";
             case P::delayPitch: return "Pitch shift applied to repeats, in semitones.";
@@ -583,8 +584,11 @@ private:
                 const auto index = size_t(CreativeParameter::delaySync);
                 const bool synced = toneui::visualParameter(owner, creativeParameterId(slot, index),
                     creativeParameters[index].initial, &snapshot) >= .5f;
-                if (timeRow) timeRow->setEnabled(!synced);
-                if (beatsRow) beatsRow->setEnabled(synced);
+                if (timeRow && beatsRow && (timeRow->isVisible() == synced || beatsRow->isVisible() != synced)) {
+                    timeRow->setVisible(!synced);
+                    beatsRow->setVisible(synced);
+                    resized();
+                }
             }
         }
         if (kind == CreativeKind::compressor) {
@@ -612,6 +616,7 @@ private:
     juce::Label overview, meter, midiMapping;
     juce::TextButton grab{"Grab"}, fire{"Fire"};
     std::vector<Group> groups;
+    Row* mixRow = nullptr;
     Row* timeRow = nullptr;
     Row* beatsRow = nullptr;
 };

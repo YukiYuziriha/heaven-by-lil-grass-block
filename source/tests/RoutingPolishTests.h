@@ -293,6 +293,66 @@ void foldedMainChorale() {
     }
 }
 
+void toolbarLayout() {
+    auto owner = std::make_unique<Processor>();
+    std::unique_ptr<juce::AudioProcessorEditor> editor(owner->createEditor());
+    auto* presets = vocalstack::toneUiTests::find<vocalstack::PresetBar>(*editor, [](auto&) { return true; });
+    auto* routing = vocalstack::toneUiTests::find<vocalstack::RoutingPanel>(*editor, [](auto&) { return true; });
+    expect(presets && routing, "Editor is missing the preset footer or Routing panel");
+    auto& panel = *routing;
+
+    const auto button = [](juce::Component& parent, const char* text) -> juce::TextButton& {
+        for (auto* child : parent.getChildren())
+            if (auto* result = dynamic_cast<juce::TextButton*>(child); result && result->getButtonText() == text)
+                return *result;
+        throw std::runtime_error(("Missing toolbar test button: " + juce::String(text)).toStdString());
+    };
+    const auto fontOf = [](juce::TextButton& action) {
+        return action.getLookAndFeel().getTextButtonFont(action, action.getHeight());
+    };
+    auto& refresh = button(*presets, "Refresh");
+    auto& folder = button(*presets, "Folder...");
+    auto& save = button(*presets, "Save...");
+    auto& first = button(panel, "+ Node");
+    auto& last = button(panel, "Collapse all");
+    auto& mod = button(panel, "+ Mod");
+    auto& canvas = *panel.getChildComponent(0);
+    for (int skin = 0; skin < 4; ++skin) {
+        panel.setSize(1280, 500);
+        vocalstack::updateUiTests::inheritTheme(*editor, skin);
+        presets->applyTheme();
+        panel.setNeon(skin == 1);
+        const auto font = fontOf(refresh);
+        expect(fontOf(folder) == font && fontOf(save) == font, "Preset footer action fonts differ");
+        auto& toggle = button(panel, bool(owner->getRoutingLayout().getProperty("inspectorVisible", true)) ? ">" : "<");
+        const auto verifyButtons = [&] {
+            for (auto* text : {"+ Node", "Undo", "Redo", "Delete node", "Bypass FX", "Fit",
+                               "-", "+", "Expand all", "Collapse all"}) {
+                auto& action = button(panel, text);
+                expect(fontOf(action) == font,
+                       "Routing toolbar font differs from the preset footer: " + action.getButtonText());
+                expect(juce::GlyphArrangement::getStringWidth(font, action.getButtonText()) + 8 <= action.getWidth()
+                           && panel.getLocalBounds().contains(action.getBounds())
+                           && !action.getBounds().intersects(toggle.getBounds()),
+                       "Routing toolbar action is clipped or overlaps the inspector toggle: " + action.getButtonText());
+            }
+        };
+        const int singleRowCanvasTop = canvas.getY();
+        const int gap = button(panel, "Undo").getX() - first.getRight();
+        const int singleRowWidth = last.getRight() + gap + panel.getWidth() - toggle.getX();
+        panel.setSize(singleRowWidth, 500);
+        verifyButtons();
+        expect(first.getY() == last.getY() && canvas.getY() == singleRowCanvasTop,
+               "Routing toolbar wrapped despite having room on one row");
+        panel.setSize(singleRowWidth - 1, 500);
+        verifyButtons();
+        const int rowStride = first.getHeight() + gap;
+        expect(last.getY() == first.getY() + rowStride && canvas.getY() == singleRowCanvasTop + rowStride
+                   && mod.getY() > last.getBottom() && mod.getY() >= canvas.getY() && !canvas.getBounds().isEmpty(),
+               "Wrapped Routing toolbar did not leave room for the hint, + Mod and canvas");
+    }
+}
+
 void embeddedTabs() {
     for (const bool neon : {false, true}) {
         std::unique_ptr<Processor> ownerStorage = std::make_unique<Processor>();

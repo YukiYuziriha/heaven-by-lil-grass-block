@@ -6,6 +6,7 @@
 #include "ProcessorRoutingState.h"
 #include "ToneProcessorTests.h"
 #include "ToneUiTests.h"
+#include "GuiTestDisplay.h"
 #include "PresetTests.h"
 #include "CreativeIntegrationTests.h"
 #include "UtilityIntegrationTests.h"
@@ -86,7 +87,7 @@ void advancedParameterContract() {
     Processor& owner = *ownerStorage;
     const std::array<const char*, 10> originalNames{"Leveler", "Mix", "Human", "Width", "Formant",
         "Leveler Active", "Doubler Active", "Formant Active", "Bypass", "Output"};
-    expect(owner.getParameters().size() == 2457, "Expected 2447 legacy parameters, Sidechain Blend, and nine Sidechain card parameters");
+    expect(owner.getParameters().size() == 4064, "Expected 3914 existing controls and 150 appended Auto Level controls");
     for (size_t slot = 1; slot < 16; ++slot) {
         for (size_t field = 0; field < vocalstack::creativeParameterCount; ++field) {
             const auto expectedIndex = field < 48 ? 1007 + (slot - 1) * 48 + field
@@ -98,7 +99,7 @@ void advancedParameterContract() {
             expect(parameter(owner, vocalstack::creativeParameterId(slot, field)).getParameterIndex() == int(expectedIndex),
                    "Creative host parameter index changed");
         }
-        for (size_t field = 0; field < vocalstack::utilityParameterCount; ++field)
+        for (size_t field = 0; field < vocalstack::legacyUtilityParameterCount; ++field)
             expect(parameter(owner, vocalstack::utilityParameterId(slot, field)).getParameterIndex() == int(1772 + (slot - 1) * 21 + field),
                    "Utility host parameter index changed");
     }
@@ -752,14 +753,15 @@ void editorSkin(int theme) {
             checkDrawerControls(owner, *child, advancedSliders, advancedButtons, true);
     }
     auto* rack = vocalstack::toneUiTests::find<vocalstack::MainBusFxRackPanel>(canvas, [](auto&) { return true; });
-    expect(rack && rack->isVisible() && rack->getBounds() == juce::Rectangle<int>(18, 344, 904, vocalstack::MainBusFxRackPanel::preferredHeight),
-           "Stack must retain the taller horizontal Main Bus FX row below the main controls");
+    expect(rack && rack->isVisible() && rack->getBounds() == juce::Rectangle<int>(
+               18, vocalstack::editorLayout::stackRackY, 904, rack->preferredHeightForWidth(904)),
+           "Stack must lay out the Main Bus FX row below the voice cards at its preferred height");
     auto* freshStack = vocalstack::toneUiTests::find<vocalstack::DoublerPanel>(canvas, [](auto&) { return true; });
     expect(freshStack && freshStack->getBounds() == juce::Rectangle<int>(18, vocalstack::editorLayout::stackPanelY, 904,
                                                                         vocalstack::editorLayout::stackPanelHeight)
                && canvas.getLocalBounds().contains(freshStack->getBounds())
                && !rack->getBounds().intersects(freshStack->getBounds()),
-           "The rack must not overlap or clip the full Stack panel at its new 706px origin");
+           "The rack must not overlap or clip the full Stack panel");
     auto* chorale = vocalstack::toneUiTests::find<juce::Component>(*rack, [](auto& child) {
         return child.getComponentID() == "mainBusFx12";
     });
@@ -827,6 +829,104 @@ void editorSkin(int theme) {
 #include "RoutingExpansionTests.h"
 #include "DryWetUiTests.h"
 #include "RoutingChunkyTests.h"
+
+#if JUCE_WINDOWS
+void spatialEqNativeClipping() {
+    using namespace vocalstack;
+    guiTestDisplay::enumerate();
+    auto owner = std::make_unique<Processor>();
+    ToneEffectPanel panel(*owner, 1, NodeType::spatialEq, true);
+    panel.setInspectorLayout(true);
+    panel.setSize(400, 640);
+    auto* plot = toneUiTests::find<SpatialEqView>(panel, [](auto&) { return true; });
+    expect(plot && !plot->getBounds().isEmpty(), "Missing Spatial EQ plot");
+    juce::Component fixture, canvas;
+    juce::Viewport viewport;
+    fixture.addAndMakeVisible(viewport);
+    canvas.setSize(410, 640);
+    canvas.addAndMakeVisible(panel);
+    fixture.setSize(460, 420);
+    viewport.setBounds(20, 32, 422, 300);
+    viewport.setScrollBarsShown(true, false);
+    viewport.setViewedComponent(&canvas, false);
+    guiTestDisplay::attach(fixture);
+    const auto peer = static_cast<HWND>(fixture.getWindowHandle());
+
+    const auto poll = [](auto&& ready) {
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 2500.0;
+        do {
+            MSG msg;
+            while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessage(&msg);
+            }
+            juce::Timer::callPendingTimersSynchronously();
+            if (ready()) return true;
+            juce::Thread::sleep(5);
+        } while (juce::Time::getMillisecondCounterHiRes() < deadline);
+        return false;
+    };
+    HWND surface = nullptr;
+    expect(poll([&] {
+        surface = GetWindow(peer, GW_CHILD);
+        return surface && IsWindowVisible(surface);
+    }), "No visible native WGL surface");
+    expect(GetWindow(surface, GW_HWNDNEXT) == nullptr, "Fixture has more than one child HWND");
+    RECT original{};
+    expect(GetWindowRect(surface, &original) != 0, "Cannot read WGL bounds");
+    const int height = original.bottom - original.top;
+    expect(height > 0, "WGL drawable is empty");
+    const auto region = [&] {
+        const auto clip = CreateRectRgn(0, 0, 0, 0);
+        expect(clip != nullptr, "Cannot allocate test region");
+        const int type = GetWindowRgn(surface, clip);
+        RECT box{};
+        if (type != ERROR) GetRgnBox(clip, &box);
+        DeleteObject(clip);
+        return std::pair{type, box};
+    };
+    expect(region().first == ERROR, "Fully visible drawable was clipped");
+
+    // Expanded Routing cards translate their ancestor transform, not its bounds.
+    const auto panelBounds = panel.getBounds();
+    const auto plotBefore = plot->getScreenBounds();
+    panel.setTransform(juce::AffineTransform::translation(7.0f, 9.0f));
+    expect(plot->getScreenBounds() == plotBefore.translated(7, 9), "Fixture did not translate the JUCE plot");
+    expect(poll([&] {
+        RECT moved{};
+        return GetWindowRect(surface, &moved) && moved.left > original.left && moved.top > original.top
+            && moved.right - moved.left == original.right - original.left;
+    }), "Transform-only Routing drag left the WGL surface behind");
+    expect(panel.getBounds() == panelBounds, "Fixture changed bounds rather than transform");
+    panel.setTransform({});
+    expect(poll([&] {
+        RECT restored{};
+        return GetWindowRect(surface, &restored) && EqualRect(&restored, &original);
+    }), "Resetting a Routing transform did not restore the WGL surface");
+
+    // Shrink only an ancestor; the plot's own position and dimensions stay fixed.
+    const auto plotInViewport = viewport.getLocalArea(plot, plot->getLocalBounds());
+    viewport.setSize(viewport.getWidth(), plotInViewport.getCentreY());
+    expect(poll([&] {
+        const auto [type, box] = region();
+        return type == SIMPLEREGION && box.top == 0 && std::abs(box.bottom - height / 2) <= 2;
+    }), "Ancestor resize failed to clip the WGL surface at its bottom");
+    RECT unchanged{};
+    expect(GetWindowRect(surface, &unchanged) && EqualRect(&original, &unchanged),
+           "Ancestor clip resized or moved the WGL drawable");
+
+    viewport.setSize(viewport.getWidth(), 300);
+    viewport.setViewPosition(0, plotInViewport.getY() + 25);
+    expect(poll([&] {
+        const auto [type, box] = region();
+        return type == SIMPLEREGION && box.top > 0 && box.bottom == height;
+    }), "Partial scroll did not clip the WGL surface at the top");
+    viewport.setViewPosition(0, plotInViewport.getBottom() + 8);
+    expect(poll([&] { return region().first == NULLREGION; }), "Fully scrolled-away OpenGL surface still covers the editor");
+    viewport.setViewPosition(0, 0);
+    expect(poll([&] { return region().first == ERROR; }), "Returning to the plot failed to clear the native clip");
+}
+#endif
 
 void deviceEditor() { editorSkin(0); }
 void neonEditor() { editorSkin(1); }
@@ -1006,7 +1106,7 @@ int main(int argc, char** argv) {
         const char* name;
         void (*run)();
     };
-    const std::array<Test, 82> tests{{
+    const Test tests[] = {
                 {"Technical typography fits reserved lanes in all themes", vocalstack::typographyMotionTests::run},
             {"Control layout update, midpoint sliders, inward rings and wide Morph", vocalstack::controlLayoutUpdateTests::run},
             {"Compressor measured four-second gain reduction history", vocalstack::compressorHistoryTests::run},
@@ -1038,6 +1138,16 @@ int main(int argc, char** argv) {
         {"Routing inspector useful dial area, text lanes and narrow reflow", vocalstack::inspectorControlLayoutTests::run},
         {"Routing drafts, active fallback and layout state", routingStateRegression},
         {"Fixed FX automation slots", fxAutomationRegression},
+        {"3D EQ parameters, recall and rendered automation", vocalstack::toneProcessorTests::spatialEq},
+        {"3D EQ selected-band controls (offscreen)", vocalstack::toneUiTests::spatialEq},
+        {"3D EQ Routing and full-width layout (offscreen)", vocalstack::toneUiTests::spatialEqLayout},
+       #if JUCE_WINDOWS
+        {"3D EQ native viewport clipping", spatialEqNativeClipping},
+       #endif
+        {"3D EQ and Auto Level mixed graph state", vocalstack::toneProcessorTests::spatialEqAndAutoLevelRecall},
+        {"3D EQ signed audio through HEAVEN", vocalstack::toneProcessorTests::spatialEqSignedAudio},
+        {"3D EQ filter shapes and slopes", vocalstack::toneProcessorTests::spatialEqShapesAndSlopes},
+        {"3D EQ internal dynamics audio and recall", vocalstack::toneProcessorTests::spatialEqInternalDynamics},
         {"Tone FX parameters, recall and rendered automation", vocalstack::toneProcessorTests::run},
         {"Tone FX UI, EQ gestures and multiband cable endpoints", vocalstack::toneUiTests::run},
         {"Preset validation, full patch recall, files and toolbar", vocalstack::presetTests::run},
@@ -1069,6 +1179,7 @@ int main(int argc, char** argv) {
             expect(vocalstack::rackUndoIntegrationTests::run(), "Rack Undo integration failed; see named failures above");
         }},
         {"Embedded Stack/Routing tabs retain Advanced in both skins", routingPolish::embeddedTabs},
+        {"Routing toolbar matches preset typography and wraps only when needed", routingPolish::toolbarLayout},
         {"Occupied output replacement, disconnect inspector and cursor zoom", routingPolish::outputGestures},
         {"Multiband output edits preserve other ports", routingPolish::multibandOutputs},
         {"Splitter output edits preserve independent branches", routingPolish::splitterOutputs},
@@ -1101,7 +1212,7 @@ int main(int argc, char** argv) {
         {"Device editor and PNG", deviceEditor},
         {"Neon editor and PNG", neonEditor},
         {"Spectral editor and PNG", spectralEditor}
-    }};
+    };
     int failures = 0;
     int selected = 0;
     for (const auto& test : tests) {

@@ -128,18 +128,18 @@ Captured audio isn't saved in presets or sessions. Vocal Glitch adds no lookahea
    recorded double to it. The **Sidechain card** appears beside **Lead** when
    the host enables the bus. This is not cable or signal detection: a host can
    leave the bus enabled without a send or while it carries silence.
-2. Turn up the **Sidechain** knob in Stack. It controls **Sidechain Blend** in
-   Routing, already wired on the standard patch: Lead and SIDECHAIN feed the
-   blend, then its output feeds the Lead side of **Lead / Stack**. Compatible
-   older patches can be wired automatically when there is a single direct
-   Lead cable to the main Mix’s DRY input. Inspect Routing for custom patches;
-   automatic insertion does not replace custom Lead wiring.
-3. Leave **Process** off (the default) to pass the raw sidechain through to the
-   blend. Turn it on to use the card’s independent gain, pan, delay, pitch,
-   fine detune, formant, and motion depth/rate. Turning **Process** off does
-   not mute the sidechain or reset its controls. These edits apply only to the
-   direct SIDECHAIN feed into **Sidechain Blend**, not to Lead, the generated
-   voices, or the raw SIDECHAIN output used elsewhere in Routing.
+2. Switch the **Sidechain** card or tab to **On** to unlock the Stack knob and
+   enable the card’s independent voice controls. The knob stays grey and reads
+   **Sidechain?** if the switch is off or the blend route is unavailable.
+3. Turn up the **Sidechain** knob. It controls **Sidechain Blend** in Routing:
+   Lead and SIDECHAIN feed the blend, then its output feeds the Lead side of
+   **Lead / Stack**. On older patches, automatic insertion requires a single
+   direct Lead cable to the main Mix’s DRY input. Custom wiring is left alone.
+
+Switching the card to **Off** bypasses its processing and passes the raw feed
+at the saved blend. It does not mute the feed or reset the blend. The card’s
+processing affects the direct SIDECHAIN input of **Sidechain Blend**, not the
+raw SIDECHAIN signal used elsewhere in Routing.
 
 With no enabled host sidechain bus, the blend passes Lead through unchanged.
 Silence on an enabled bus does not trigger a fallback to Lead. **Lead / Stack**

@@ -2,6 +2,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <BinaryData.h>
+#include <array>
 #include <cmath>
 #include <optional>
 #include <utility>
@@ -62,7 +63,7 @@ inline juce::Typeface::Ptr oxaniumTypeface(bool semibold) {
     return semibold ? heading : medium;
 }
 
-inline juce::FontOptions optionsAtHeight(Theme theme, float height, int flags) {
+inline juce::FontOptions unscaledOptions(Theme theme, float height, int flags) {
     juce::Typeface::Ptr face;
     if (theme == Theme::grass)
         face = pixelTypeface();
@@ -87,6 +88,42 @@ inline juce::FontOptions optionsAtHeight(Theme theme, float height, int flags) {
         if (hasBahnschrift) return juce::FontOptions("Bahnschrift", height, flags);
     }
     return juce::FontOptions(juce::Font::getSystemUIFontName(), height, flags);
+}
+
+inline float glyphInkHeight(const juce::Font& font, const char* sample) {
+    juce::GlyphArrangement glyphs;
+    glyphs.addLineOfText(font, sample, 0.f, 0.f);
+    juce::Path outline;
+    glyphs.createPath(outline);
+    return outline.getBounds().getHeight();
+}
+
+inline float opticalScale(Theme theme, int flags) {
+    // Match visible cap/numeral and lowercase heights, not just line boxes.
+    // Measure the actual resolved faces, including system-font fallbacks.
+    static const auto scales = [] {
+        std::array<std::array<float, 4>, 2> result{};
+        for (size_t weight = 0; weight < result.size(); ++weight) {
+            const auto style = weight ? juce::Font::bold : juce::Font::plain;
+            const juce::Font reference(unscaledOptions(Theme::neon, 100.f, style));
+            const auto opticalHeight = [](const juce::Font& font) {
+                return std::sqrt(glyphInkHeight(font, "H0") * glyphInkHeight(font, "x"));
+            };
+            const float target = opticalHeight(reference);
+            for (size_t i = 0; i < result[weight].size(); ++i) {
+                const juce::Font face(unscaledOptions(static_cast<Theme>(i), 100.f, style));
+                const float actual = opticalHeight(face);
+                result[weight][i] = actual > 0.f && target > 0.f ? target / actual : 1.f;
+            }
+            result[weight][size_t(Theme::neon)] = 1.f;
+        }
+        return result;
+    }();
+    return scales[(flags & juce::Font::bold) != 0][size_t(theme)];
+}
+
+inline juce::FontOptions optionsAtHeight(Theme theme, float height, int flags) {
+    return unscaledOptions(theme, height * opticalScale(theme, flags), flags);
 }
 
 inline std::optional<Theme> fontTheme(const juce::Font& font) {
@@ -122,6 +159,43 @@ namespace scrollbarMetrics {
 constexpr int scaled(int baseline) noexcept { return (baseline * 18 + 5) / 10; }
 constexpr int standard = scaled(8), voiceStrip = scaled(12);
 }
+namespace typography {
+constexpr float caption = 11.5f, control = 12.5f, value = 14.f;
+
+inline juce::Font fit(juce::Font font, const juce::String& text, juce::Rectangle<int> bounds) {
+    const auto width = juce::GlyphArrangement::getStringWidth(font, text);
+    const auto scale = juce::jmin(1.f, float(juce::jmax(1, bounds.getHeight())) / font.getHeight(),
+        float(juce::jmax(1, bounds.getWidth())) / juce::jmax(1.f, width));
+    return font.withHeight(font.getHeight() * scale);
+}
+}
+
+// Match the editor's action labels, but measure the font before fitting to bounds.
+class ActionTextButton : public juce::TextButton {
+public:
+    using juce::TextButton::TextButton;
+    static constexpr int rowHeight = 30;
+
+    juce::Font actionFont() const { return themeFont(*this, typography::control, juce::Font::bold); }
+    int widthToFit() const { return widthToFit(getButtonText()); }
+    int widthToFit(const juce::String& text) const {
+        return int(std::ceil(juce::GlyphArrangement::getStringWidth(actionFont(), text))) + 16;
+    }
+};
+
+namespace actionButtonStyle {
+constexpr int gap = 4;
+constexpr int textInset = 4;
+
+inline void drawText(juce::Graphics& g, const juce::TextButton& button,
+                     const juce::Font& font, juce::Colour colour) {
+    g.setFont(font);
+    g.setColour(colour.withMultipliedAlpha(button.isEnabled() ? 1.f : .5f));
+    g.drawText(button.getButtonText(), button.getLocalBounds().reduced(textInset, 0),
+               juce::Justification::centred, true);
+}
+}
+
 class PixelLookAndFeel : public juce::LookAndFeel_V4 {
 public:
     int getDefaultScrollbarWidth() override { return scrollbarMetrics::standard; }
@@ -129,24 +203,29 @@ public:
     // Tooltip callbacks have no target component; bind the window that owns the tooltip.
     void setTooltipThemeSource(juce::Component& owner) { tooltipThemeSource = &owner; }
     juce::Font getTextButtonFont(juce::TextButton& button, int height) override {
+        if (const auto* action = dynamic_cast<const ActionTextButton*>(&button)) return action->actionFont();
         return themeFont(button, juce::jmin(16.f, float(height) * .6f));
     }
     juce::Font getComboBoxFont(juce::ComboBox& box) override {
-        return themeFont(box, juce::jmin(16.f, float(box.getHeight()) * .85f));
+        const auto baseline = float(box.getProperties().getWithDefault("vocalstackControlFontSize", typography::control));
+        return themeFont(box, juce::jmin(baseline, float(box.getHeight()) * .85f));
     }
     juce::Font getLabelFont(juce::Label& label) override {
         const auto font = label.getFont();
         const auto theme = componentTheme(label);
         const auto storedTheme = typography::fontTheme(font);
         if (storedTheme == theme) {
+            // Legacy Pixelify labels have not yet been optically normalized.
             if (theme == Theme::grass && font.getHorizontalScale() != typography::grassGlyphScale)
-                return font.withHorizontalScale(typography::grassGlyphScale);
+                return juce::Font(typography::optionsAtHeight(theme, font.getHeight(), font.getStyleFlags()));
             return font;
         }
 
         // Explicit theme/legacy pixel fonts already include the readability increase.
         const bool alreadyScaled = storedTheme.has_value() || font.getTypefaceName() == juce::Font::getSystemUIFontName();
-        const float height = alreadyScaled ? font.getHeight() : typography::readableHeight(font.getHeight());
+        float height = alreadyScaled ? font.getHeight() : typography::readableHeight(font.getHeight());
+        if (storedTheme && (*storedTheme != Theme::grass || font.getHorizontalScale() == typography::grassGlyphScale))
+            height /= typography::opticalScale(*storedTheme, font.getStyleFlags());
         return juce::Font(typography::optionsAtHeight(theme, height, font.getStyleFlags()));
     }
     juce::Font getSliderPopupFont(juce::Slider& slider) override {
@@ -160,8 +239,9 @@ public:
         g.fillAll(label.findColour(juce::Label::backgroundColourId));
         const float alpha = label.isEnabled() ? 1.f : .5f;
         if (!label.isBeingEdited()) {
-            const auto font = getLabelFont(label);
             const auto area = getLabelBorderSize(label).subtractedFrom(label.getLocalBounds());
+            const auto font = dynamic_cast<juce::ComboBox*>(label.getParentComponent()) != nullptr
+                ? typography::fit(getLabelFont(label), label.getText(), area) : getLabelFont(label);
             g.setFont(font);
             g.setColour(label.findColour(juce::Label::textColourId).withMultipliedAlpha(alpha));
             g.drawFittedText(label.getText(), area, label.getJustificationType(),
@@ -171,11 +251,9 @@ public:
         g.drawRect(label.getLocalBounds());
     }
     void drawButtonText(juce::Graphics& g, juce::TextButton& button, bool, bool) override {
-        g.setFont(getTextButtonFont(button, button.getHeight()));
-        g.setColour(button.findColour(button.getToggleState() ? juce::TextButton::textColourOnId
-            : juce::TextButton::textColourOffId).withMultipliedAlpha(button.isEnabled() ? 1.f : .5f));
-        g.drawText(button.getButtonText(), button.getLocalBounds().reduced(4, 0),
-                   juce::Justification::centred, true);
+        actionButtonStyle::drawText(g, button, getTextButtonFont(button, button.getHeight()),
+            button.findColour(button.getToggleState() ? juce::TextButton::textColourOnId
+                                                     : juce::TextButton::textColourOffId));
     }
     void drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour& background,
                               bool hover, bool down) override {
@@ -316,6 +394,44 @@ inline ThemePalette themePalette(Theme theme) {
 inline ThemePalette themePalette(const juce::Component& component, bool legacyNeon = false) {
     return themePalette(componentTheme(component, legacyNeon));
 }
+
+// Preset footer actions use the editor's inset, clipped button face rather
+// than the generic PixelLookAndFeel face. Keep that paint path with the control
+// so Routing can use it even with its own LookAndFeel.
+class FooterActionButton final : public ActionTextButton {
+public:
+    using ActionTextButton::ActionTextButton;
+
+private:
+    void paintButton(juce::Graphics& g, bool hover, bool down) override {
+        const auto bounds = getLocalBounds();
+        const auto area = bounds.toFloat().reduced(0.7f);
+        const auto theme = componentTheme(*this);
+        const auto palette = themePalette(theme);
+        const bool device = theme == Theme::device;
+        const bool focused = hasKeyboardFocus(false);
+        const bool lit = getToggleState();
+        const auto accent = device ? juce::Colour(0xffe3a15e) : palette.accent;
+        auto fill = lit ? accent : device ? juce::Colour(0xff333733) : palette.panel;
+        if (hover) fill = fill.brighter(0.12f);
+        if (down) fill = fill.darker(0.12f);
+        {
+            juce::Graphics::ScopedSaveState state(g);
+            juce::Path clip;
+            clip.addRectangle(area);
+            g.reduceClipRegion(clip);
+            material.paint(g, *this, bounds, fill, palette.accent);
+        }
+        g.setColour(device ? (lit ? accent.brighter(0.13f) : juce::Colour(0xff515850))
+                           : (lit || focused ? accent : palette.border));
+        g.drawRect(area, focused ? 2.0f : 1.0f);
+
+        const auto font = typography::fit(actionFont(), getButtonText(), bounds.reduced(actionButtonStyle::textInset, 0));
+        actionButtonStyle::drawText(g, *this, font, lit ? findColour(juce::TextButton::textColourOnId) : palette.text);
+    }
+
+    ButtonFluidBackground material;
+};
 
 inline const juce::Component* popupThemeSource(const juce::PopupMenu::Options& options) {
     if (auto* target = options.getTargetComponent()) return target;

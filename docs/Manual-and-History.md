@@ -527,6 +527,20 @@ Undo/Redo path. Each tab provides independent **On** bypass and remove controls;
 **+ FX** adds another instance. Duplicate FX retain independent parameters and
 share Routing's existing 16-effect/48-node capacity.
 
+Deleting an independent FX makes its numbered slot available again in Stack
+and Routing. A latency-changing deletion keeps its slot reserved while the
+old graph is still running. Undo restores the effect's controls and modulation
+assignments. Host automation addresses the slot, so an existing automation
+lane for that slot can control the replacement FX.
+
+**Volume Match** is off by default on each FX. It applies a fixed trim after
+the effect's Mix, not dynamic leveling. **Gain Match**, beside the Stack
+settings buttons, compares the main input with the complete processed output.
+Both show Learning or the held correction in dB. Turn either off and on to
+compare without losing the trim; use **Relearn** after a meaningful change.
+Match uses active source audio, not silence or a tail by itself. It is not a
+limiter. Gain Rider still continuously levels phrases and is separate.
+
 Surviving node instances and their editor/scroll state are retained across tab
 switches and reorders rather than rebuilt. The selected tab is automatically
 revealed when the tab strip overflows, including after selection or resizing.

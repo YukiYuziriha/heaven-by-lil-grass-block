@@ -289,8 +289,10 @@ inline void eqPanel(bool neon) {
     require(enabledBands(owner) == 1, "single down/up did not create exactly one band");
     const auto beforeDouble = slotValues(owner);
     doubleClick(*graph, created);
-    require(enabledBands(owner) == 1 && slotValues(owner) == beforeDouble,
-            "double-click on existing band duplicated or edited it");
+    require(enabledBands(owner) == 0, "double-click did not disable the existing band");
+    write(owner, eqBandParameterId(1, 0, "On"), 1);
+    graph->refresh();
+    require(slotValues(owner) == beforeDouble, "removing the band changed its stored shape or another parameter");
     near(read(owner, eqBandParameterId(1, 0, "Mode")), 0, "new band is not a bell");
     near(read(owner, fId), 1000, "bell creation frequency", 0.1f);
     near(read(owner, gId), 6, "bell creation gain", 0.02f);
@@ -787,5 +789,186 @@ inline void run() {
         liveMonitorViews(neon);
     }
     std::cout << "Tone UI tests passed (both skins; graph gestures, calibrated FFT, static curves, live monitors, source pins and history).\n";
+}
+
+inline void spatialEqLayout() {
+    auto owner = std::make_unique<Processor>();
+    struct Layout {
+        bool routing, knobsAtRight;
+        int width, height;
+    };
+    constexpr std::array layouts{
+        Layout{true, false, 220, 280}, Layout{true, false, 400, 280},
+        Layout{false, false, 260, 420}, Layout{false, true, 600, 420}, Layout{false, true, 860, 420},
+    };
+    // No desktop peer: these assertions cover component layout, not native GL clipping.
+    for (auto theme : {Theme::device, Theme::neon, Theme::spectral, Theme::grass}) {
+        juce::Rectangle<int> narrowRoutingPlot;
+        for (const auto& layout : layouts) {
+            ToneEffectPanel panel(*owner, 1, NodeType::spatialEq, layout.routing);
+            panel.getProperties().set(vocalstackThemeProperty, int(theme));
+            panel.setNeon(theme == Theme::neon);
+            panel.setInspectorLayout(layout.routing);
+            panel.setSize(layout.width, layout.height);
+            const auto context = juce::String(layout.routing ? "Routing" : "full-width")
+                + " 3D EQ, width " + juce::String(layout.width) + ", theme " + juce::String(int(theme)) + ": ";
+            auto* view = find<juce::Viewport>(panel, [](auto&) { return true; });
+            require(view && view->getViewedComponent(), context + "missing scroll content");
+            auto& content = *view->getViewedComponent();
+            const auto boundsOf = [&](const juce::Component& component, const juce::String& name) {
+                const auto bounds = content.getLocalArea(&component, component.getLocalBounds());
+                require(component.isVisible() && !bounds.isEmpty() && content.getLocalBounds().contains(bounds),
+                        context + name + " is hidden, empty, or outside content: " + bounds.toString());
+                return bounds;
+            };
+
+            auto* graph = find<SpatialEqView>(content, [](auto&) { return true; });
+            auto* heading = find<juce::Label>(content, [](auto& label) { return label.getText() == "3D EQ"; });
+            require(graph && heading, context + "missing graph or heading");
+            const auto plot = boundsOf(*graph, "graph");
+            const auto proportionalWidth = plot.getHeight() * SpatialEqView::preferredPlotAspectRatio();
+            require(std::abs(plot.getWidth() - proportionalWidth) <= 1.0f,
+                    context + "plot does not preserve the Front aspect ratio");
+            if (layout.routing) {
+                if (narrowRoutingPlot.isEmpty()) narrowRoutingPlot = plot;
+                else require(plot.getWidth() > narrowRoutingPlot.getWidth()
+                             && plot.getHeight() > narrowRoutingPlot.getHeight(),
+                             context + "wider Routing did not increase both plot dimensions");
+            }
+
+            auto* expand = find<juce::Button>(content, [](auto& b) { return b.getButtonText() == "Expand"; });
+            require((expand && expand->isVisible()) == layout.routing, context + "Expand must be visible only in Routing");
+            std::vector<juce::Rectangle<int>> occupied{plot, boundsOf(*heading, "heading")};
+            require(!occupied[0].intersects(occupied[1]), context + "graph overlaps heading");
+            const auto checkDisjoint = [&](const juce::Component& component, const juce::String& name) {
+                const auto bounds = boundsOf(component, name);
+                for (const auto& other : occupied)
+                    require(!bounds.intersects(other), context + name + " overlaps graph or another header control");
+                occupied.push_back(bounds);
+            };
+            if (layout.routing) checkDisjoint(*expand, "Expand");
+            for (const auto* camera : {"3D", "Top", "Front"})
+                checkDisjoint(button(content, camera), camera);
+
+            for (const auto field : {processorRouting::spatialFrequency, processorRouting::spatialGain,
+                                     processorRouting::spatialQ, processorRouting::spatialDepth}) {
+                const auto id = spatialEqBandParameterId(1, 0, field);
+                auto& controlSlider = slider(content, id);
+                auto* knob = controlSlider.findParentComponentOfClass<toneui::Control>();
+                require(knob != nullptr, context + "missing knob wrapper for " + id);
+                const auto bounds = boundsOf(*knob, id);
+                if (layout.knobsAtRight) {
+                    const auto cell = fxui::knobCell(fxui::Density::stack, fxui::KnobSize::large);
+                    require(bounds.getX() >= plot.getRight(), context + id + " is not to the right of the graph");
+                    require(bounds.getWidth() == cell.width && bounds.getHeight() == cell.height,
+                            context + id + " does not use the shared large knob preset");
+                    checkDisjoint(*knob, id);
+                } else {
+                    require(bounds.getY() >= plot.getBottom(), context + id + " is not below the graph");
+                }
+                view->setViewPosition(0, bounds.getY());
+                require(view->getViewArea().contains(bounds), context + id + " cannot be fully reached by vertical scrolling");
+            }
+        }
+    }
+}
+
+inline void spatialEq() {
+    auto owner = std::make_unique<Processor>();
+    for (bool neon : {false, true}) {
+        ToneEffectPanel panel(*owner, 1, NodeType::spatialEq);
+        panel.setNeon(neon);
+        require(panel.getName() == "3D EQ inspector", "3D EQ inspector name");
+        require(find<juce::Label>(panel, [](auto& label) { return label.getText() == "3D EQ"; }) != nullptr,
+                "3D EQ inspector heading");
+        auto* shape = find<juce::ComboBox>(panel, [](auto& c) { return c.getName() == "3D EQ band shape"; });
+        constexpr std::array<const char*, 7> names{"Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Band Pass"};
+        require(shape && shape->getNumItems() == int(names.size()), "3D EQ shape count");
+        for (size_t i = 0; i < names.size(); ++i)
+            require(shape->getItemText(int(i)) == names[i], "3D EQ shape order or label");
+        auto* slope = find<juce::ComboBox>(panel, [](auto& c) { return c.getName() == "3D EQ cut slope"; });
+        require(slope && slope->getNumItems() == 8, "3D EQ slope choices missing");
+        for (size_t i = 0; i < 8; ++i)
+            require(slope->getItemText(int(i)) == juce::String(processorRouting::spatialEqSlopes[i]) + " dB/oct", "3D EQ slope label");
+        panel.setSize(400, panel.preferredContentHeight(400));
+        const auto shapeId = spatialEqBandParameterId(1, 0, processorRouting::spatialShape);
+        const auto slopeId = spatialEqSlopeParameterId(1, 0);
+        for (int choice = 0; choice < 7; ++choice) {
+            shape->setSelectedId(choice + 1, juce::sendNotificationSync);
+            near(read(*owner, shapeId), float(choice), "Shape chooser did not write the raw ordinal");
+            const bool cut = choice == 3 || choice == 4;
+            require(slope->isEnabled() == cut, "Slope is enabled outside a cut shape or disabled for a cut");
+            require(slider(panel, spatialEqBandParameterId(1, 0, processorRouting::spatialGain)).isEnabled() == (choice < 3), "Wrong Gain enablement");
+            for (const auto index : {0, 3}) {
+                write(*owner, slopeId, float(index));
+                require(slope->getSelectedId() == index + 1, "Slope chooser did not follow parameter automation");
+                require(slider(panel, spatialEqBandParameterId(1, 0, processorRouting::spatialQ)).isEnabled() == (!cut || index != 0), "Wrong Q enablement");
+            }
+        }
+        auto* dynamics = find<juce::ComboBox>(panel, [](auto& c) { return c.getName() == "3D EQ internal dynamics"; });
+        require(dynamics && dynamics->getNumItems() == 3 && dynamics->getItemText(0) == "Off"
+            && dynamics->getItemText(1) == "Downward" && dynamics->getItemText(2) == "Upward", "Internal dynamics choices");
+        const auto dynamicId = [](size_t band, size_t field) { return spatialEqDynamicParameterId(1, band, field); };
+        auto& threshold = slider(panel, dynamicId(0, processorRouting::dynamicThreshold));
+        auto* thresholdControl = threshold.findParentComponentOfClass<toneui::Control>();
+        require(thresholdControl != nullptr, "Missing threshold control");
+        shape->setSelectedId(1, juce::sendNotificationSync);
+        dynamics->setSelectedId(1, juce::sendNotificationSync);
+        require(dynamics->isEnabled() && !thresholdControl->isVisible(), "Dynamics Off must hide the extra controls");
+        const auto foldedHeight = panel.preferredContentHeight(400);
+        for (int mode : {2, 3}) {
+            dynamics->setSelectedId(mode, juce::sendNotificationSync);
+            near(read(*owner, dynamicId(0, processorRouting::dynamicMode)), float(mode - 1), "Wrong dynamics mode binding");
+            require(thresholdControl->isVisible() && panel.preferredContentHeight(400) > foldedHeight, "Active dynamics controls not laid out");
+        }
+        threshold.setValue(-36, juce::sendNotificationSync);
+        near(read(*owner, dynamicId(0, processorRouting::dynamicThreshold)), -36, "Threshold edit not published");
+        for (int item : {2, 3, 4, 5, 6, 7}) {
+            shape->setSelectedId(item, juce::sendNotificationSync);
+            require(dynamics->isEnabled() == (item <= 3) && thresholdControl->isVisible() == (item <= 3),
+                "Dynamics available on an unsupported shape or missing on a shelf");
+        }
+        shape->setSelectedId(1, juce::sendNotificationSync);
+        require(dynamics->getSelectedId() == 3 && thresholdControl->isVisible(), "Returning to Bell lost dormant dynamics mode");
+        near(float(threshold.getValue()), -36, "Returning to Bell lost dormant threshold");
+        for (int width : {260, 400, 720}) {
+            panel.setSize(width, panel.preferredContentHeight(width));
+            for (size_t band = 0; band < 8; ++band) {
+                const auto name = "Select EQ band " + juce::String(int(band + 1));
+                auto* button = find<juce::TextButton>(panel, [&](auto& b) { return b.getName() == name; });
+                const auto context = name + " at width " + juce::String(width);
+                require(button != nullptr, context + " not found");
+                require(bool(button->onClick), context + " has no action");
+                require(!button->getBounds().isEmpty(), context + " has empty bounds " + button->getBounds().toString());
+                button->onClick();
+                const auto id = spatialEqBandParameterId(1, band, processorRouting::spatialDepth);
+                auto& depth = slider(panel, id);
+                require(!depth.getBounds().isEmpty() && !depth.getWantsKeyboardFocus(), "3D EQ Depth layout/focus");
+                depth.setValue(12.5 * double(band + 1), juce::sendNotificationSync);
+                near(read(*owner, id), 12.5f * float(band + 1), "Depth control is bound to the wrong band");
+            }
+        }
+        require(!find<toneui::EqGraph>(panel, [](auto&) { return true; }), "3D EQ showed the legacy response plot");
+    }
+    auto routing = std::make_unique<RoutingPanel>(*owner);
+    const auto initial = owner->getRoutingGraph();
+    auto added = initial;
+    added.nodes.push_back({100, NodeType::spatialEq});
+    juce::String error;
+    require(routing->commitExternalGraphEdit(added, error), error);
+    const auto depth = spatialEqBandParameterId(1, 7, processorRouting::spatialDepth);
+    write(*owner, depth, 73);
+    const auto slope = spatialEqSlopeParameterId(1, 7);
+    write(*owner, slope, 7);
+    const auto threshold = spatialEqDynamicParameterId(1, 7, processorRouting::dynamicThreshold);
+    write(*owner, threshold, -38);
+    require(routing->commitExternalGraphEdit(initial, error), error);
+    auto* undo = find<juce::TextButton>(*routing, [](auto& b) { return b.getButtonText() == "Undo"; });
+    require(undo && undo->onClick, "Missing Routing undo");
+    undo->onClick();
+    near(read(*owner, depth), 73, "Routing undo did not restore the deleted 3D EQ's Depth");
+    near(read(*owner, slope), 7, "Routing undo did not restore the deleted 3D EQ's slope");
+    near(read(*owner, threshold), -38, "Routing undo did not restore the deleted 3D EQ's threshold");
+    require(owner->getRoutingGraph().nodes.size() == added.nodes.size(), "Routing undo did not restore 3D EQ");
 }
 } // namespace vocalstack::toneUiTests

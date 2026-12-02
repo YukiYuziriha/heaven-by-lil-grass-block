@@ -1,15 +1,112 @@
 # Vocal Stack: Current roadmap and release history
 
-## Planned — shared spatial DSP, Spatial EQ and Signal Placer
+## Planned — shared spatial DSP, 3D EQ and Signal Placer
 
-Design notes only; this roadmap is not authorization to implement these tools. See [spatial audio design notes](docs/Spatial-Audio-Plan.md) for the fuller concept.
+3D EQ is available in test builds on the research branch; it has not been merged. See the [spatial audio plan](docs/Spatial-Audio-Plan.md) and [reference tests](docs/Spatial-EQ-Reference-Measurements.md).
 
-- [ ] Build a lightweight, reusable spatial DSP engine independent of EQ and UI: decorrelation/width, short early reflections, damping of generated space, transient-aware ducking and low-frequency protection. This is a clean-room implementation inspired by the reference description, not a claim to reproduce proprietary internals.
-- [ ] **Spatial EQ:** prove one frequency-local spatial band with a Depth knob before expanding to eight bands. Explore distinct boost/cut behavior; generate width even from mono input. Add generated space in the side signal and verify that mono fold-down preserves the conventional EQ response.
+- [x] **Static Stereo Bell boost:** verify a standalone offline reflection network with no measured impulse responses. Match both Mid and Side on held-out overlaps, and check additional frequency/Q/gain and sample-rate settings.
+- [x] **Static positive low and high shelves:** verify their shape-specific feeds into the shared Depth engine. Impulse and sweep comparisons cover 0%, 50%, and 100% Depth at three sample rates.
+- [x] **Static Stereo Bell cut and one boost/cut pair:** match the direct and wet-only cut passes in both orders, with an overlapping and a separated control.
+- [x] **Single positive Stereo Bell automation and tails:** match host-call Depth/frequency/Q/gain updates, short band disable/re-enable, Depth-zero dormancy/re-entry, and explicit reset. Verify full output and Depth-added Mid/Side separately at 48 and 96 kHz.
+- [x] **Static multiband expansion:** implement and verify overlap normalization for simultaneous positive bells and shelves, including held-out eight-band presets and mixed Bell cuts.
+- [x] **Fixed-shape multiband automation:** verify slot-ordered overlap updates for positive bells and shelves and negative Bell cuts, including four/eight-band holdouts, eligibility changes, and reset at host-call boundaries.
+- [x] **Recorded voice comparison:** verify one static four-band preset on mono narration and native-stereo choir; export RMS-matched A/B pairs.
+- [x] **Negative EQ and live gain crossings:** verify Bell and both shelf cuts, including overlap with a boost and live crossings through zero, against the reference and through HEAVEN's processor path.
+- [x] **Research-branch test build:** one eight-band minimum-phase 3D EQ node, with per-band Depth, no Spatial switch, and no added reported latency. Spatial work stops after zero-Depth tails fade. Legacy EQ8 is unchanged. Build and validate CLAP/VST3; benchmark zero, one, and eight active Depth bands.
+- [x] **Integrated render and native automation checks:** compare the HEAVEN VST3 against the reference on stereo singing, including gain crossings between calls. Native CLAP honors the tested Gain/Depth offsets.
+- [x] **VST3 delivery:** preserve timed 3D EQ Gain/Depth jumps and ramps in one processor call. Native tests cover cross-block continuation, simultaneous queues, and zero-sample parameter flushes; CLAP/VST3 smoke tests passed.
+- [x] **Stereo filter and dynamics expansion:** add Low Cut, High Cut, Notch, and Band Pass; add internal Downward/Upward dynamics for Bell and both shelves. Retain Stereo and Zero Latency only.
+- [ ] **Next — release validation:** the user reported a match in their A/B listen. Verify DAW automation and transport before release.
+- [ ] **Deferred — fixed at unity in the test build.** Add per-band **Strength** for boosts: 0% mutes that band's generated space, 50% (default) is the reference match, and 100% doubles the generated signal's amplitude. Keep direct EQ and Depth cuts unchanged. Verify unity, smoothing, and headroom.
 - [ ] **Signal Placer (working name):** a separate tool using the same spatial engine. Collapse incoming mono/stereo audio to 100% mono, then place that source into a new stereo scene with direct-source positioning, width and distance. Define the downmix policy explicitly because anti-phase input can cancel. Panning, width and perceived distance are distinct controls; the placer's mono behavior needs its own acceptance criteria.
-- [ ] **UI later:** Signal Placer uses a top-down space with a draggable source-position dot. Left/right controls source position; near/far coordinates perceived distance cues. Width remains separately controllable. Spatial EQ may reuse this top-down view as an optional secondary view, not its main UI. Do not build the 3D UI before proving the DSP; begin with per-band Depth knobs.
+- [ ] **UI later:** Signal Placer uses a top-down space with a draggable source-position dot. Left/right controls source position; near/far coordinates perceived distance cues. Width remains separately controllable. 3D EQ may reuse this top-down view as an optional secondary view, not its main UI. Do not build the 3D UI before proving the DSP; begin with per-band Depth knobs.
 - [ ] Keep reusable DSP modules composable for related and experimental effects without building a speculative general-purpose framework. Use preallocated bounded processing, smoothed controls and inactive-branch bypass; benchmark CPU rather than assuming the reference plugin's slowdown is DSP-related.
-- [ ] Validate mono nulls, frequency localization, reflection timing, transient preservation, bass leakage, automation stability and CPU across sample rates/block sizes before visual polish. First milestone is one convincing spatial band, not the full EQ/placer/UI feature set.
+- [ ] Validate mono fold-down, frequency localization, reflection timing, transient preservation, bass leakage, automation stability and CPU across sample rates/block sizes before visual polish. Linear Phase and additional channel modes are outside this build.
+
+## 1.16.0 — Auto Level and shared Stack/Routing controls
+
+- [x] Merge Auto Level into the 3D EQ branch without merging into `main`. Keep all existing IDs and parameter indices; append Auto Level controls.
+- [x] Use the shared Mix slider and knob sizes for Auto Level in Stack and Routing.
+- [x] Suspend generated voices with DOUBLE off, even when wired independently, and dim only those voices. Preserve wiring and per-voice settings.
+- [x] Widen only the voice viewport in Stack, remove Stack voice selection, and keep Sidechain Mix visible at the top left. Match Routing toolbar typography to the footer and wrap only when necessary.
+- [x] Build and install Windows CLAP and VST3; verify versions and SHA-256. Pass focused DSP, format, recall and UI checks ([validation](docs/Release-1.16.0-Validation.md)).
+
+## 1.15.4 — Restore the original expanded voice row
+
+- [x] Collapsed tabs and expanded cards replace one another. Any tab opens the whole row; the shared toggle closes or opens it.
+- [x] Restore the 278 px card height, 282 px Lead/Sidechain widths, and 172 px generated-voice widths. Overflow scrolls horizontally in one row; Sidechain stays left of Lead when present.
+- [x] Keep Gain Rider inside Lead, visible while the row is expanded regardless of selected voice.
+- [x] Fit master Gain Match and Relearn between Paste and the True Mix caption without overlap.
+- [x] Rename the effect to **3D EQ** in Stack, Routing, the inspector, and host automation display names. Keep DSP, saved-state keys, and parameter IDs unchanged.
+- [x] Pass the rack suite across all four skins, focused native Sidechain and Gain Rider workflows, five 3D EQ editor/processor checks, and CLAP/VST3 EQ offset smoke checks. The full Sidechain Processor suite still hits the previously documented `Gate bridge graph` failure.
+- [x] Build, package, and install Windows CLAP and VST3; verify both installed PE versions and SHA-256 hashes against the package. Bitwig was not used.
+
+## 1.15.3 — Voice strip, match status and font follow-up
+
+- [x] Keep compact voice tabs at fixed widths; any tab opens all present cards. The shared header button expands and collapses them; the separate On/Off switches never expand the section.
+- [x] Show the active match accent, current status and Relearn availability immediately on toggle or when the Waveshaper tab is reopened after recall.
+- [x] Normalize the visible glyph heights of Device, Spectral and Grass to Neon while keeping their typefaces. FX tab widths use Neon metrics in every skin.
+- [x] Pass Stack Rack UI, Typography and Volume Match tests and CLAP 3D EQ offset smoke; build, package, and hash-verify the installed 1.15.3 CLAP and VST3.
+
+## 1.15.2 test build — shared UI, Stack review, and Volume Match
+
+### Shared UI rules
+
+- [ ] Adopt Neon as the geometry reference for **Device, Neon, Spectral, and Grass**. Share the component structure, bounds, spacing, control sizes, stroke thickness, and corner radii. Skins supply colors and fonts, not alternate layouts. Record these rules in `AGENTS.md` and enforce them through shared components and layout constants.
+- [x] Define shared **Small / Medium / Large** knob sizes and density presets for Stack and the Routing inspector. Use Chorale as the density reference; leave its effect-specific layout alone. Avoid per-effect pixel sizes unless clearly justified.
+- [ ] Use the existing thick, 1:1-drag slider for **every FX Mix**, consistently in the top row in Stack and Routing. Fix Routing's 0% Mix fill bug; verify empty, partial, and full fills against the actual value.
+- [ ] Unify the typography scale, including dropdowns. Reduce the voice-card labels between sliders one font step and fit using each typeface's actual width and line height inside the same bounds. Keep spacing tight; add no blank padding just to hide clipping. Review narrow and wide layouts in all four skins.
+
+### Stack and voice cards
+
+- [x] Default **Motion** to 100% for fresh or missing settings without overwriting a saved value.
+- [x] Keep **Gain Rider** inside Lead and visible in the expanded row regardless of which card is selected.
+- [ ] Place **Sidechain** immediately left of Lead. Show it only when connected. Give it a narrow collapsed tab that opens its controls when clicked.
+- [x] Default the voice area to a compact browser-style tab strip. Put an **Expand Voices / Collapse Voices** toggle beside **Add Voice** and **Reset to Basic** so FX can be reached without scrolling past expanded voices.
+- [x] Keep each collapsed tab's **On/Off** switch independently clickable: clicking the switch changes the voice state without expanding it; clicking any tab body expands all present cards together. Collapse and expand do not change audio settings.
+- [x] Let the Stack voice row and scrollable content consume the available width as the window grows. Anchor the scrollbar to the far right and preserve Routing's current resize behavior.
+
+### FX review
+
+- [x] **Waveshaper:** enlarge knobs using the shared preset. Fit the full **Quality** label in Stack and match the dropdown font to nearby controls.
+- [x] **Bitcrusher:** overlay actual input and crushed-output waveforms on the existing graph. Show the held output as a staircase so sample hold and quantization are visible. Use bounded snapshots and a low UI refresh rate, not a decorative animation.
+- [x] **Compressor:** reduce knob size in Stack and especially in the Routing inspector using the shared density presets.
+- [x] **Delay:** fit the **Tempo** button. Swap the time control in the same position between free milliseconds and synced division, rather than leaving an inactive duplicate. Preserve each mode's last setting.
+- [x] **Reverb:** use smaller knobs. Apply the High Cut visual direction consistently everywhere that control appears: more knob travel means more high-frequency removal, while the text shows actual cutoff Hz. Preserve existing values, automation mappings, and DSP.
+- [x] **Granular:** reduce **Color** and **Scatter** knob sizes and change **Colour** to **Color** in the UI without renaming parameter IDs.
+- [x] **Vocal Glitch:** retain the current effect-specific layout; apply shared rules where applicable.
+- [x] **EQ8:** single-click empty graph space to add a band; double-click an existing band to remove it. Enlarge band knobs and move Mix to the shared top row.
+- [x] **Stereo:** enlarge knobs and rename **Balance** to **Pan** in the UI; preserve the existing DSP and parameter identity.
+- [x] **Gate:** enlarge knobs using the shared size preset.
+- [x] **XP Filter and Synth Filter:** enlarge knobs and reduce dropdown text to the shared typography scale.
+- [x] **Convolution:** list next to **Reverb** in every FX picker and shrink knobs, especially in Routing.
+- [x] **Saturator:** keep the useful Level Match interaction when adopting shared Volume Match. Review the actual Saturator and Waveshaper implementations and document their workflow differences before changing either effect's role.
+- [x] **FX slot reuse:** reproduce the failure to add FX after deletions; fix slot ownership or stale picker availability at the source. Regression-test filling the rack, deleting nodes, adding again, and undoing a deletion in Stack and Routing. Do not increase the slot limit to hide the bug.
+
+### Volume Match on every FX
+
+- [x] Add one consistent **Volume Match** control to every FX, **off by default** and independent of Mix. Apply a per-effect output trim; use exact compensation when the gain change is analytically known. Keep manual Output Trim manual.
+- [x] For signal-dependent effects, learn a bounded, smoothed correction from a short stretch of valid active input/output, show **Learning → Matched**, then hold the trim until explicit relearn. Do not keep riding the gain after matching. If the material is insufficient to learn reliably, leave the trim unchanged.
+- [x] For Delay, Reverb, Convolution, or any effect with a tail, learn only with valid source activity and hold through silence and decay. Never derive extra gain from a tail alone. A fixed trim may change the whole tail's level, but must not make it swell or change its decay shape. Be conservative on wet-only material with insufficient input for a reliable estimate.
+- [x] For dynamics, learn slowly from representative active material, exclude closed-gate intervals, and preserve the intended envelope and attenuation rather than normalizing each gain change.
+- [ ] Verify match-off transparency, no gain chasing, explicit relearn, silence and tail handling, headroom, recall and legacy compatibility. Measure overhead; use bounded real-time work with no audio-thread allocation. Validate the full UI pass in all four skins before installation.
+
+### Master Gain Match
+
+- [x] Add a **Gain Match** button by the plugin's **In / Out meters**, near **Reset / Copy / Paste**. Keep it separate from per-FX Volume Match and from Gain Rider: Gain Match sets one fixed final output trim for whole-plugin A/B, while Gain Rider changes gain over time.
+- [x] Default to **Off**. First enable learns from active main input and the final processed signal before the match trim. Show **Learning → Matched** and the held trim in dB. Hold through silence, tails, and chain edits; never chase the output. If the audio is insufficient, do not guess a new trim.
+- [x] Turn off to hear the unmatched output; turn back on to reuse the held trim. Provide explicit **Relearn** after chain changes. Apply the trim smoothly and keep the **Out** meter after it so it reflects the signal sent to the host.
+- [x] Verify full-chain A/B, trim reuse, relearn, silence and tails, and no change to reported latency. Keep master Gain Match independent of per-FX match controls and Gain Rider.
+
+### Validation and remaining checks
+
+- [x] Build and package Windows CLAP/VST3. Targeted CTest: Volume Match, FX Monitor, Modulation Processor, Stack Rack UI, Tone Effects, and the three 3D EQ suites. Cross-view Undo regression and native CLAP/VST3 3D EQ offset checks also passed.
+- [x] Verify Stack Rack and voice-tab interactions in all four skins at 940 and 1440 px using offscreen geometry assertions. The native rack fixture ran on the enumerated non-primary display; its PNGs are offscreen renders.
+- [ ] Complete the all-skin Routing visual review, including explicit 0/partial/full Mix fill checks. Stack and Routing use the shared textured control for blend-capable panels. Multiband is a splitter, not a dry/wet FX. 3D EQ remains full wet internally so the measured reference path and existing settings are unchanged.
+- [ ] Validate Sidechain as a real host cable is connected/disconnected. The card is left of Lead and narrow when collapsed; it follows the reported auxiliary bus configuration. A configured but unwired bus is not distinguishable from a silent source in all hosts.
+- [ ] Verify processor-level held-trim recall and run a broader CPU/headroom pass. Offline tests cover fixed trim, relearn, bypass, closed gates, delay tails and master latency. The standalone microbenchmark is not a host CPU measurement.
+- [x] Install both 1.15.2 formats in the existing per-user plugin directories; verify PE versions and installed SHA256 hashes against the package.
+- [ ] Validate in an actual DAW and do a human A/B; installation verification is not a listening test.
 
 ## Adaptive DSP and latency
 
