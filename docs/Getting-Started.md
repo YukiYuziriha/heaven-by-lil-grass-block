@@ -10,7 +10,7 @@ host supports; installing both is optional. No installer or source build is
 required to use the supplied binaries.
 
 1. Download and extract the **Windows x64 ZIP** for the version you want from
-   [GitHub Releases](https://github.com/YukiYuziriha/plug1/releases). Open the
+   [GitHub Releases](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases). Open the
    extracted `HEAVEN-<version>` directory to find the paths below.
 2. Close hosts that currently have HEAVEN (formerly Vocal Stack) loaded. Do not force replacement
    of a locked plugin or terminate the host to install it.
@@ -250,7 +250,7 @@ not recorded echoes or live grain waveforms. See the [showcase notes](showcase/R
 - **Host-specific problems:** report the host and plugin format. Older release
   validation records apply only to their named builds, not to v1.15.1 or to every host.
 
-[Open an issue](https://github.com/YukiYuziriha/plug1/issues) with version, format,
+[Open an issue](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/issues) with version, format,
 host/Windows versions, sample rate, block size and minimal reproduction steps.
 Include a small preset if useful; do not upload private recordings or personal
 paths. Audio examples should be yours to share.

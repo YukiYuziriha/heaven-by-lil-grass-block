@@ -16,7 +16,7 @@ Keep `LICENSE.txt`, `COPYING.AGPLv3`, `PixelifySans-OFL.txt`, this file and the
 complete `ThirdParty` folder (including `Oxanium-OFL.txt`) with redistributed
 copies. The software is supplied without warranty, as detailed in those licenses.
 
-Project source: <https://github.com/YukiYuziriha/plug1>. See
+Project source: <https://github.com/YukiYuziriha/heaven-by-lil-grass-block>. See
 [Building](../docs/Building.md) and [Licensing](../docs/Licensing.md) in the full
 repository and corresponding-source ZIP for build and license details.
 
@@ -92,9 +92,9 @@ work and is not needed for the current release's corresponding source.
 ## Historical pre-tuning delivery
 
 The historical v1.11.3 binary-producing revision is
-<https://github.com/YukiYuziriha/plug1/tree/ae4ee4f9f7f69c2d03aceb625843e718541617e7>.
+<https://github.com/YukiYuziriha/heaven-by-lil-grass-block/tree/ae4ee4f9f7f69c2d03aceb625843e718541617e7>.
 Its dependency pins are supplied with the
-[v1.11.1 corresponding source](https://github.com/YukiYuziriha/plug1/releases/download/v1.11.1/VocalStack-1.11.1-corresponding-source.zip).
-The [historical source archive](https://github.com/YukiYuziriha/plug1/releases/download/v1.11.0/VocalStack-source-history.zip)
+[v1.11.1 corresponding source](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/download/v1.11.1/VocalStack-1.11.1-corresponding-source.zip).
+The [historical source archive](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/download/v1.11.0/VocalStack-source-history.zip)
 records co-delivered binary bytes, not independently reproduced historical builds.
 Those historical assets do not certify a new HEAVEN build.

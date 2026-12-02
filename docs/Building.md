@@ -19,8 +19,8 @@ Clone the repository, then open its root in an **x64 Visual Studio 2022 Develope
 PowerShell**. If the repo is already present, use that checkout instead:
 
 ```powershell
-git clone https://github.com/YukiYuziriha/plug1.git
-Set-Location plug1
+git clone https://github.com/YukiYuziriha/heaven-by-lil-grass-block.git
+Set-Location heaven-by-lil-grass-block
 ```
 
 ## Configure, build and test

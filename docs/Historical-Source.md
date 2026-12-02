@@ -2,10 +2,10 @@
 
 The v1.11.0 release supplies two complementary source assets:
 
-- [VocalStack-source-history.zip](https://github.com/YukiYuziriha/plug1/releases/download/v1.11.0/VocalStack-source-history.zip)
+- [VocalStack-source-history.zip](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/download/v1.11.0/VocalStack-source-history.zip)
   contains `VocalStack.gitbundle`, the complete reachable repository history at
   packaging time, plus the per-commit source/binary/dependency matrix.
-- [VocalStack-1.11.0-corresponding-source.zip](https://github.com/YukiYuziriha/plug1/releases/download/v1.11.0/VocalStack-1.11.0-corresponding-source.zip)
+- [VocalStack-1.11.0-corresponding-source.zip](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/download/v1.11.0/VocalStack-1.11.0-corresponding-source.zip)
   supplies the complete editable external dependency sources used by **every
   audited historical revision**, plus current source, notices and build tools.
 
