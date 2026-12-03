@@ -7,6 +7,7 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
 thread_local bool audio = false;
@@ -93,7 +94,10 @@ struct ReferenceFx {
             break;
         }
         case NodeType::crossover: {
-            if (!fx.enabled) return port == 0 ? sample : StereoSample{};
+            if (!fx.enabled) {
+                const auto dry = crossover.delayOnly(sample.left, sample.right);
+                return port == 0 ? StereoSample{dry[0], dry[1]} : StereoSample{};
+            }
             const auto bands = crossover.process(sample.left, sample.right, fx.bandCount, fx.crossoverLow, fx.crossoverHigh);
             return {bands[port][0], bands[port][1]};
         }
@@ -180,11 +184,12 @@ void unmappedStandalone() {
     check(allocations == 0 && destructions == 0, "unmapped node changed audio ownership");
 }
 
-void engineForwarding() {
+void engineForwarding(bool crossoverOnly = false) {
     Settings settings; settings.levelOn = false; settings.doubles = 0; settings.fxAutomation = true;
     check(settings.fxSettings.size() == 16 && !Settings{}.fxAutomation, "Settings adapter contract");
     for (auto type : {NodeType::chorale, NodeType::waveshaper, NodeType::equalizer, NodeType::crossover})
     for (int slot : {0, 1, 15}) {
+        if (crossoverOnly && type != NodeType::crossover) continue;
         if (slot == 0 && type != NodeType::chorale) continue;
         const auto id = std::uint32_t(slot ? slot + 99 : 12);
         Graph fxGraph{{{1, NodeType::lead}, {id, type}, {2, NodeType::output}},
@@ -192,7 +197,8 @@ void engineForwarding() {
         fxGraph.nodes[1].enabled = false; fxGraph.nodes[1].mix = 0; // automation must override both
         Graph dryGraph{{{1, NodeType::lead}, {2, NodeType::output}}, {{1, 2, 0}}};
         VocalEngine engine, dryEngine;
-        engine.prepare(48000, 1, 2, settings); dryEngine.prepare(48000, 1, 2, settings);
+        engine.prepare(48000, 1, 2, settings, routingDeclaredLatency(type));
+        dryEngine.prepare(48000, 1, 2, settings);
         check(bool(engine.requestGraph(fxGraph)) && bool(dryEngine.requestGraph(dryGraph)), "engine graph request");
         ReferenceFx reference(type);
         std::array<float, 137> input{}, left{}, right{}, dryLeft{}, dryRight{};
@@ -228,8 +234,9 @@ void engineForwarding() {
     check(allocations == 0 && destructions == 0, "engine automation allocated/destroyed on audio");
 }
 
-void newEffectSlots() {
+void newEffectSlots(bool crossoverOnly = false) {
     for (auto type : {NodeType::waveshaper,NodeType::equalizer,NodeType::crossover}) {
+        if (crossoverOnly && type != NodeType::crossover) continue;
         for (int slot = 1; slot < 16; ++slot) {
             const auto id = std::uint32_t(slot+99);
             const int port = type == NodeType::crossover ? slot % 3 : 0;
@@ -238,7 +245,7 @@ void newEffectSlots() {
             n.waveshaper = {true, 9,-2,.7f,2};
             n.eq.bands[0] = {true,700,5,.9f,0};
             n.crossoverLow = 450; n.crossoverHigh = 2500; n.bandCount = 3;
-            RoutingExecutor executor; executor.prepare(48000);
+            RoutingExecutor executor; executor.prepare(48000, routingDeclaredLatency(type));
             check(bool(executor.requestGraph(g)),"new effect slot graph");
             ReferenceFx reference(type);
             RoutingControls c; c.choraleOn = false; // must never gate added FX
@@ -259,6 +266,10 @@ void newEffectSlots() {
                 audio = true; const auto actual = executor.process(s,c); audio = false;
                 if (type == NodeType::crossover && (!fx.enabled || (port == 2 && fx.bandCount == 2)))
                     check(actual.left == expected.left && actual.right == expected.right, "crossover bypass/unused port was not exact");
+                if (std::abs(actual.left - expected.left) >= 2e-5f || std::abs(actual.right - expected.right) >= 2e-5f)
+                    std::cerr << "type/slot/port/sample " << int(type) << '/' << slot << '/' << port << '/' << i
+                              << ": actual " << actual.left << ',' << actual.right
+                              << ", expected " << expected.left << ',' << expected.right << '\n';
                 near(actual.left,expected.left,"new effect slot/fallback mismatch left");
                 near(actual.right,expected.right,"new effect slot/fallback mismatch right");
             }
@@ -267,8 +278,13 @@ void newEffectSlots() {
     check(allocations == 0 && destructions == 0,"new effects allocated on audio");
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--multiband") {
+            newEffectSlots(true); engineForwarding(true);
+            std::cout << "Multiband FX automation: all slots, bypass and engine forwarding passed\n";
+            return 0;
+        }
         allSlotsLiveAndIndependent(); unmappedStandalone(); newEffectSlots(); engineForwarding();
         std::cout << "FX automation: all 16 slots, tone/crossover slots 1..15, legacy precedence, node fallback, bypass sleep/resume, engine forwarding and RT ownership passed\n";
     } catch (const std::exception& e) { audio = false; std::cerr << e.what() << '\n'; return 1; }

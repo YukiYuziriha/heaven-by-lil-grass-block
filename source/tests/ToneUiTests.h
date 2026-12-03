@@ -669,9 +669,8 @@ inline void crossoverResponse() {
         constexpr std::array<double, 6> frequencies{40, 250, 900, 4000, 10000, 18000};
         std::array<std::array<std::complex<double>, frequencies.size()>, 3> measured{};
         Multiband dsp; dsp.prepare(rate);
-        // Direct DFT of a long impulse includes the actual all-pass alignment,
-        // without FFT-bin rounding or a steady-state/smoothing timing guess.
-        for (size_t i = 0; i < 32768; ++i) {
+        // Evaluate the complete FIR impulse without FFT-bin rounding.
+        for (size_t i = 0; i <= 2 * Multiband::latencySamples; ++i) {
             const auto bands = dsp.process(i == 0 ? 1.0f : 0.0f, 0, count, 250, 4000);
             for (size_t f = 0; f < frequencies.size(); ++f) {
                 const auto phase = std::polar(1.0, -tau * frequencies[f] * double(i) / rate);

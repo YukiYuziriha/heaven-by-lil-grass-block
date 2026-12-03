@@ -412,7 +412,7 @@ State::ParameterLayout Processor::makeParameters() {
         }
     for (size_t slot = 1; slot < 16; ++slot)
         layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{crossoverSlopeParameterId(slot), 5},
-            "FX " + juce::String(int(slot)) + " Multiband Slope", juce::StringArray{"24 dB/oct", "48 dB/oct", "96 dB/oct"}, 0));
+            "FX " + juce::String(int(slot)) + " Multiband Transition", juce::StringArray{"Wide", "Medium", "Narrow"}, 0));
     return layout;
 }
 
@@ -1369,7 +1369,7 @@ Processor::ProcessingRequirements Processor::processingRequirements(const Graph&
             if (!mainWet) result.independentVoices |= bit;
         }
         const auto declaredLatency = routingDeclaredLatency(node.type);
-        if (declaredLatency && node.enabled) {
+        if (declaredLatency && node.enabled && node.type != NodeType::crossover) {
             const int slot = routingFxSlot(node.id);
             if (slot > 0) result.latencyEffects |= uint16_t(1u << slot);
         }
@@ -1868,7 +1868,7 @@ bool Processor::setModulationState(const ModulationState& state, juce::String& e
         for (size_t i = 0; i < plan.modulatorCount; ++i) if (plan.modulators[i].id == a.modulatorId) source = i;
         for (size_t i = 0; i < parameterIds.size(); ++i) if (a.targetParameterId == parameterIds[i]) target = i;
         if (source == plan.modulatorCount || target == parameterIds.size()) return fail("Unknown modulation source or parameter ID");
-        if (target >= crossoverSlopeParameterStart) return fail("Multiband slope is host automation only, not a modulation target");
+        if (target >= crossoverSlopeParameterStart) return fail("Multiband transition width is host automation only, not a modulation target");
         if (target >= fxVolumeMatchParameterStart) return fail("Match switches are host automation only, not modulation targets");
         if (target >= spatialEqParameterStart) return fail("3D EQ controls are host automation only, not modulation targets");
         if (target >= sidechainBlendParameterIndex) return fail("Sidechain controls are host automation only, not modulation targets");

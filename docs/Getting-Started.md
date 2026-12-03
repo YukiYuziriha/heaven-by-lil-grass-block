@@ -100,14 +100,17 @@ Switching the Stack/Routing view does not itself change sound.
 
 ### Multiband
 
-Choose two or three bands, then set the crossover frequencies and **Slope**.
-**24 dB/oct** is the original setting; **48** and **96 dB/oct** make the
-boundaries steeper. The colored spectra show what each split output carries
-before any effects on that branch. The solid curves show the filter response.
+Choose two or three bands, then set the crossover frequencies and the
+transition width: **Wide**, **Medium**, or **Narrow**. Narrower transitions
+separate bands more sharply. The colored spectra show what each output carries
+before downstream effects; the solid curves show the filter response.
 
-If you recombine all the untouched bands, the settled magnitude response is
-flat, but the crossover changes phase. It will not null against the original
-dry signal and can color a blend with a separate dry path.
+The linear-phase crossover replaces the old minimum-phase crossover in all
+patches and adds **512 samples of latency per Multiband node on a serial path**
+(about 10.7 ms at 48 kHz). When all unprocessed bands are recombined, they match
+latency-aligned dry. Bypassing the node keeps its delay and sends full-band
+signal through port 0. Adding or removing Multiband may require the host to
+reactivate the plugin to update latency.
 
 ### Vocal Glitch
 

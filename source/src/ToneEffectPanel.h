@@ -760,19 +760,20 @@ private:
         mode.setName("Number of crossover bands");
         mode.setTooltip("Select two or three audio branches; inactive Mid wiring/settings are retained");
         attachMode(toneParameterId(slot, "BandCount"));
-        slope.addItem("24 dB/oct", 1);
-        slope.addItem("48 dB/oct", 2);
-        slope.addItem("96 dB/oct", 3);
-        slope.setName("Multiband crossover slope");
-        slope.setTooltip("Steeper crossovers separate bands more sharply. They change phase even when the bands are recombined without effects.");
+        for (size_t i = 0; i < toneui::crossoverTransitionNames.size(); ++i)
+            slope.addItem(toneui::crossoverTransitionNames[i], int(i) + 1);
+        slope.setName("Crossover transition width");
+        slope.setTooltip("Wide blends bands over a broader frequency range; Narrow separates them more sharply. "
+                         "The transition depends on cutoff frequency and sample rate. All choices add 512 samples of latency; "
+                         "summed, unprocessed bands null against dry delayed by 512 samples.");
         slope.setComponentID(crossoverSlopeParameterId(slot));
         content.addAndMakeVisible(slope);
         crossoverSlopeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
             owner.parameters, crossoverSlopeParameterId(slot), slope);
         addControl("CrossoverLow", "Low crossover", "Hz");
         addControl("CrossoverHigh", "High crossover", "Hz");
-        controls[0]->slider.setTooltip("Low / High boundary in 2-band mode; Low / Mid boundary in 3-band mode");
-        controls[1]->slider.setTooltip("Mid / High boundary in 3-band mode. Keep above the low crossover.");
+        controls[0]->slider.setTooltip("Low / High transition with two bands; Low / Mid transition with three bands.");
+        controls[1]->slider.setTooltip("Mid / High transition with three bands. Keep above the low crossover.");
         updateBands();
     }
     void bindSpatialChoice(toneui::PassiveComboBox& combo, const juce::String& id,
@@ -898,13 +899,15 @@ private:
         if (controls.size() >= 2) controls[1]->setEnabled(three);
         const auto low = toneui::value(owner, toneParameterId(slot, "CrossoverLow"), 250);
         const auto high = toneui::value(owner, toneParameterId(slot, "CrossoverHigh"), 4000);
-        hint.setText(three
-            ? "Low / Mid / High: route branches to FX, then recombine. The sum has unity magnitude, not dry phase."
-            : "Low / High: Mid wiring and the high crossover are retained. The sum has unity magnitude, not dry phase.", juce::dontSendNotification);
         if (toneui::value(owner, fxParameterId(slot, "On"), 1) < 0.5f) {
             hint.setText("BYPASSED: one full-band output, not a split. Dormant crossover settings and branch wiring are retained.", juce::dontSendNotification);
-        } else if (three && low >= high)
-            hint.setText("CROSSOVERS OVERLAP: High is clamped to Low in the response and DSP. Separate the cutoffs to restore a useful Mid band.", juce::dontSendNotification);
+        } else {
+            const juce::String routing = !three ? "Mid wiring and the high crossover are retained."
+                : low >= high ? "Separate the cutoffs to restore the Mid band."
+                              : "Route Low / Mid / High to FX, then recombine.";
+            hint.setText("512 samples of latency. Unprocessed bands sum to delayed dry.\n" + routing,
+                         juce::dontSendNotification);
+        }
     }
     void updateWaveQuality() {
         const bool rawActive = raw.getToggleState();

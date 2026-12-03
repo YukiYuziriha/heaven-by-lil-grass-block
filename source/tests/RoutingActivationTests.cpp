@@ -38,7 +38,7 @@ void graphContract() {
     g.nodes.push_back({101, NodeType::spectralMorph});
     g.nodes.back().enabled = false;
     g.links.insert(g.links.end(), {{1, 101, 0}, {100, 101, 1}, {101, 13, 0}});
-    check(!RoutingExecutor::validate(g) && RoutingExecutor::graphLatency(g) == latency + 1,
+    check(!RoutingExecutor::validate(g) && RoutingExecutor::graphLatency(g) > RoutingExecutor::maximumLatencySamples,
           "bypass weakened the structural serial budget");
     g = morphGraph();
     g.nodes[2].enabled = false;
@@ -237,6 +237,54 @@ void pocketLatency() {
     processor->releaseResources();
 }
 
+void multibandRecombinationLatency() {
+    constexpr int latency = 512, blockSize = 137;
+    for (int bandCount : {2, 3}) {
+        auto processor = std::make_unique<Processor>();
+        for (const auto* id : {"levelOn", "doubleOn", "formantOn", "bypass", "outputGain", masterGainMatchParameterId})
+            parameter(*processor, id, 0.f);
+        parameter(*processor, "leadOn", 1.f);
+        parameter(*processor, "globalMix", 100.f);
+        Graph graph{{{1, NodeType::lead}, {100, NodeType::crossover}, {13, NodeType::output}},
+                    {{1, 100, 0}}};
+        graph.nodes[1].bandCount = bandCount;
+        for (int port = 0; port < bandCount; ++port) graph.links.push_back({100, 13, 0, port});
+        juce::String error;
+        check(processor->setRoutingGraph(graph, error), "Multiband recombination fixture rejected");
+        processor->prepareToPlay(48000., blockSize);
+
+        juce::AudioBuffer<float> audio(2, blockSize);
+        juce::MidiBuffer midi;
+        const auto impulse = [](int frame, int channel) {
+            return frame == (channel == 0 ? 13 : 151) ? (channel == 0 ? .25f : -.125f) : 0.f;
+        };
+        const auto checkRender = [&](const char* message, int warmupBlocks) {
+            check(processor->getLatencySamples() == latency && !processor->routingRestartPending(),
+                  "Multiband did not keep its 512-sample host latency");
+            // Silence settles the graph/Mix before measuring both sides of each impulse.
+            for (int block = -warmupBlocks; block < 12; ++block) {
+                const int start = block * blockSize;
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < blockSize; ++i)
+                        audio.setSample(c, i, impulse(start + i, c));
+                processor->processBlock(audio, midi);
+                if (block < 0) continue;
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < blockSize; ++i)
+                        check(std::abs(audio.getSample(c, i) - impulse(start + i - latency, c)) < 2.e-6f, message);
+            }
+        };
+        checkRender("empty Multiband recombination did not match delayed dry", 8);
+        parameter(*processor, "globalMix", 50.f);
+        checkRender("Multiband output did not align with Global Mix dry", 80);
+        parameter(*processor, "globalMix", 100.f);
+        parameter(*processor, "fx1On", 0.f);
+        pumpActivationTimers();
+        checkRender("internally bypassed Multiband did not match delayed dry", 80);
+        processor->releaseResources();
+    }
+}
+
 void hostActivationNotifications() {
     int failures = 0;
     for (auto edit : {Edit::reset, Edit::add, Edit::remove}) {
@@ -266,6 +314,7 @@ int main() {
 #if JUCE_MODULE_AVAILABLE_juce_audio_processors
         hostActivationNotifications();
         pocketLatency();
+        multibandRecombinationLatency();
         std::cout << "Host activation notification tests passed\n";
 #endif
         std::cout << "Routing activation tests passed\n";

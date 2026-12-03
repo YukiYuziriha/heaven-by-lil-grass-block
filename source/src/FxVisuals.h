@@ -11,6 +11,7 @@
 #include <utility>
 #include <map>
 #include <memory>
+#include <tuple>
 
 namespace vocalstack::toneui {
 
@@ -397,12 +398,17 @@ private:
     ModulationSnapshot modulationSnapshot;
 };
 
+inline constexpr std::array<const char*, 3> crossoverTransitionNames{"Wide", "Medium", "Narrow"};
+
 class CrossoverVisual final : public FxMonitorView, public juce::SettableTooltipClient {
 public:
     CrossoverVisual(Processor& owner, size_t slot) : FxMonitorView(owner, slot, true) {
         setName("Crossover response, pre-effects spectra and band RMS");
         setInterceptsMouseClicks(true, false);
-        setTooltip("Solid curves show the settled crossover response at the selected slope, without gain-match trim. Thin traces show actual crossover outputs before downstream effects (Hann FFT, stereo power, peak dBFS on the right). Meters measure stereo RMS at the same tap. Crossover bypass shows one full-band output.");
+        setTooltip("Solid curves show the untrimmed linear-phase FIR response at the selected transition width. "
+                   "The split adds 512 samples of latency; summed, unprocessed bands null against dry delayed by 512 samples. "
+                   "Thin traces show actual crossover outputs before downstream effects (Hann FFT, stereo power, peak dBFS on the right). "
+                   "Meters measure stereo RMS at the same tap. Crossover bypass shows one full-band output.");
     }
     static std::array<double, 3> responseMagnitudes(double hz, double rate, double low, double high, int count,
                                                      int slopeChoice = 0) {
@@ -418,11 +424,10 @@ public:
         const double rate = visualSampleRate(available ? frame.sampleRate : monitorOwner.getSampleRate());
         const double low = visualParameter(monitorOwner, toneParameterId(monitorSlot, "CrossoverLow"), 250);
         const double high = visualParameter(monitorOwner, toneParameterId(monitorSlot, "CrossoverHigh"), 4000);
-        const int slope = int(std::clamp(visualParameter(monitorOwner, crossoverSlopeParameterId(monitorSlot)), 0.0f, 2.0f));
-        constexpr std::array<int, 3> slopes{24, 48, 96};
+        const int slopeChoice = int(std::clamp(visualParameter(monitorOwner, crossoverSlopeParameterId(monitorSlot)), 0.0f, 2.0f));
         const auto fullBandColour = juce::Colour(0xffa8b3bb);
         const auto colour = [&](int band) { return enabled ? crossoverColour(band) : fullBandColour; };
-        g.drawText(enabled ? juce::String(slopes[size_t(slope)]) + " dB/oct | Settled response"
+        g.drawText(enabled ? juce::String(crossoverTransitionNames[size_t(slopeChoice)]) + " transition | Linear-phase FIR"
                            : juce::String("BYPASS | One full-band output"), bounds.removeFromTop(16), juce::Justification::centredLeft);
         auto axes = bounds.removeFromTop(14);
         g.drawText("Response dB", axes.removeFromLeft(100), juce::Justification::centredLeft);
@@ -446,18 +451,22 @@ public:
             g.setColour(juce::Colour(0xffa8b3bb)); g.drawText(hz < 1000 ? "100" : hz < 10000 ? "1k" : "10k", int(x) - 15, int(area.getBottom()), 30, 13, juce::Justification::centred);
         }
         std::array<juce::Path, 3> curves;
-        for (int i = 0; i <= 300; ++i) {
-            const double hz = 20 * std::pow(1000.0, double(i) / 300);
-            if (hz >= rate * 0.5) break;
-            const auto magnitudes = enabled ? responseMagnitudes(hz, rate, low, high, count, slope)
-                                            : std::array<double, 3>{1, 0, 0};
-            const float x = area.getX() + area.getWidth() * float(i) / 300;
-            for (int band = 0; band < meterCount; ++band) {
-                const double db = 20 * std::log10(std::max(1.0e-12, magnitudes[size_t(band)]));
-                const float y = area.getY() - float(juce::jlimit(-48.0, 0.0, db)) * area.getHeight() / 48;
-                auto& p = curves[size_t(band)];
-                if (i == 0) p.startNewSubPath(x, y); else p.lineTo(x, y);
+        if (enabled) {
+            updateResponsePlot(rate, low, high, count, slopeChoice);
+            for (size_t i = 0; i < responsePointCount; ++i) {
+                const auto& magnitudes = responsePlot[i];
+                const float x = area.getX() + area.getWidth() * float(i) / float(responsePlot.size() - 1);
+                for (int band = 0; band < count; ++band) {
+                    const double db = 20 * std::log10(std::max(1.0e-12, magnitudes[size_t(band)]));
+                    const float y = area.getY() - float(juce::jlimit(-48.0, 0.0, db)) * area.getHeight() / 48;
+                    auto& p = curves[size_t(band)];
+                    if (i == 0) p.startNewSubPath(x, y); else p.lineTo(x, y);
+                }
             }
+        } else {
+            const float end = float(std::log(std::min(rate * 0.5, 20000.0) / 20) / std::log(1000.0));
+            curves[0].startNewSubPath(area.getX(), area.getY());
+            curves[0].lineTo(area.getX() + area.getWidth() * end, area.getY());
         }
         g.setColour(visualPalette(*this, neon).inset.withAlpha(0.9f));
         for (int band = 0; band < meterCount; ++band)
@@ -489,6 +498,26 @@ public:
                                : isStreamStalled() ? "No new frames | Fading last capture"
                                : "Solid: response | Thin: pre-FX FFT", bounds.removeFromTop(16), juce::Justification::centredLeft);
     }
+
+private:
+    void updateResponsePlot(double rate, double low, double high, int count, int slopeChoice) {
+        const auto key = std::tuple{rate, low, high, count, slopeChoice};
+        if (key == responsePlotKey) return;
+
+        Multiband::Response response(rate, low, high, count, slopeChoice);
+        responsePointCount = 0;
+        for (size_t i = 0; i < responsePlot.size(); ++i) {
+            const double hz = 20 * std::pow(1000.0, double(i) / double(responsePlot.size() - 1));
+            if (hz > rate * 0.5) break;
+            responsePlot[i] = response.magnitudes(hz);
+            ++responsePointCount;
+        }
+        responsePlotKey = key;
+    }
+
+    std::tuple<double, double, double, int, int> responsePlotKey{};
+    std::array<std::array<double, 3>, 300> responsePlot{};
+    size_t responsePointCount = 0;
 };
 
 } // namespace vocalstack::toneui

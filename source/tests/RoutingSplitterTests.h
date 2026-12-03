@@ -99,7 +99,7 @@ void independentProcessing() {
 }
 void crossoverProvenance() {
     for (int bands : {2, 3}) for (bool beforeCrossover : {false, true}) {
-        RoutingExecutor executor; executor.prepare(48000);
+        RoutingExecutor executor; executor.prepare(48000, Multiband::latencySamples);
         Graph g{{{1, NodeType::lead}, {100, NodeType::crossover},
                  {300, NodeType::splitter}, {13, NodeType::output}}, {}};
         g.nodes[1].bandCount = bands;
@@ -124,7 +124,8 @@ void crossoverProvenance() {
             same(render(executor, sources), {b[0][0] + b[1][0] + b[2][0], b[0][1] + b[1][1] + b[2][1]},
                  "splitter lost crossover region provenance");
         }
-        check(executor.tailSeconds() == 8, "splitter added or doubled crossover tail");
+        check(executor.tailSeconds() == 2.0 * Multiband::latencySamples / 48000,
+              "splitter added or doubled crossover tail");
     }
 }
 void validationAndTails() {

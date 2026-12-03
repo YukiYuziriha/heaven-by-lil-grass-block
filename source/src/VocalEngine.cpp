@@ -233,7 +233,7 @@ void VocalEngine::prepare(double sampleRate, int inputChannels, int outputChanne
     bodyStep = coefficient(0.045);
     articulationStep = coefficient(0.009);
     longStep = coefficient(3.0);
-    routingReserve = std::clamp(routingLatencyReserve, 0, SpectralMorph::latencySamples);
+    routingReserve = std::clamp(routingLatencyReserve, 0, RoutingExecutor::maximumLatencySamples);
     for (auto& delay : rackDryDelay) delay.prepare(routingReserve + 2);
     routing.prepare(rate, routingReserve);
     reset(settings);

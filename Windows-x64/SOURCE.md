@@ -1,9 +1,8 @@
 # HEAVEN: licenses, corresponding source and build provenance
 
-This notice covers the **HEAVEN by lil grass block 1.16.9** Multiband branch build.
-See [Getting Started](../docs/Getting-Started.md#multiband) for the crossover
-slope options, live per-band spectra, and the phase behavior when recombining
-untouched bands. `BUILD-PROVENANCE.json` records the build and exact binary and
+This notice covers the **HEAVEN by lil grass block 1.16.10** Multiband branch build.
+See [Getting Started](../docs/Getting-Started.md#multiband) for the complementary
+linear-phase crossover, live band spectra, and the 512-sample latency. `BUILD-PROVENANCE.json` records the build and exact binary and
 source-input hashes.
 
 These CLAP/VST3 binaries combine GPLv3-covered Vocal Stack/Vital code with JUCE
@@ -21,10 +20,10 @@ repository and corresponding-source ZIP for build and license details.
 
 ## Release source and evidence
 
-When publishing a GitHub Release, include `HEAVEN-1.16.9-Windows-x64-Setup.exe`,
-`HEAVEN-1.16.9-Windows-x64.zip`, `HEAVEN-1.16.9-corresponding-source.zip` and
+When publishing a GitHub Release, include `HEAVEN-1.16.10-Windows-x64-Setup.exe`,
+`HEAVEN-1.16.10-Windows-x64.zip`, `HEAVEN-1.16.10-corresponding-source.zip` and
 `SHA256SUMS.txt`. Corresponding source is offered at no extra charge under
-GPLv3/AGPLv3 section 6(d). The source archive root is `HEAVEN-1.16.9/`; other
+GPLv3/AGPLv3 section 6(d). The source archive root is `HEAVEN-1.16.10/`; other
 versions use their selected version.
 
 The source ZIP includes the editable project, build/patch scripts, retained
@@ -60,12 +59,12 @@ containing `0`. Use the actual build/log locations for your build.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Test-Release-Bundles.py
 ```
 
-After completing and validating the 1.16.9 Release build:
+After completing and validating the 1.16.10 Release build:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Refresh-Windows-Package.py --build-directory source/build --build-log source/build/release-build.log --build-exit-file source/build/release-build.exit --version 1.16.9
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Release-Assets.py --working-tree --version 1.16.9 --deps-cache source/build/_deps --output-directory source/build/publication-1.16.9
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Verify-Release-Assets.py --directory source/build/publication-1.16.9 --version 1.16.9
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Refresh-Windows-Package.py --build-directory source/build --build-log source/build/release-build.log --build-exit-file source/build/release-build.exit --version 1.16.10
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Release-Assets.py --working-tree --version 1.16.10 --deps-cache source/build/_deps --output-directory source/build/publication-1.16.10
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Verify-Release-Assets.py --directory source/build/publication-1.16.10 --version 1.16.10
 ```
 
 Refresh changes repository delivery files only, never installed plugins. It
@@ -81,7 +80,7 @@ documents; it includes the selected release validation document if present.
 Use a new output directory; existing ZIPs are not overwritten. Source-only export:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Corresponding-Source.py --working-tree --deps-cache source/build/_deps --output source/build/HEAVEN-1.16.9-corresponding-source.zip
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Corresponding-Source.py --working-tree --deps-cache source/build/_deps --output source/build/HEAVEN-1.16.10-corresponding-source.zip
 ```
 
 `--revision COMMIT` is available for an exact, independently established

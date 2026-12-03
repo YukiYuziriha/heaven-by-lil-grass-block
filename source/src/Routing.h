@@ -55,6 +55,7 @@ inline constexpr EffectInputDeclaration routingInput(NodeType type, int pin) noe
 // Mandatory whole-sample DSP delay only, not creative timing or filter phase.
 inline constexpr int routingDeclaredLatency(NodeType type) noexcept {
     static_assert(SpatialEq::latencySamples == 0);
+    if (type == NodeType::crossover) return Multiband::latencySamples;
     return type == NodeType::spectralMorph ? SpectralMorph::latencySamples : 0;
 }
 inline constexpr bool isCreativeEffect(NodeType type) noexcept {
@@ -231,7 +232,7 @@ struct RoutingControls {
 // output is padded to the caller-provided fixed reserve. A prepared-disabled
 // latency-bearing machine is a true MAIN bypass; its auxiliary pins are absent
 // from the plan. Donor provenance never contributes to the audible MAIN lineage.
-// EQ/LR4 and ADAA/IIR phase are not removed by integer-delay compensation.
+// Minimum-phase EQ and ADAA/IIR phase are not removed by integer-delay compensation.
 //
 // Thread contract: prepare/reset/destruction require audio quiescence AND
 // serialization with all control calls. requestGraph
@@ -294,6 +295,7 @@ public:
     // user-authored latencySamples remains unsupported; known module latency
     // is compiled from effect declarations and cannot be overridden by state.
     static constexpr int integerLatencySamples = Waveshaper::latencySamples;
+    static constexpr int maximumLatencySamples = SpectralMorph::latencySamples + (maxEffects - 1) * Multiband::latencySamples;
     int additionalLatencySamples() const noexcept { return reserve; }
     // Legacy finite graph allowance, NOT a cap on creative tails (Freeze can
     // report infinity). IIR allowances do not truncate audio.
@@ -321,7 +323,7 @@ public:
         if (!std::isfinite(sampleRate) || sampleRate <= 0 || sampleRate > std::numeric_limits<int>::max())
             throw std::invalid_argument("invalid routing sample rate");
         clear();
-        reserve = std::clamp(latencyReserve, 0, SpectralMorph::latencySamples);
+        reserve = std::clamp(latencyReserve, 0, maximumLatencySamples);
         rate = sampleRate;
         mixSmoothing = float(-std::expm1(-1.0 / (rate * .010)));
         transitionLength = std::max(1, int(rate * 0.010));
@@ -369,7 +371,7 @@ public:
                     && g.nodes[source].type == NodeType::sidechain)
                     step.sidechainVoiceWire = wire;
             }
-            if (isEffect(step.node.type) && (declared == 0 || step.node.enabled)) {
+            if (isEffect(step.node.type) && (declared == 0 || preparedLatency(step.node) != 0)) {
                 auto& weak = machines[step.node.id];
                 step.fx = weak.lock();
                 const bool splitsWet = wetResult >= 0 && usesInternalWetMix(step.node.type);
@@ -416,7 +418,7 @@ public:
             // A true latency bypass stops the timeline. Start fresh on the
             // next activation rather than replaying pre-bypass FFT/delay data.
             if (!machine || index < 0 || g.nodes[size_t(index)].type != machine->type
-                || (routingDeclaredLatency(machine->type) != 0 && !g.nodes[size_t(index)].enabled))
+                || (routingDeclaredLatency(machine->type) != 0 && preparedLatency(g.nodes[size_t(index)]) == 0))
                 it = machines.erase(it);
             else ++it;
         }
@@ -663,13 +665,16 @@ private:
                 if (monitoring) monitorInput = in.audio;
                 const auto fx = effectSettings(n, controls);
                 monitorBands = fx.enabled ? (fx.bandCount == 2 ? 2 : 3) : 1;
-                // Crossover bypass has no fade: full-band on port zero, other ports silent.
+                // Keep the fixed delay on bypass so an On gesture does not
+                // change host or parallel-path alignment.
                 if (!fx.enabled) {
                     value = in;
-                    matchGain(step, in.audio, in.audio, fx, controls, false);
+                    const auto dry = step.fx->crossover->delayOnly(in.audio.left, in.audio.right);
+                    value.audio = {dry[0], dry[1]};
+                    matchGain(step, value.audio, value.audio, fx, controls, false);
                     break;
                 }
-                const auto bands = step.fx->crossover.process(in.audio.left, in.audio.right,
+                const auto bands = step.fx->crossover->process(in.audio.left, in.audio.right,
                     fx.bandCount, fx.crossoverLow, fx.crossoverHigh, fx.crossoverSlope);
                 const int slot = routingFxSlot(n.id);
                 float trim = 1.f;
@@ -837,7 +842,8 @@ private:
                 spatialEq = std::make_unique<SpatialEq>(); spatialEq->prepare(sr);
                 bypassStep = -std::expm1(-1.0 / (sr * .025));
                 break;
-            case NodeType::crossover: crossover.prepare(sr); break;
+            case NodeType::crossover:
+                crossover = std::make_unique<Multiband>(); crossover->prepare(sr); break;
             case NodeType::vocalGlitch: glitch = std::make_unique<VocalGlitch>(); glitch->prepare(sr); break;
             case NodeType::spectralMorph:
                 spectral = std::make_unique<SpectralMorph>(); spectral->prepare(sr);
@@ -852,7 +858,8 @@ private:
         }
         void reset() {
             bypassInitialized = false; bypassBlend = choraleWetBlend = 0.;
-            chorale.reset(); waveshaper.reset(); eq.reset(); crossover.reset(); creative.reset(); utility.reset();
+            chorale.reset(); waveshaper.reset(); eq.reset(); creative.reset(); utility.reset();
+            if (crossover) crossover->reset();
             if (spectral) { spectral->reset(); alignedDry.reset(); spectralMix = 0; }
             if (glitch) glitch->reset();
             if (spatialEq) spatialEq->reset();
@@ -867,7 +874,7 @@ private:
         Equalizer eq;
         std::unique_ptr<SpatialEq> spatialEq;
         SpatialEqSettings spatialEqTarget;
-        Multiband crossover;
+        std::unique_ptr<Multiband> crossover;
         CreativeEffect creative;
         UtilityEffect utility;
         std::unique_ptr<SpectralMorph> spectral;
@@ -875,13 +882,13 @@ private:
         float spectralMix = 0, spectralMixStep = 0;
         std::unique_ptr<VocalGlitch> glitch;
     };
-    static constexpr double moduleTailSeconds(NodeType type) noexcept {
+    double moduleTailSeconds(NodeType type) const noexcept {
         switch (type) {
         case NodeType::chorale: return .040;
         case NodeType::waveshaper: return Waveshaper::tailSeconds; // DC / IIR resampling / smoothing
         case NodeType::equalizer: return 256; // conservative extreme-Q/low-cutoff IIR decay
         case NodeType::spatialEq: return 8; // Low-frequency IIR ringing plus the reflection return.
-        case NodeType::crossover: return 8;
+        case NodeType::crossover: return (2.0 * Multiband::latencySamples) / rate;
 
         case NodeType::compressor: case NodeType::bitcrusher: return 2;
         case NodeType::vocalGlitch: return 6.25; // Up to one beat waiting plus one beat of playback at 20 BPM.
@@ -1454,13 +1461,13 @@ private:
             if (resultOwner[next] >= 0) --degree[resultOwner[next]];
             for (const auto& l : g.links) if (l.source == g.nodes[next].id) --degree[find(g, l.destination)];
         }
-        if (measureLatency(g, order, pockets, true).maximum > SpectralMorph::latencySamples)
+        if (measureLatency(g, order, pockets, true, true).maximum > SpectralMorph::latencySamples)
             return {false, "Serial Spectral Morph exceeds the fixed 4096-sample graph budget"};
         if (compiledPockets) *compiledPockets = pockets;
         return {true, {}};
     }
     static int preparedLatency(const RoutingNode& node) noexcept {
-        return node.enabled ? routingDeclaredLatency(node.type) : 0;
+        return node.enabled || node.type == NodeType::crossover ? routingDeclaredLatency(node.type) : 0;
     }
 
     struct LatencyPaths {
@@ -1470,9 +1477,10 @@ private:
     // Structural validation still budgets every declared machine and every
     // cable, irrespective of live bypass and whether a branch reaches Output.
     static LatencyPaths measureLatency(const Graph& g, const std::array<int, maxNodes>& order,
-                                       const WetPockets& pockets, bool structural) {
+                                       const WetPockets& pockets, bool structural, bool spectralOnly = false) {
         LatencyPaths latency;
-        const auto effectLatency = [structural](const RoutingNode& node) {
+        const auto effectLatency = [structural, spectralOnly](const RoutingNode& node) {
+            if (spectralOnly && node.type != NodeType::spectralMorph) return 0;
             return structural ? routingDeclaredLatency(node.type) : preparedLatency(node);
         };
         for (size_t step = 0; step < g.nodes.size(); ++step) {
@@ -1497,12 +1505,12 @@ public:
     // must reflect the host target for latency-bearing nodes. Mix, source/pin
     // silence and live automation do not change a prepared plan's latency.
     // The path into Wet Out adds latency even if its owner is locally bypassed.
-    // Invalid graphs continue to return the out-of-budget sentinel (4097).
+    // Invalid graphs return an out-of-budget sentinel.
     static int graphLatency(const Graph& g) {
         std::array<int, maxNodes> order{};
         WetPockets pockets;
         return orderGraph(g, order, &pockets) ? measureLatency(g, order, pockets, false).output
-                                             : SpectralMorph::latencySamples + 1;
+                                             : maximumLatencySamples + 1;
     }
 private:
     void clear() {
