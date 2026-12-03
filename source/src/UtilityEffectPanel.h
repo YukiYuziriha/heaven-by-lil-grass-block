@@ -873,9 +873,27 @@ public:
             background.paint(g, {0, -viewport.getViewPositionY(), content.getWidth(), content.getHeight()}, palette.panel, palette.accent, fluidAnimationSeconds(*this));
         }
     void setInspectorLayout(bool enabled) { inspectorLayout = enabled; resized(); }
+    static constexpr int compactGainHeight = 16 + 2 * fxui::mixHeight + fxui::gap;
+    void useCompactRoutingGainLayout() {
+        jassert(kind == UtilityKind::gain && rows.size() == 2);
+        compactRoutingGain = true;
+        visual.setVisible(false);
+        overview.setVisible(false);
+        resized();
+    }
     void resized() override {
         const auto position = viewport.getViewPosition();
         viewport.setBounds(getLocalBounds());
+        if (compactRoutingGain) {
+            content.setSize(getWidth(), getHeight());
+            auto controls = content.getLocalBounds().reduced(8, 0).withSizeKeepingCentre(
+                juce::jmax(0, getWidth() - 16), 2 * fxui::mixHeight + fxui::gap);
+            for (const auto& row : rows) {
+                row->setBounds(controls.removeFromTop(fxui::mixHeight));
+                controls.removeFromTop(fxui::gap);
+            }
+            return;
+        }
         const int width = juce::jmax(1, getWidth() - viewport.getScrollBarThickness());
         const int inner = juce::jmax(1, width - 16);
         const bool wide = getWidth() >= 620;
@@ -1009,7 +1027,7 @@ private:
     Processor& owner;
     size_t slot;
     UtilityKind kind;
-    bool neon = false, editing = false, inspectorLayout = false;
+    bool neon = false, editing = false, inspectorLayout = false, compactRoutingGain = false;
     FluidBackground background;
     Visual visual;
     juce::Component content;

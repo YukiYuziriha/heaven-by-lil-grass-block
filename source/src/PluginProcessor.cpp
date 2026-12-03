@@ -1459,7 +1459,10 @@ Graph Processor::qualitySnapshot(Graph graph) const {
         }
         if (node.type == NodeType::crossover) {
             const int slot = routingFxSlot(node.id);
-            if (slot > 0) node.crossoverSlope = int(values[crossoverSlopeParameterStart + size_t(slot - 1)]->load(std::memory_order_relaxed));
+            if (slot > 0) {
+                node.crossoverSlope = int(values[crossoverSlopeParameterStart + size_t(slot - 1)]->load(std::memory_order_relaxed));
+                node.bandCount = values[toneParameterIndex(size_t(slot), 6)]->load(std::memory_order_relaxed) >= 2.5f ? 3 : 2;
+            }
         }
         if (node.type != NodeType::waveshaper) continue;
         const int slot = processorRouting::fxSlot(node.id);

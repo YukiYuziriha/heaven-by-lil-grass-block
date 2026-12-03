@@ -678,7 +678,7 @@ inline void crossoverResponse() {
             }
         }
         for (size_t f = 0; f < frequencies.size(); ++f) {
-            const auto response = toneui::CrossoverVisual::responseMagnitudes(frequencies[f], rate, 250, 4000, count);
+            const auto response = Multiband::responseMagnitudes(frequencies[f], rate, 250, 4000, count);
             for (size_t b = 0; b < 3; ++b)
                 near(float(response[b]), float(std::abs(measured[b][f])), "crossover analytic vs DSP impulse", .00002f);
             near(float(std::abs(measured[0][f] + measured[1][f] + measured[2][f])), 1,

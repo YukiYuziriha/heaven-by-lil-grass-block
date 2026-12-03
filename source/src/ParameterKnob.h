@@ -65,6 +65,7 @@ enum class KnobSize { small, medium, large };
 struct KnobCell { int width, height; };
 inline constexpr int mixHeight = 44, gap = 2;
 inline constexpr float controlFontSize = 12.5f;
+
 inline constexpr KnobCell knobCell(Density density, KnobSize size) noexcept {
     constexpr KnobCell stack[] {{68, 100}, {82, 108}, {104, 130}};
     constexpr KnobCell routing[] {{62, 90}, {78, 104}, {98, 124}};
@@ -273,7 +274,7 @@ public:
                 : juce::Colour(depth < 0 ? 0xffff96c8 : 0xffb798ff));
             g.drawLine(x(lo), y, x(hi), y, 2.5f);
         }
-        if (hasEffective) {
+        if (hasEffective && (!bool(getProperties()["vocalstackPointerOnlyBar"]) || std::abs(x(effective) - x(base)) >= 2.0f)) {
             g.setColour(componentTheme(*this) == Theme::spectral ? themePalette(*this).secondary : juce::Colour(0xff64f5e3));
             juce::Path marker;
             const float markerY = bool(getProperties()["vocalstackTexturedBar"]) ? track.getY() - 7 : y - 11;
@@ -340,8 +341,8 @@ public:
     public:
         static constexpr float linearPointerHeight = 10.f;
         static constexpr int rotaryValueLaneHeight = 22;
-        static float rotaryRingWidth(float outerRadius) { return juce::jmin(8.f, outerRadius * .38f); }
         static constexpr int texturedBarHeight = 25;
+        static float rotaryRingWidth(float outerRadius) { return juce::jmin(8.f, outerRadius * .38f); }
         static juce::Rectangle<float> texturedBarBounds(juce::Rectangle<float> area) {
             const float height = juce::jmin(float(texturedBarHeight), juce::jmax(1.f, area.getHeight() - 8));
             return {area.getX(), area.getY() + 8 + (area.getHeight() - 8 - height) * .5f, area.getWidth(), height};
@@ -365,8 +366,11 @@ public:
             juce::Slider::SliderLayout layout;
             if (bool(slider.getProperties()["vocalstackSeparateBarValue"])) {
                 auto area = slider.getLocalBounds();
-                if (slider.getTextBoxPosition() != juce::Slider::NoTextBox)
+                if (slider.getTextBoxPosition() != juce::Slider::NoTextBox) {
                     layout.textBoxBounds = area.removeFromTop(22);
+                    if (bool(slider.getProperties()["vocalstackPointerOnlyBar"]))
+                        layout.textBoxBounds.removeFromLeft(layout.textBoxBounds.getWidth() / 2);
+                }
                 layout.sliderBounds = area.reduced(4, 0);
                 return layout;
             }
@@ -483,9 +487,10 @@ public:
         }
         void drawTexturedBar(juce::Graphics& g, juce::Rectangle<float> area, juce::Slider& slider) {
             const auto track = texturedBarBounds(area).toNearestInt();
+            const bool pointerOnly = bool(slider.getProperties()["vocalstackPointerOnlyBar"]);
             const auto palette = themePalette(slider);
             const auto accent = slider.findColour(juce::Slider::trackColourId);
-            prepareTexture(accent, fluidAnimationSeconds(slider));
+            if (!pointerOnly) prepareTexture(accent, fluidAnimationSeconds(slider));
             // JUCE's supplied position includes thumb insets; the rail spans its full width.
             const auto proportion = juce::jlimit(0., 1., slider.valueToProportionOfLength(slider.getValue()));
             const float thumb = float(track.getX()) + float(proportion) * float(track.getWidth());
@@ -493,7 +498,7 @@ public:
             const float origin = hasMidpointCrossfade(slider) ? float(track.getCentreX())
                 : bipolar ? float(track.getX()) + float(slider.valueToProportionOfLength(0)) * float(track.getWidth()) : float(track.getX());
             g.setColour(palette.inset); g.fillRect(track);
-            if (thumb != origin) {
+            if (!pointerOnly && thumb != origin) {
                 const juce::Graphics::ScopedSaveState save(g);
                 g.reduceClipRegion(juce::Rectangle<float>(juce::jmin(origin, thumb), float(track.getY()),
                     std::abs(thumb - origin), float(track.getHeight())).getSmallestIntegerContainer());
@@ -501,7 +506,7 @@ public:
                 for (int left = track.getX(); left < track.getRight(); left += texture.getWidth())
                     g.drawImageAt(texture, left, track.getY());
             }
-            if (bool(slider.getProperties()["vocalstackSeparateBarValue"])) {
+            if (!pointerOnly && bool(slider.getProperties()["vocalstackSeparateBarValue"])) {
                 const auto id = slider.getComponentID();
                 const auto caption = id == "outputGain" || id == "globalOutput" ? "Output"
                     : id == "double" ? "Blend" : id == "globalMix" ? "MIX" : "Mix";
@@ -597,6 +602,11 @@ public:
         slider.setTextBoxStyle(juce::Slider::TextBoxAbove, false, 80, value ? 20 : 21);
         resized();
     }
+    void usePointerOnlyBar() {
+        slider.getProperties().set("vocalstackPointerOnlyBar", true);
+        slider.getProperties().set("vocalstackSeparateBarValue", true);
+        setLinear(true);
+    }
     ~ParameterKnob() override { slider.setLookAndFeel(nullptr); }
     void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override {
         forwardPassiveWheel(*this, event, wheel);
@@ -616,8 +626,11 @@ public:
     void resized() override {
         auto area = getLocalBounds();
         const bool merged = bool(slider.getProperties()["vocalstackTexturedBar"]);
-        label.setVisible(!merged);
-        if (!merged) {
+        const bool pointerOnly = merged && bool(slider.getProperties()["vocalstackPointerOnlyBar"]);
+        label.setVisible(!merged || pointerOnly);
+        if (pointerOnly) {
+            label.setBounds(area.withHeight(22).withWidth(area.getWidth() / 2));
+        } else if (!merged) {
             label.setBounds(area.removeFromBottom(captionHeightForWidth(area.getWidth())));
             if (voiceCaption && !label.getLocalBounds().isEmpty())
                 label.setFont(typography::fit(themeFont(label, typography::caption), label.getText(),

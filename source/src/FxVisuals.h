@@ -13,7 +13,7 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <tuple>
+
 
 namespace vocalstack::toneui {
 
@@ -406,24 +406,19 @@ inline constexpr std::array<const char*, 3> crossoverSlopeNames{"24 dB/oct", "48
 class CrossoverVisual final : public FxMonitorView, public juce::SettableTooltipClient {
 public:
     CrossoverVisual(Processor& owner, size_t slot) : FxMonitorView(owner, slot, true) {
-        setName("Crossover response, pre-effects spectra and band RMS");
+        setName("Crossover cutoffs and pre-effects spectra");
         setInterceptsMouseClicks(true, false);
-        setTooltip("Solid curves show the untrimmed response of the active crossover mode. "
-                   "Legacy IIR adds no latency but alters phase. Linear Phase FIR adds 512 samples; unprocessed bands sum to delayed dry. "
-                   "Thin traces show actual crossover outputs before downstream effects (Hann FFT, stereo power, peak dBFS on the right). "
-                   "Meters measure stereo RMS at the same tap. Crossover bypass shows one full-band output.");
-    }
-    static std::array<double, 3> responseMagnitudes(double hz, double rate, double low, double high, int count,
-                                                     int slopeChoice = 0) {
-        return Multiband::responseMagnitudes(hz, visualSampleRate(rate), low, high, count, slopeChoice);
+        setTooltip("Orange marks the lower crossover and purple marks the upper crossover. "
+                   "Live spectra show actual crossover outputs before downstream effects (Hann FFT, stereo power, peak dBFS). "
+                   "Two bands use one cutoff. Crossover bypass shows one full-band output.");
     }
     void paint(juce::Graphics& g) override {
         paintBackground(g);
         auto bounds = getLocalBounds().reduced(7);
         const bool enabled = visualParameter(monitorOwner, fxParameterId(monitorSlot, "On"), 1) >= 0.5f;
         const int count = visualParameter(monitorOwner, toneParameterId(monitorSlot, "BandCount"), 3) < 2.5f ? 2 : 3;
-        const int meterCount = enabled ? count : 1;
-        const bool available = hasLiveFrame() && frame.nodeKind == int(NodeType::crossover) && frame.bandCount == meterCount;
+        const int outputCount = enabled ? count : 1;
+        const bool available = hasLiveFrame() && frame.nodeKind == int(NodeType::crossover) && frame.bandCount == outputCount;
         const double rate = visualSampleRate(available ? frame.sampleRate : monitorOwner.getSampleRate());
         const double low = visualParameter(monitorOwner, toneParameterId(monitorSlot, "CrossoverLow"), 250);
         const double high = visualParameter(monitorOwner, toneParameterId(monitorSlot, "CrossoverHigh"), 4000);
@@ -435,98 +430,53 @@ public:
         g.drawText(enabled ? juce::String(names[size_t(slopeChoice)]) + (linearPhase ? " | Linear-phase FIR" : " | Legacy IIR")
                            : juce::String("BYPASS | One full-band output"), bounds.removeFromTop(16), juce::Justification::centredLeft);
         auto axes = bounds.removeFromTop(14);
-        g.drawText("Response dB", axes.removeFromLeft(100), juce::Justification::centredLeft);
+
         g.drawText(enabled ? "Band FFT dBFS" : "Full FFT dBFS", axes, juce::Justification::centredRight);
-        constexpr int meterSectionHeight = 17 + 16 + 3 * 20 + 16;
-        const int plotHeight = juce::jlimit(0, 106, bounds.getHeight() - meterSectionHeight);
-        auto area = bounds.removeFromTop(plotHeight).toFloat().withTrimmedLeft(27).withTrimmedRight(30);
-        if (available) {
-            juce::Graphics::ScopedSaveState clip(g);
-            g.reduceClipRegion(area.toNearestInt());
-            for (int band = 0; band < meterCount; ++band)
-                paintSpectrumTrace(g, area, enabled ? bandSpectrum(size_t(band)) : outputSpectrum(), colour(band), 0.65f);
-        }
+        bounds.removeFromTop(6); // Leave room for the top tick labels on both axes.
+        constexpr int footerHeight = 17 + 16;
+        auto area = bounds.removeFromTop(juce::jmax(0, bounds.getHeight() - footerHeight))
+                          .toFloat().withTrimmedRight(30);
+        if (area.getWidth() <= 4 || area.isEmpty()) return;
+        const auto frequencyX = [&](double hz) {
+            return area.getX() + area.getWidth() * float(std::log(hz / 20) / std::log(1000.0));
+        };
         paintSpectrumScale(g, area);
-        for (int db : {0, -12, -24, -36, -48}) {
-            const auto y = area.getY() - float(db) * area.getHeight() / 48;
-            g.setColour(juce::Colour(0xff819398).withAlpha(0.17f)); g.drawHorizontalLine(int(y), area.getX(), area.getRight());
-            g.setColour(juce::Colour(0xffa8b3bb)); g.drawText(juce::String(db), 0, int(y) - 6, 30, 12, juce::Justification::centredRight);
+        g.setColour(juce::Colour(0xff819398).withAlpha(0.17f));
+        for (int db : {0, -24, -48, -72, -96}) {
+            const auto y = area.getBottom() - area.getHeight() * float(db + 96) / 96;
+            g.drawHorizontalLine(int(y), area.getX(), area.getRight());
         }
         for (float hz : {100.0f, 1000.0f, 10000.0f}) {
-            const float x = area.getX() + area.getWidth() * std::log(hz / 20) / std::log(1000.0f);
+            const float x = frequencyX(hz);
             g.setColour(juce::Colour(0xff819398).withAlpha(0.17f)); g.drawVerticalLine(int(x), area.getY(), area.getBottom());
             g.setColour(juce::Colour(0xffa8b3bb)); g.drawText(hz < 1000 ? "100" : hz < 10000 ? "1k" : "10k", int(x) - 15, int(area.getBottom()), 30, 13, juce::Justification::centred);
         }
-        std::array<juce::Path, 3> curves;
-        if (enabled) {
-            updateResponsePlot(rate, low, high, count, slopeChoice, linearPhase);
-            for (size_t i = 0; i < responsePointCount; ++i) {
-                const auto& magnitudes = responsePlot[i];
-                const float x = area.getX() + area.getWidth() * float(i) / float(responsePlot.size() - 1);
-                for (int band = 0; band < count; ++band) {
-                    const double db = 20 * std::log10(std::max(1.0e-12, magnitudes[size_t(band)]));
-                    const float y = area.getY() - float(juce::jlimit(-48.0, 0.0, db)) * area.getHeight() / 48;
-                    auto& p = curves[size_t(band)];
-                    if (i == 0) p.startNewSubPath(x, y); else p.lineTo(x, y);
-                }
-            }
-        } else {
-            const float end = float(std::log(std::min(rate * 0.5, 20000.0) / 20) / std::log(1000.0));
-            curves[0].startNewSubPath(area.getX(), area.getY());
-            curves[0].lineTo(area.getX() + area.getWidth() * end, area.getY());
+
+        if (available) {
+            juce::Graphics::ScopedSaveState clip(g);
+            g.reduceClipRegion(area.toNearestInt());
+            for (int band = 0; band < outputCount; ++band)
+                paintSpectrumTrace(g, area, enabled ? bandSpectrum(size_t(band)) : outputSpectrum(), colour(band), 0.85f);
         }
-        g.setColour(visualPalette(*this, neon).inset.withAlpha(0.9f));
-        for (int band = 0; band < meterCount; ++band)
-            g.strokePath(curves[size_t(band)], juce::PathStrokeType(3.6f));
-        for (int band = 0; band < meterCount; ++band) {
-            g.setColour(colour(band));
-            g.strokePath(curves[size_t(band)], juce::PathStrokeType(1.8f));
+        if (enabled) {
+            const auto cutoff = linearPhase ? Multiband::cutoff : LegacyMultiband::cutoff;
+            const double lower = cutoff(low, rate, 250);
+            const double upper = std::max(lower, cutoff(high, rate, 4000));
+            const auto marker = [&](double hz, int band, float offset) {
+                const float x = std::clamp(frequencyX(hz), area.getX() + 2, area.getRight() - 2) + offset;
+                g.setColour(crossoverColour(band));
+                g.drawLine(x, area.getY(), x, area.getBottom(), 1.6f);
+            };
+            const bool coincident = count == 3 && frequencyX(upper) - frequencyX(lower) < 1.6f;
+            marker(lower, 0, coincident ? -.8f : 0.f);
+            if (count == 3) marker(upper, 2, coincident ? .8f : 0.f);
         }
         bounds.removeFromTop(17);
         g.setColour(juce::Colour(0xffa8b3bb));
-        g.drawText("Pre-FX stereo RMS | -60 ... 0 dBFS", bounds.removeFromTop(16), juce::Justification::centredLeft);
-        for (int band = 0; band < meterCount; ++band) {
-            auto row = bounds.removeFromTop(20);
-            const auto label = !enabled ? "Full" : band == 0 ? "Low" : band == count - 1 ? "High" : "Mid";
-            g.setColour(colour(band));
-            g.drawText(label, row.removeFromLeft(35), juce::Justification::centredLeft);
-            const float rms = available ? frame.bandRms[size_t(band)] * opacity : 0;
-            const float db = std::isfinite(rms) && rms > 0 ? 20 * std::log10(rms) : -100;
-            const float measuredDb = available && frame.bandRms[size_t(band)] > 0
-                ? 20 * std::log10(frame.bandRms[size_t(band)]) : -100;
-            g.drawText(available && !isStreamStalled() ? (measuredDb < -99 ? "-inf" : juce::String(measuredDb, 1)) : "--", row.removeFromRight(42), juce::Justification::centredRight);
-            auto bar = row.reduced(2, 6).toFloat();
-            g.setColour(juce::Colour(0xff819398).withAlpha(0.15f)); g.fillRect(bar);
-            g.setColour(db > 0 ? juce::Colour(0xffee8b82) : colour(band));
-            g.fillRect(bar.withWidth(bar.getWidth() * juce::jlimit(0.0f, 1.0f, (db + 60) / 60)));
-        }
-        g.setColour(juce::Colour(0xffa8b3bb));
-        g.drawText(!available ? "No matching capture | Response only"
+        g.drawText(!available ? "No live spectrum"
                                : isStreamStalled() ? "No new frames | Fading last capture"
-                               : "Solid: response | Thin: pre-FX FFT", bounds.removeFromTop(16), juce::Justification::centredLeft);
+                               : "Live spectra | Pre-FX", bounds.removeFromTop(16), juce::Justification::centredLeft);
     }
-
-private:
-    void updateResponsePlot(double rate, double low, double high, int count, int slopeChoice, bool linearPhase) {
-        const auto key = std::tuple{rate, low, high, count, slopeChoice, linearPhase};
-        if (key == responsePlotKey) return;
-
-        std::optional<Multiband::Response> firResponse;
-        if (linearPhase) firResponse.emplace(rate, low, high, count, slopeChoice);
-        responsePointCount = 0;
-        for (size_t i = 0; i < responsePlot.size(); ++i) {
-            const double hz = 20 * std::pow(1000.0, double(i) / double(responsePlot.size() - 1));
-            if (hz > rate * 0.5) break;
-            responsePlot[i] = firResponse ? firResponse->magnitudes(hz)
-                                          : LegacyMultiband::responseMagnitudes(hz, rate, low, high, count, slopeChoice);
-            ++responsePointCount;
-        }
-        responsePlotKey = key;
-    }
-
-    std::tuple<double, double, double, int, int, bool> responsePlotKey{};
-    std::array<std::array<double, 3>, 300> responsePlot{};
-    size_t responsePointCount = 0;
 };
 
 } // namespace vocalstack::toneui

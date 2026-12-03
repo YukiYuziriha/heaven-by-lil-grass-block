@@ -29,7 +29,7 @@ struct Fixture {
     std::unique_ptr<Processor> ownerStorage = std::make_unique<Processor>();
     Processor& owner = *ownerStorage;
     std::unique_ptr<vocalstack::RoutingPanel> panel;
-    explicit Fixture(const Graph& graph, bool neon) {
+    explicit Fixture(const Graph& graph, bool neon, bool fitNativeDisplay = false) {
         owner.setFlash(neon);
         juce::String error;
         expect(owner.setRoutingGraph(graph, error), "Polishing fixture rejected: " + error);
@@ -53,6 +53,8 @@ struct Fixture {
         owner.setRoutingLayout(layout);
         panel = std::make_unique<vocalstack::RoutingPanel>(owner);
         vocalstack::guiTestDisplay::enumerate();
+        if (fitNativeDisplay)
+            panel->setSize(std::min(panel->getWidth(), vocalstack::guiTestDisplay::selected().userArea.getWidth()), panel->getHeight());
         vocalstack::guiTestDisplay::attach(*panel);
     }
     juce::Component& canvas() { return *panel->getChildComponent(0); }

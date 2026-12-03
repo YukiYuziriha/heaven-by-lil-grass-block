@@ -7,7 +7,9 @@
 #include "ToneEqGraph.h"
 #include "SpatialEqResponse.h"
 #include "Waveshaper.h"
+#include <limits>
 #include <memory>
+#include <optional>
 #include <tuple>
 #include <vector>
 
@@ -41,9 +43,101 @@ public:
         slider.updateText();
     }
     void setLinear(bool linear) { knob.setLinear(linear); }
+    void usePointerOnlyBar() { knob.usePointerOnlyBar(); }
     void resized() override { knob.setBounds(getLocalBounds()); }
     void setNeon(bool neon) { knob.setNeon(neon); }
     ModulationSlider& slider;
+};
+
+class CrossoverShift final : public juce::Component, public juce::SettableTooltipClient {
+public:
+    CrossoverShift(Processor& owner, size_t slot) {
+        setName("Shift both crossovers");
+        setComponentID("fx" + juce::String(int(slot)) + "CrossoverShift");
+        setTooltip("Drag left or right to shift both cutoffs by the same musical interval. "
+                   "The pointer recentres on release without resetting the cutoffs. Shift-drag for fine adjustment.");
+        const std::array fields{"CrossoverLow", "CrossoverHigh"};
+        for (size_t i = 0; i < targets.size(); ++i) {
+            auto& target = targets[i];
+            target.parameter = owner.parameters.getParameter(toneParameterId(slot, fields[i]));
+            if (target.parameter)
+                target.attachment = std::make_unique<juce::ParameterAttachment>(*target.parameter, [](float) {});
+        }
+        setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+    }
+    ~CrossoverShift() override { finishDrag(); }
+
+    void paint(juce::Graphics& g) override {
+        const auto palette = themePalette(*this);
+        auto area = getLocalBounds();
+        g.setColour(palette.text);
+        g.setFont(themeFont(*this, fxui::controlFontSize));
+        g.drawText(getName(), area.removeFromTop(22), juce::Justification::centred);
+        const auto track = ParameterKnob::Style::texturedBarBounds(area.reduced(4, 0).toFloat()).toNearestInt();
+        g.setColour(palette.inset); g.fillRect(track);
+        g.setColour(palette.border); g.drawRect(track, 1);
+        const auto thumb = float(track.getX()) + float(track.getWidth()) * (.5f + .5f * deflection);
+        g.setColour(palette.text);
+        g.fillRect(thumb - 1.5f, float(track.getY()), 3.f, float(track.getHeight()));
+    }
+    void mouseDown(const juce::MouseEvent& e) override {
+        if (dragging || !e.mods.isLeftButtonDown() || e.mods.isPopupMenu()
+            || !targets[0].attachment || !targets[1].attachment) return;
+        minShift = -std::numeric_limits<double>::infinity();
+        maxShift = std::numeric_limits<double>::infinity();
+        for (auto& target : targets) {
+            target.start = target.parameter->convertFrom0to1(target.parameter->getValue());
+            const auto& range = target.parameter->getNormalisableRange();
+            minShift = std::max(minShift, std::log2(double(range.start) / target.start));
+            maxShift = std::min(maxShift, std::log2(double(range.end) / target.start));
+        }
+        dragging = true;
+        lastX = e.position.x;
+        octaves = 0;
+        for (auto& target : targets) target.attachment->beginGesture();
+    }
+    void mouseDrag(const juce::MouseEvent& e) override {
+        if (!dragging) return;
+        if (!unboundedSource && e.source.isMouse() && e.source.isDragging()) {
+            unboundedSource = e.source;
+            unboundedSource->enableUnboundedMouseMovement(true, false);
+        }
+        const auto dx = e.position.x - lastX;
+        lastX = e.position.x;
+        const double next = std::clamp(octaves + double(dx) * (e.mods.isShiftDown() ? .001 : .01), minShift, maxShift);
+        if (next == octaves) return;
+        octaves = next;
+        const auto ratio = std::exp2(octaves);
+        for (auto& target : targets) target.attachment->setValueAsPartOfGesture(float(target.start * ratio));
+        deflection = std::clamp(float(octaves) * .5f, -.96f, .96f);
+        repaint();
+    }
+    void mouseUp(const juce::MouseEvent&) override { finishDrag(); }
+    void visibilityChanged() override { if (!isShowing()) finishDrag(); }
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
+        forwardPassiveWheel(*this, e, wheel);
+    }
+
+private:
+    void finishDrag() {
+        if (!dragging) return;
+        dragging = false;
+        if (unboundedSource) unboundedSource->enableUnboundedMouseMovement(false);
+        unboundedSource.reset();
+        for (auto& target : targets) target.attachment->endGesture();
+        deflection = 0;
+        repaint();
+    }
+    struct Target {
+        juce::RangedAudioParameter* parameter = nullptr;
+        std::unique_ptr<juce::ParameterAttachment> attachment;
+        double start = 0;
+    };
+    std::array<Target, 2> targets;
+    std::optional<juce::MouseInputSource> unboundedSource;
+    bool dragging = false;
+    float lastX = 0, deflection = 0;
+    double minShift = 0, maxShift = 0, octaves = 0;
 };
 } // namespace toneui
 
@@ -116,6 +210,16 @@ public:
     void setInspectorLayout(bool enabled) { inspectorLayout = enabled;
         if (isSpatialEq()) expand.setVisible(enabled && !expandedView);
         resized(); }
+    void useRackBandCount(std::function<void(int)> edit) {
+        modeAttachment.reset();
+        rackBandCount = std::move(edit);
+        mode.onChange = [this] {
+            if (rackBandCount && mode.getSelectedId() > 0) rackBandCount(mode.getSelectedId() + 1);
+            updateBands();
+        };
+        updateBands();
+    }
+    void setRackBandCountEditable(bool editable) { mode.setEnabled(editable); }
     int preferredContentHeight(int width) const {
         const auto [knobWidth, knobHeight] = knobCell();
         const int mixSpace = mix ? fxui::mixHeight + 6 : 0;
@@ -128,24 +232,24 @@ public:
                 - (layout.choicesAtRight ? 2 * spatialChoiceRow : 0)
                 + (layout.knobsAtRight ? 0 : rowHeight) + (spatialDynamicsVisible ? rowHeight : 0);
         }
+        if (type == NodeType::crossover)
+            return width >= 620 ? (rackBandCount ? 292 : 365) : preferredHeight;
         if (width >= 620) {
             // Reserve the scrollbar before measuring so the breakpoint cannot oscillate.
             const int inner = juce::jmax(1, width - contentViewport.getScrollBarThickness() - 16);
             const int controlWidth = inner - inner * 44 / 100 - 6;
             const int columns = juce::jmax(1, (controlWidth + knobGap) / (knobWidth + knobGap));
-            const int count = isEq() ? 5 : isWave() ? 3 : 2;
+            const int count = isEq() ? 5 : 3;
             const int gridHeight = ((count + columns - 1) / columns) * (knobHeight + knobGap);
-            const int minimumHeight = type == NodeType::crossover ? 365 : 280;
-            return juce::jmax(minimumHeight, (isEq() ? 158 : isWave() ? 148 : 83) + gridHeight) + mixSpace;
+            return juce::jmax(280, (isEq() ? 158 : 148) + gridHeight) + mixSpace;
         }
         const int inner = juce::jmax(1, width - 16);
         const int columns = juce::jmax(1, (inner + knobGap) / (knobWidth + knobGap));
-        const int count = isEq() ? 5 : isWave() ? 3 : 2;
+        const int count = isEq() ? 5 : 3;
         const int gridHeight = ((count + columns - 1) / columns) * (knobHeight + knobGap);
         // Match the fixed rows in layoutContent; short inspectors scroll without shrinking plots.
         const bool compact = width < compactWidth;
-        const int fixedHeight = isEq() ? (compact ? 445 : 485)
-                                      : isWave() ? (compact ? 404 : 464) : (compact ? 380 : 410);
+        const int fixedHeight = isEq() ? (compact ? 445 : 485) : (compact ? 404 : 464);
         return juce::jmax(preferredHeight, fixedHeight + gridHeight + mixSpace);
     }
     void setNeon(bool enabled) {
@@ -389,7 +493,14 @@ private:
                 quality.setBounds(area.removeFromTop(29));
                 area.removeFromTop(2);
             }
-            knobGrid();
+            if (crossoverSlopeAttachment) {
+                constexpr int cutoffRowHeight = 58, cutoffRowGap = 4;
+                for (auto& control : controls) {
+                    control->setBounds(area.removeFromTop(cutoffRowHeight));
+                    area.removeFromTop(cutoffRowGap);
+                }
+                if (crossoverShift) crossoverShift->setBounds(area.removeFromTop(cutoffRowHeight));
+            } else knobGrid();
 
         }
         area.removeFromTop(6);
@@ -797,6 +908,9 @@ private:
             owner.parameters, crossoverSlopeParameterId(slot), slope);
         addControl("CrossoverLow", "Low crossover", "Hz");
         addControl("CrossoverHigh", "High crossover", "Hz");
+        for (auto& control : controls) control->usePointerOnlyBar();
+        crossoverShift = std::make_unique<toneui::CrossoverShift>(owner, slot);
+        content.addAndMakeVisible(*crossoverShift);
         controls[0]->slider.setTooltip("Low / High transition with two bands; Low / Mid transition with three bands.");
         controls[1]->slider.setTooltip("Mid / High transition with three bands. Keep above the low crossover.");
         updateBands();
@@ -937,6 +1051,7 @@ private:
         }
         const auto* count = owner.parameters.getParameter(toneParameterId(slot, "BandCount"));
         const bool three = count != nullptr && count->getValue() >= 0.5f;
+        if (rackBandCount) mode.setSelectedId(three ? 2 : 1, juce::dontSendNotification);
         if (controls.size() >= 2) controls[1]->setEnabled(three);
         const auto low = toneui::value(owner, toneParameterId(slot, "CrossoverLow"), 250);
         const auto high = toneui::value(owner, toneParameterId(slot, "CrossoverHigh"), 4000);
@@ -986,9 +1101,11 @@ private:
     juce::TextButton expand, remove, linearPhase;
     bool crossoverActiveLinearPhase = false;
     juce::String crossoverModeError;
+    std::function<void(int)> rackBandCount;
         modulationui::Button bandOn, adaptive, raw, levelMatch;
     std::array<juce::TextButton, 8> bandButtons;
     std::vector<std::unique_ptr<toneui::Control>> controls, bandControls, dynamicControls;
+    std::unique_ptr<toneui::CrossoverShift> crossoverShift;
     struct SpatialCurve {
         SpatialEqResponse::Revision revision = 0;
         std::tuple<SpatialEqShape, double, float, float, int> key{};
