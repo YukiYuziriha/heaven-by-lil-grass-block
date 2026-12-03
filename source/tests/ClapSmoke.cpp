@@ -227,13 +227,20 @@ void checkHostControls(const clap_plugin_factory_t& factory) {
             expect(name == info.name && info.default_value == info.min_value && (info.flags & CLAP_PARAM_IS_STEPPED) == 0,
                    "3D EQ Depth name, default, or continuous automation changed");
         }
-        if (i >= 3914) {
+        if (i >= 3914 && i < 4064) {
             constexpr std::array<std::string_view, 10> fields{"Target", "Average", "Response", "Tolerance", "Amount",
                 "Max Boost", "Max Cut", "Manual Activity", "Activity Threshold", "Output Trim"};
             const auto offset = i - 3914;
             const auto expected = "FX " + std::to_string(1 + offset / fields.size()) + " Auto Level "
                 + std::string(fields[offset % fields.size()]);
             expect(expected == info.name, ("Auto Level append order mismatch: " + expected).c_str());
+        }
+        if (i >= 4064) {
+            const auto expected = "FX " + std::to_string(1 + i - 4064) + " Multiband Transition";
+            char text[32]{};
+            expect(expected == info.name && info.default_value == info.min_value
+                && params.value_to_text(instance.plugin, info.id, info.default_value, text, sizeof(text))
+                && std::string_view(text) == "Wide", "Multiband append order or default changed");
         }
         if (i >= 11 && i < 43) {
             constexpr std::array<std::string_view, 8> fields{"Active", "Gain", "Pan", "Delay", "Detune", "Formant", "Depth", "Rate"};
@@ -891,8 +898,9 @@ void checkRestartExchange(const clap_plugin_factory_t& factory, clap_id configur
 int main(int argc, char** argv) {
     const bool restartOnly = argc == 3 && std::string_view(argv[2]) == "--restart-only";
     const bool offsetsOnly = argc == 3 && std::string_view(argv[2]) == "--spatial-eq-offsets";
-    if (argc != 2 && !restartOnly && !offsetsOnly) {
-        std::cerr << "Usage: vocalstack_clap_smoke <plugin.clap> [--restart-only | --spatial-eq-offsets]\n";
+    const bool controlsOnly = argc == 3 && std::string_view(argv[2]) == "--host-controls";
+    if (argc != 2 && !restartOnly && !offsetsOnly && !controlsOnly) {
+        std::cerr << "Usage: vocalstack_clap_smoke <plugin.clap> [--restart-only | --spatial-eq-offsets | --host-controls]\n";
         return 2;
     }
     try {
@@ -905,6 +913,7 @@ int main(int argc, char** argv) {
                    && std::string_view(descriptor->version) == VOCALSTACK_EXPECTED_VERSION,
                "CLAP descriptor version does not match the source release");
         std::cout << "CLAP version " << descriptor->version << " verified\n";
+        if (controlsOnly) { checkHostControls(*factory); checkState(*factory); return 0; }
         if (!restartOnly) checkSpatialEqOffsets(*factory);
         if (offsetsOnly) return 0;
         if (!restartOnly) {
