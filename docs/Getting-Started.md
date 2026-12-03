@@ -98,6 +98,17 @@ Switching the Stack/Routing view does not itself change sound.
 - A branched or auxiliary path can make rack topology controls read-only. Use
   Routing to edit those wires/nodes; the rack will not flatten your graph.
 
+### Multiband
+
+Choose two or three bands, then set the crossover frequencies and **Slope**.
+**24 dB/oct** is the original setting; **48** and **96 dB/oct** make the
+boundaries steeper. The colored spectra show what each split output carries
+before any effects on that branch. The solid curves show the filter response.
+
+If you recombine all the untouched bands, the settled magnitude response is
+flat, but the crossover changes phase. It will not null against the original
+dry signal and can color a blend with a separate dry path.
+
 ### Vocal Glitch
 
 Add **Vocal Glitch** from **+ FX** or Routing. With the vocal playing, hit **Grab**

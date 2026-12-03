@@ -42,7 +42,7 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
         std::array<float, spatialEqSlopeParameterCount> spatialEqSlopeValues{};
         std::array<float, spatialEqDynamicParameterCount> spatialEqDynamicValues{};
                 std::array<std::array<float, 2>, 15> waveValues{};
-                        std::array<float, 15> qualityValues{}, levelMatchValues{};
+                        std::array<float, 15> qualityValues{}, levelMatchValues{}, crossoverSlopeValues{};
         std::array<std::array<float, creativeParameterCount>, 15> creativeValues{};
         static_assert(utilityParameterCount <= 64);
         std::array<std::bitset<creativeParameterCount>, 15> creativeUndoMasks{};
@@ -1816,6 +1816,8 @@ private:
             for (size_t field = 0; field < utilityParameterCount; ++field)
                 if (const auto* p = owner.parameters.getRawParameterValue(utilityParameterId(slot, field)))
                     result.utilityValues[slot - 1][field] = p->load();
+        for (size_t slot = 1; slot < 16; ++slot)
+            result.crossoverSlopeValues[slot - 1] = owner.values[crossoverSlopeParameterStart + slot - 1]->load();
         for (const auto& node : result.graph.nodes) if (node.type == NodeType::spatialEq) {
             const auto slot = size_t(routingFxSlot(node.id));
             const auto first = spatialEqParameterIndex(slot, 0, 0);
@@ -1941,6 +1943,8 @@ private:
                                                 setParameter(utilityParameterId(slot, field), s.utilityValues[slot - 1][field]);
             }
             if (slot > 0 && lifecycleChange) {
+                if (after && after->type == NodeType::crossover)
+                    setParameter(crossoverSlopeParameterId(slot), s.crossoverSlopeValues[slot - 1]);
                 if (after && after->type == NodeType::spatialEq) {
                     const auto first = spatialEqParameterIndex(slot, 0, 0);
                     for (size_t field = 0; field < spatialEqParametersPerSlot; ++field)

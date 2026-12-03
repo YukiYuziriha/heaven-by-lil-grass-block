@@ -103,6 +103,7 @@ struct RoutingNode {
     bool monoAudition = false;
     std::uint32_t wetOwner = 0; // Pocket scope (0 = main); processed before the owner's local Mix.
     SpatialEqSettings spatialEq;
+    int crossoverSlope = 0;
 };
 inline constexpr bool routingUsesInput(const RoutingNode& node, int pin) noexcept {
     return node.enabled || !routingInput(node.type, pin).auxiliary;
@@ -190,6 +191,7 @@ struct FxSettings {
     SpectralMorphSettings spectralMorph;
     bool monoAudition = false;
     SpatialEqSettings spatialEq;
+    int crossoverSlope = 0;
 };
 
 // Stable processor automation identities. Unmapped standalone machines keep
@@ -668,7 +670,7 @@ private:
                     break;
                 }
                 const auto bands = step.fx->crossover.process(in.audio.left, in.audio.right,
-                    fx.bandCount, fx.crossoverLow, fx.crossoverHigh);
+                    fx.bandCount, fx.crossoverLow, fx.crossoverHigh, fx.crossoverSlope);
                 const int slot = routingFxSlot(n.id);
                 float trim = 1.f;
                 if (slot >= 0 && (controls.volumeMatchEnabled[size_t(slot)] || matches[size_t(slot)].isRamping())) {
@@ -1213,6 +1215,7 @@ private:
         FxSettings fx{n.enabled, n.mix, n.motion};
         fx.waveshaper = n.waveshaper; fx.eq = n.eq; fx.creative = n.creative; fx.utility = n.utility; fx.spectralMorph = n.spectralMorph; fx.monoAudition = n.monoAudition;
         fx.bandCount = n.bandCount; fx.crossoverLow = n.crossoverLow; fx.crossoverHigh = n.crossoverHigh;
+        fx.crossoverSlope = n.crossoverSlope;
         fx.spatialEq = n.spatialEq;
         return fx;
     }
@@ -1337,7 +1340,8 @@ private:
             case NodeType::crossover:
                 if ((n.bandCount != 2 && n.bandCount != 3) || !std::isfinite(n.crossoverLow)
                     || !std::isfinite(n.crossoverHigh) || n.crossoverLow < 10
-                    || n.crossoverHigh < n.crossoverLow) return {false, "invalid crossover controls"};
+                    || n.crossoverHigh < n.crossoverLow || n.crossoverSlope < 0 || n.crossoverSlope > 2)
+                    return {false, "invalid crossover controls"};
                 [[fallthrough]];
             case NodeType::waveshaper:
                 if (n.waveshaper.shape < 0 || n.waveshaper.shape >= int(Waveshaper::shapeNames.size())

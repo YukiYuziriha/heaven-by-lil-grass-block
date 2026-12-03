@@ -410,6 +410,9 @@ State::ParameterLayout Processor::makeParameters() {
             const auto& d = utilityParameters[p];
             appendDescriptor(utilityParameterId(slot, p), "FX " + juce::String(int(slot)) + " Auto Level " + d.label, d, 4);
         }
+    for (size_t slot = 1; slot < 16; ++slot)
+        layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{crossoverSlopeParameterId(slot), 5},
+            "FX " + juce::String(int(slot)) + " Multiband Slope", juce::StringArray{"24 dB/oct", "48 dB/oct", "96 dB/oct"}, 0));
     return layout;
 }
 
@@ -450,6 +453,7 @@ Settings Processor::settingsFromValues(const std::array<float, parameterIds.size
         processorRouting::applyToneSettings(result.fxSettings[slot], [&](size_t field) {
             return value(toneParameterIndex(slot, field));
         });
+        result.fxSettings[slot].crossoverSlope = int(value(crossoverSlopeParameterStart + slot - 1));
         auto& spatialBands = result.fxSettings[slot].spatialEq.bands;
         for (size_t band = 0; band < spatialBands.size(); ++band) {
             processorRouting::SpatialEqValues v{};
@@ -1109,7 +1113,13 @@ bool Processor::restoreState(const juce::XmlElement& xml) {
                     if (isUtilityEffect(node.type) && node.type != NodeType::autoLevel && processorRouting::fxSlot(node.id) == int(slot))
                         initial = node.utility.values[field];
             }
-            if (i >= autoLevelParameterStart) {
+            if (i >= crossoverSlopeParameterStart) {
+                const auto slot = 1 + i - crossoverSlopeParameterStart;
+                for (const auto& node : active.nodes)
+                    if (node.type == NodeType::crossover && routingFxSlot(node.id) == int(slot))
+                        initial = float(node.crossoverSlope);
+            }
+            if (i >= autoLevelParameterStart && i < crossoverSlopeParameterStart) {
                 const auto offset = i - autoLevelParameterStart;
                 const size_t slot = 1 + offset / autoLevelParameterCount;
                 const size_t field = legacyUtilityParameterCount + offset % autoLevelParameterCount;
@@ -1447,6 +1457,10 @@ Graph Processor::qualitySnapshot(Graph graph) const {
                     node.utility.values[p] = values[utilityParameterIndex(size_t(slot), p)]->load(std::memory_order_relaxed);
             }
         }
+        if (node.type == NodeType::crossover) {
+            const int slot = routingFxSlot(node.id);
+            if (slot > 0) node.crossoverSlope = int(values[crossoverSlopeParameterStart + size_t(slot - 1)]->load(std::memory_order_relaxed));
+        }
         if (node.type != NodeType::waveshaper) continue;
         const int slot = processorRouting::fxSlot(node.id);
         if (slot > 0 && slot < 16) {
@@ -1668,6 +1682,8 @@ bool Processor::setRoutingGraphImpl(const Graph& graph, juce::String& error, con
                         if (old == previous.nodes.end() || node.utility.values[p] != old->utility.values[p])
                             setParameterValue(parameterIds[utilityParameterIndex(slot, p)], node.utility.values[p]);
                 }
+                if (slot > 0 && node.type == NodeType::crossover && old == previous.nodes.end())
+                    setParameterValue(crossoverSlopeParameterId(slot), float(node.crossoverSlope));
                 if (slot > 0 && node.type == NodeType::spatialEq) {
                     for (size_t band = 0; band < node.spatialEq.bands.size(); ++band) {
                         const auto next = processorRouting::spatialEqBandValues(node.spatialEq.bands[band]);
@@ -1852,6 +1868,7 @@ bool Processor::setModulationState(const ModulationState& state, juce::String& e
         for (size_t i = 0; i < plan.modulatorCount; ++i) if (plan.modulators[i].id == a.modulatorId) source = i;
         for (size_t i = 0; i < parameterIds.size(); ++i) if (a.targetParameterId == parameterIds[i]) target = i;
         if (source == plan.modulatorCount || target == parameterIds.size()) return fail("Unknown modulation source or parameter ID");
+        if (target >= crossoverSlopeParameterStart) return fail("Multiband slope is host automation only, not a modulation target");
         if (target >= fxVolumeMatchParameterStart) return fail("Match switches are host automation only, not modulation targets");
         if (target >= spatialEqParameterStart) return fail("3D EQ controls are host automation only, not modulation targets");
         if (target >= sidechainBlendParameterIndex) return fail("Sidechain controls are host automation only, not modulation targets");

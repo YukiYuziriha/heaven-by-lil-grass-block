@@ -102,6 +102,7 @@ public:
         modeAttachment.reset();
         spatialShapeAttachment.reset();
         spatialSlopeAttachment.reset();
+        crossoverSlopeAttachment.reset();
         spatialDynamicModeAttachment.reset();
         qualityAttachment.reset();
         enabledAttachment.reset();
@@ -348,13 +349,14 @@ private:
             adaptive.setBounds(area.removeFromTop(25).withWidth(64));
         } else {
             if (mode.getNumItems() > 0) {
-                if (wide) {
-                    mode.setBounds(plotArea.removeFromTop(29));
-                    plotArea.removeFromTop(4);
-                } else {
-                    mode.setBounds(area.removeFromTop(29));
-                    area.removeFromTop(6);
+                auto& lane = wide ? plotArea : area;
+                auto choices = lane.removeFromTop(29);
+                if (crossoverSlopeAttachment) {
+                    slope.setBounds(choices.removeFromRight(juce::jmax(84, choices.getWidth() * 2 / 5)));
+                    choices.removeFromRight(4);
                 }
+                mode.setBounds(choices);
+                lane.removeFromTop(wide ? 4 : 6);
             }
             if (visual) {
                 if (wide) {
@@ -753,11 +755,20 @@ private:
     void setupBands() {
         visual = std::make_unique<toneui::CrossoverVisual>(owner, slot);
         content.addAndMakeVisible(*visual);
-        mode.addItem("2 bands | Low / High", 1);
-        mode.addItem("3 bands | Low / Mid / High", 2);
+        mode.addItem("2 bands", 1);
+        mode.addItem("3 bands", 2);
         mode.setName("Number of crossover bands");
         mode.setTooltip("Select two or three audio branches; inactive Mid wiring/settings are retained");
         attachMode(toneParameterId(slot, "BandCount"));
+        slope.addItem("24 dB/oct", 1);
+        slope.addItem("48 dB/oct", 2);
+        slope.addItem("96 dB/oct", 3);
+        slope.setName("Multiband crossover slope");
+        slope.setTooltip("Steeper crossovers separate bands more sharply. They change phase even when the bands are recombined without effects.");
+        slope.setComponentID(crossoverSlopeParameterId(slot));
+        content.addAndMakeVisible(slope);
+        crossoverSlopeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+            owner.parameters, crossoverSlopeParameterId(slot), slope);
         addControl("CrossoverLow", "Low crossover", "Hz");
         addControl("CrossoverHigh", "High crossover", "Hz");
         controls[0]->slider.setTooltip("Low / High boundary in 2-band mode; Low / Mid boundary in 3-band mode");
@@ -888,8 +899,8 @@ private:
         const auto low = toneui::value(owner, toneParameterId(slot, "CrossoverLow"), 250);
         const auto high = toneui::value(owner, toneParameterId(slot, "CrossoverHigh"), 4000);
         hint.setText(three
-            ? "Low / Mid / High: route branches to FX, then recombine. LR4 sum has unity magnitude, not dry phase. Curves show settled requests."
-            : "Low / High: high crossover and Mid wiring are dormant, not erased. LR4 sum has unity magnitude, not dry phase.", juce::dontSendNotification);
+            ? "Low / Mid / High: route branches to FX, then recombine. The sum has unity magnitude, not dry phase."
+            : "Low / High: Mid wiring and the high crossover are retained. The sum has unity magnitude, not dry phase.", juce::dontSendNotification);
         if (toneui::value(owner, fxParameterId(slot, "On"), 1) < 0.5f) {
             hint.setText("BYPASSED: one full-band output, not a split. Dormant crossover settings and branch wiring are retained.", juce::dontSendNotification);
         } else if (three && low >= high)
@@ -955,7 +966,7 @@ private:
     std::unique_ptr<SpatialEqResponse> spatialResponse;
     std::unique_ptr<toneui::EqGraph> graph;
     std::unique_ptr<toneui::FxMonitorView> visual;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeAttachment, qualityAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeAttachment, qualityAttachment, crossoverSlopeAttachment;
     std::unique_ptr<juce::ParameterAttachment> spatialShapeAttachment, spatialSlopeAttachment, spatialDynamicModeAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> enabledAttachment, adaptiveAttachment, rawAttachment, levelMatchAttachment;
     std::unique_ptr<ExpandedWindow> expanded;

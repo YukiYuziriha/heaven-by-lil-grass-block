@@ -227,6 +227,8 @@ void bandPorts() {
                     for (size_t band = 0; band < 3; ++band) {
                         sum += expected[band][ch];
                         power[band] += double(expected[band][ch]) * expected[band][ch] * .5;
+                        if (int(band) < frame.bandCount)
+                            near(frame.bandSamples[band][ch][j], expected[band][ch], "spectrum window is not the actual band port");
                     }
                     near(frame.output[ch][j], sum, "crossover post is not actual port sum");
                 }

@@ -61,7 +61,7 @@ public:
     void clear() { db.fill(-96); }
     void decay(float amount) { for (auto& v : db) v = std::max(-96.0f, v - amount); }
     void copyLevelsFrom(const FxSpectrum& other) { db = other.db; }
-    void update(const std::array<std::array<float, size>, 2>& samples) {
+    void update(const FxMonitorFrame::StereoWindow& samples) {
         static const auto window = [] {
             std::array<double, size> result{};
             for (size_t i = 0; i < size; ++i)
@@ -74,6 +74,7 @@ public:
             return sum;
         }();
         std::array<double, bins> power{};
+        std::array<std::complex<double>, size> work;
         for (size_t ch = 0; ch < 2; ++ch) {
             for (size_t i = 0; i < size; ++i) {
                 const double w = window[i];
@@ -129,7 +130,6 @@ public:
     const std::array<float, bins>& levelsDbFS() const { return db; }
 private:
     std::array<float, bins> db{};
-    std::array<std::complex<double>, size> work{};
 };
 
 // Intersect every ancestor, not just isShowing(): a showing child can be
@@ -150,14 +150,24 @@ inline bool monitorIntersectsAncestors(const juce::Component& component) {
 // published sequence once; weak ownership expires with the last spectrum view.
 struct SharedFxSpectrum {
     FxSpectrum input, output;
+    std::array<FxSpectrum, 3> bands;
+    int bandCount = 0;
     uint64_t sequence = 0, epoch = 0, analyses = 0;
     uint32_t nodeId = 0;
     double rate = 0, lastAnalysisMs = -1;
     void update(const FxMonitorFrame& frame, double nowMs = juce::Time::getMillisecondCounterHiRes()) {
-        if (sequence == frame.sequence && epoch == frame.epoch && nodeId == frame.nodeId && rate == frame.sampleRate) return;
-        if (epoch != frame.epoch || nodeId != frame.nodeId || rate != frame.sampleRate
-            || (lastAnalysisMs >= 0 && nowMs - lastAnalysisMs > 200)) { input.clear(); output.clear(); }
+        if (sequence == frame.sequence && epoch == frame.epoch && nodeId == frame.nodeId
+            && rate == frame.sampleRate && bandCount == frame.bandCount) return;
+        if (epoch != frame.epoch || nodeId != frame.nodeId || rate != frame.sampleRate || bandCount != frame.bandCount
+            || (lastAnalysisMs >= 0 && nowMs - lastAnalysisMs > 200)) {
+            input.clear(); output.clear();
+            for (auto& band : bands) band.clear();
+        }
         input.update(frame.input); output.update(frame.output);
+        bandCount = frame.bandCount;
+        // Bypass has one port, already covered by the output analysis.
+        for (size_t b = 0; b < bands.size() && bandCount > 1 && int(b) < bandCount; ++b)
+            bands[b].update(frame.bandSamples[b]);
         sequence = frame.sequence; epoch = frame.epoch; nodeId = frame.nodeId; rate = frame.sampleRate;
         lastAnalysisMs = nowMs;
         ++analyses;
@@ -209,18 +219,20 @@ protected:
         if (!hasLiveFrame()) return;
         juce::Graphics::ScopedSaveState clip(g);
         g.reduceClipRegion(area.toNearestInt());
-        auto draw = [&](const FxSpectrum& spectrum, juce::Colour colour, float alpha) {
-            auto line = spectrum.path(area, visualSampleRate(frame.sampleRate));
-            if (line.isEmpty()) return;
-            auto fill = line;
-            fill.lineTo(line.getCurrentPosition().x, area.getBottom());
-            fill.lineTo(area.getX(), area.getBottom()); fill.closeSubPath();
-            g.setColour(colour.withAlpha(alpha * opacity * 0.16f)); g.fillPath(fill);
-            g.setColour(colour.withAlpha(alpha * opacity)); g.strokePath(line, juce::PathStrokeType(1.0f));
-        };
-        draw(input, juce::Colour(0xffa8b3bb), 0.45f);
-        if (withOutput) draw(output, visualAccent(neon), 0.8f);
+        paintSpectrumTrace(g, area, input, juce::Colour(0xffa8b3bb), 0.45f);
+        if (withOutput) paintSpectrumTrace(g, area, output, visualAccent(neon), 0.8f);
     }
+    void paintSpectrumTrace(juce::Graphics& g, juce::Rectangle<float> area, const FxSpectrum& spectrum,
+                            juce::Colour colour, float alpha) const {
+        auto line = spectrum.path(area, visualSampleRate(frame.sampleRate));
+        if (line.isEmpty()) return;
+        auto fill = line;
+        fill.lineTo(line.getCurrentPosition().x, area.getBottom());
+        fill.lineTo(area.getX(), area.getBottom()); fill.closeSubPath();
+        g.setColour(colour.withAlpha(alpha * opacity * 0.16f)); g.fillPath(fill);
+        g.setColour(colour.withAlpha(alpha * opacity)); g.strokePath(line, juce::PathStrokeType(1.0f));
+    }
+    const FxSpectrum& bandSpectrum(size_t band) const { return bands[band]; }
     void paintSpectrumScale(juce::Graphics& g, juce::Rectangle<float> area) const {
         g.setColour(juce::Colour(0xff86979e));
         for (int db : {0, -24, -48, -72, -96}) {
@@ -235,7 +247,11 @@ protected:
         bool neon = false, valid = false;
     float opacity = 0;
 private:
-    void clear() { valid = false; opacity = 0; frame = {}; input.clear(); output.clear(); }
+    void clear() {
+        valid = false; opacity = 0; frame = {};
+        input.clear(); output.clear();
+        for (auto& band : bands) band.clear();
+    }
     void syncSubscription() {
         const bool wanted = monitorIntersectsAncestors(*this) && monitorSlot >= 1 && monitorSlot <= 15;
         if (wanted == retained) return;
@@ -252,22 +268,27 @@ private:
             if (valid) { clear(); repaint(); }
             return;
         }
-        if (!valid || next.sequence != frame.sequence || next.nodeId != frame.nodeId || next.sampleRate != frame.sampleRate) {
-            if (!valid || next.epoch != frame.epoch || next.nodeId != frame.nodeId || next.sampleRate != frame.sampleRate) { input.clear(); output.clear(); }
+        if (!valid || next.sequence != frame.sequence || next.epoch != frame.epoch || next.nodeId != frame.nodeId
+            || next.sampleRate != frame.sampleRate || next.bandCount != frame.bandCount) {
             frame = next; valid = true; opacity = 1; lastFrameMs = now;
             if (sharedSpectrum) {
                 sharedSpectrum->update(frame, now);
                 input.copyLevelsFrom(sharedSpectrum->input);
                 output.copyLevelsFrom(sharedSpectrum->output);
+                for (size_t b = 0; b < bands.size() && frame.bandCount > 1 && int(b) < frame.bandCount; ++b)
+                    bands[b].copyLevelsFrom(sharedSpectrum->bands[b]);
             }
         } else if (now - lastFrameMs > 200) {
             const float elapsed = float(std::min(250.0, now - lastTickMs));
             opacity = std::max(0.0f, opacity - elapsed / 650);
             input.decay(elapsed * 0.06f); output.decay(elapsed * 0.06f);
+            for (size_t b = 0; b < bands.size() && frame.bandCount > 1 && int(b) < frame.bandCount; ++b)
+                bands[b].decay(elapsed * 0.06f);
         }
         lastTickMs = now; repaint();
     }
     FxSpectrum input, output;
+    std::array<FxSpectrum, 3> bands;
     std::shared_ptr<SharedFxSpectrum> sharedSpectrum;
     bool retained = false, analyzeSpectrum;
     double lastFrameMs = 0, lastTickMs = 0;
@@ -379,42 +400,41 @@ private:
 class CrossoverVisual final : public FxMonitorView, public juce::SettableTooltipClient {
 public:
     CrossoverVisual(Processor& owner, size_t slot) : FxMonitorView(owner, slot, true) {
-        setName("LR4 crossover response spectrum and band RMS");
+        setName("Crossover response, pre-effects spectra and band RMS");
         setInterceptsMouseClicks(true, false);
-        setTooltip("Settled LR4 branch responses; three-band Low includes high-split all-pass alignment. Input FFT uses stereo power, right dBFS scale. Meters are captured stereo RMS per output, not estimated from the spectrum. Bypass exposes one full-band output.");
+        setTooltip("Solid curves show the settled crossover response at the selected slope, without gain-match trim. Thin traces show actual crossover outputs before downstream effects (Hann FFT, stereo power, peak dBFS on the right). Meters measure stereo RMS at the same tap. Crossover bypass shows one full-band output.");
     }
-    static std::complex<double> splitResponse(double hz, double cutoff, double rate, bool high) {
-        const double w = 6.283185307179586 * cutoff / rate;
-        const double c = std::cos(w), alpha = std::sin(w) / std::sqrt(2.0), a0 = 1 + alpha;
-        const double b0 = (1 + (high ? c : -c)) / (2 * a0);
-        const auto z = std::polar(1.0, -6.283185307179586 * hz / rate);
-        const auto h = (b0 + (high ? -2 : 2) * b0 * z + b0 * z * z)
-            / (1.0 - 2 * c / a0 * z + (1 - alpha) / a0 * z * z);
-        return h * h;
-    }
-    static std::array<double, 3> responseMagnitudes(double hz, double rate, double low, double high, int count) {
-        rate = visualSampleRate(rate);
-        low = Multiband::cutoff(low, rate, 250);
-        high = std::max(low, Multiband::cutoff(high, rate, 4000));
-        const auto l = splitResponse(hz, low, rate, false), h = splitResponse(hz, low, rate, true);
-        if (count == 2) return {std::abs(l), std::abs(h), 0};
-        const auto ul = splitResponse(hz, high, rate, false), uh = splitResponse(hz, high, rate, true);
-        return {std::abs(l * (ul + uh)), std::abs(h * ul), std::abs(h * uh)};
+    static std::array<double, 3> responseMagnitudes(double hz, double rate, double low, double high, int count,
+                                                     int slopeChoice = 0) {
+        return Multiband::responseMagnitudes(hz, visualSampleRate(rate), low, high, count, slopeChoice);
     }
     void paint(juce::Graphics& g) override {
         paintBackground(g);
         auto bounds = getLocalBounds().reduced(7);
         const bool enabled = visualParameter(monitorOwner, fxParameterId(monitorSlot, "On"), 1) >= 0.5f;
         const int count = visualParameter(monitorOwner, toneParameterId(monitorSlot, "BandCount"), 3) < 2.5f ? 2 : 3;
-        const double rate = visualSampleRate(hasLiveFrame() ? frame.sampleRate : monitorOwner.getSampleRate());
+        const int meterCount = enabled ? count : 1;
+        const bool available = hasLiveFrame() && frame.nodeKind == int(NodeType::crossover) && frame.bandCount == meterCount;
+        const double rate = visualSampleRate(available ? frame.sampleRate : monitorOwner.getSampleRate());
         const double low = visualParameter(monitorOwner, toneParameterId(monitorSlot, "CrossoverLow"), 250);
         const double high = visualParameter(monitorOwner, toneParameterId(monitorSlot, "CrossoverHigh"), 4000);
-        g.drawText(enabled ? "LR4 | settled branch response" : "BYPASS | one full-band output", bounds.removeFromTop(16), juce::Justification::centredLeft);
+        const int slope = int(std::clamp(visualParameter(monitorOwner, crossoverSlopeParameterId(monitorSlot)), 0.0f, 2.0f));
+        constexpr std::array<int, 3> slopes{24, 48, 96};
+        const auto fullBandColour = juce::Colour(0xffa8b3bb);
+        const auto colour = [&](int band) { return enabled ? crossoverColour(band) : fullBandColour; };
+        g.drawText(enabled ? juce::String(slopes[size_t(slope)]) + " dB/oct | Settled response"
+                           : juce::String("BYPASS | One full-band output"), bounds.removeFromTop(16), juce::Justification::centredLeft);
         auto axes = bounds.removeFromTop(14);
         g.drawText("Response dB", axes.removeFromLeft(100), juce::Justification::centredLeft);
-        g.drawText("Input FFT dBFS", axes, juce::Justification::centredRight);
+        g.drawText(enabled ? "Band FFT dBFS" : "Full FFT dBFS", axes, juce::Justification::centredRight);
         auto area = bounds.removeFromTop(106).toFloat().withTrimmedLeft(27).withTrimmedRight(30);
-        paintSpectrum(g, area, false); paintSpectrumScale(g, area);
+        if (available) {
+            juce::Graphics::ScopedSaveState clip(g);
+            g.reduceClipRegion(area.toNearestInt());
+            for (int band = 0; band < meterCount; ++band)
+                paintSpectrumTrace(g, area, enabled ? bandSpectrum(size_t(band)) : outputSpectrum(), colour(band), 0.65f);
+        }
+        paintSpectrumScale(g, area);
         for (int db : {0, -12, -24, -36, -48}) {
             const auto y = area.getY() - float(db) * area.getHeight() / 48;
             g.setColour(juce::Colour(0xff819398).withAlpha(0.17f)); g.drawHorizontalLine(int(y), area.getX(), area.getRight());
@@ -425,30 +445,35 @@ public:
             g.setColour(juce::Colour(0xff819398).withAlpha(0.17f)); g.drawVerticalLine(int(x), area.getY(), area.getBottom());
             g.setColour(juce::Colour(0xffa8b3bb)); g.drawText(hz < 1000 ? "100" : hz < 10000 ? "1k" : "10k", int(x) - 15, int(area.getBottom()), 30, 13, juce::Justification::centred);
         }
-        for (int band = 0; band < (enabled ? count : 1); ++band) {
-            juce::Path p;
-            for (int i = 0; i <= 300; ++i) {
-                const double hz = 20 * std::pow(1000.0, double(i) / 300);
-                if (hz >= rate * 0.5) break;
-                const auto magnitudes = responseMagnitudes(hz, rate, low, high, count);
-                const double db = enabled ? 20 * std::log10(std::max(1.0e-12, magnitudes[size_t(band)])) : 0;
-                const float x = area.getX() + area.getWidth() * float(i) / 300;
+        std::array<juce::Path, 3> curves;
+        for (int i = 0; i <= 300; ++i) {
+            const double hz = 20 * std::pow(1000.0, double(i) / 300);
+            if (hz >= rate * 0.5) break;
+            const auto magnitudes = enabled ? responseMagnitudes(hz, rate, low, high, count, slope)
+                                            : std::array<double, 3>{1, 0, 0};
+            const float x = area.getX() + area.getWidth() * float(i) / 300;
+            for (int band = 0; band < meterCount; ++band) {
+                const double db = 20 * std::log10(std::max(1.0e-12, magnitudes[size_t(band)]));
                 const float y = area.getY() - float(juce::jlimit(-48.0, 0.0, db)) * area.getHeight() / 48;
+                auto& p = curves[size_t(band)];
                 if (i == 0) p.startNewSubPath(x, y); else p.lineTo(x, y);
             }
-            g.setColour(enabled ? crossoverColour(band) : juce::Colour(0xffa8b3bb));
-            g.strokePath(p, juce::PathStrokeType(1.8f));
+        }
+        g.setColour(visualPalette(*this, neon).inset.withAlpha(0.9f));
+        for (int band = 0; band < meterCount; ++band)
+            g.strokePath(curves[size_t(band)], juce::PathStrokeType(3.6f));
+        for (int band = 0; band < meterCount; ++band) {
+            g.setColour(colour(band));
+            g.strokePath(curves[size_t(band)], juce::PathStrokeType(1.8f));
         }
         bounds.removeFromTop(17);
         g.setColour(juce::Colour(0xffa8b3bb));
-        g.drawText("Actual output stereo RMS | -60 ... 0 dBFS", bounds.removeFromTop(16), juce::Justification::centredLeft);
-        const int meterCount = enabled ? count : 1;
+        g.drawText("Pre-FX stereo RMS | -60 ... 0 dBFS", bounds.removeFromTop(16), juce::Justification::centredLeft);
         for (int band = 0; band < meterCount; ++band) {
             auto row = bounds.removeFromTop(20);
             const auto label = !enabled ? "Full" : band == 0 ? "Low" : band == count - 1 ? "High" : "Mid";
-            g.setColour(enabled ? crossoverColour(band) : juce::Colour(0xffa8b3bb));
+            g.setColour(colour(band));
             g.drawText(label, row.removeFromLeft(35), juce::Justification::centredLeft);
-            const bool available = hasLiveFrame() && frame.bandCount == meterCount;
             const float rms = available ? frame.bandRms[size_t(band)] * opacity : 0;
             const float db = std::isfinite(rms) && rms > 0 ? 20 * std::log10(rms) : -100;
             const float measuredDb = available && frame.bandRms[size_t(band)] > 0
@@ -456,12 +481,13 @@ public:
             g.drawText(available && !isStreamStalled() ? (measuredDb < -99 ? "-inf" : juce::String(measuredDb, 1)) : "--", row.removeFromRight(42), juce::Justification::centredRight);
             auto bar = row.reduced(2, 6).toFloat();
             g.setColour(juce::Colour(0xff819398).withAlpha(0.15f)); g.fillRect(bar);
-            g.setColour(db > 0 ? juce::Colour(0xffee8b82) : enabled ? crossoverColour(band) : juce::Colour(0xffa8b3bb));
+            g.setColour(db > 0 ? juce::Colour(0xffee8b82) : colour(band));
             g.fillRect(bar.withWidth(bar.getWidth() * juce::jlimit(0.0f, 1.0f, (db + 60) / 60)));
         }
         g.setColour(juce::Colour(0xffa8b3bb));
-        g.drawText(isStreamStalled() ? "No new frames | fading last capture"
-                               : hasLiveFrame() ? "Input FFT: Hann / stereo power / peak dBFS" : "No live audio | requested response only", bounds.removeFromTop(16), juce::Justification::centredLeft);
+        g.drawText(!available ? "No matching capture | Response only"
+                               : isStreamStalled() ? "No new frames | Fading last capture"
+                               : "Solid: response | Thin: pre-FX FFT", bounds.removeFromTop(16), juce::Justification::centredLeft);
     }
 };
 

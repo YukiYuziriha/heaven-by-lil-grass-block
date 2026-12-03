@@ -25,41 +25,107 @@ void operator delete(void* p, size_t) noexcept { ::operator delete(p); }
 void operator delete[](void* p, size_t) noexcept { ::operator delete(p); }
 using namespace vocalstack;
 
+// With an even-order Butterworth prototype, its squared LP and HP branches
+// sum to an all-pass: reverse each unsquared section's denominator for its numerator.
+// This reference uses prewarped analog poles and direct form I, not the splitter.
+struct PhaseReference {
+    struct Section {
+        double a1 = 0, a2 = 0, x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+        double process(double x) {
+            const double y = a2*x + a1*x1 + x2 - a1*y1 - a2*y2;
+            x2 = x1; x1 = x; y2 = y1; y1 = y;
+            return y;
+        }
+    };
+    std::array<Section, 4> sections{};
+    int size;
+    PhaseReference(double hz, double rate, int lrOrder) : size(lrOrder / 4) {
+        const double k = std::tan(pi*hz/rate);
+        for (int i = 0; i < size; ++i) {
+            const double d = 2*k*std::sin(pi*(2*i+1)/lrOrder);
+            const double a0 = 1+d+k*k;
+            sections[i].a1 = 2*(k*k-1)/a0;
+            sections[i].a2 = (1-d+k*k)/a0;
+        }
+    }
+    double process(double x) {
+        for (int i = 0; i < size; ++i) x = sections[i].process(x);
+        return x;
+    }
+};
+
 void responses() {
-    for (double rate : {32000., 44100., 48000., 96000., 192000.}) for (int count : {2,3})
-        for (double hz : {30., 100., 250., 600., 2000., 4000., 9000.}) {
+    struct Case { double rate; float low, high; };
+    constexpr Case cases[]{{32000.,180,2300}, {44100.,90,6100}, {48000.,250,4000},
+                           {96000.,530,11000}, {192000.,1200,28000}};
+    constexpr int slopes[]{24, 48, 96};
+    const auto relativeDb = [](double error, double input) { return 10*std::log10(error/input); };
+    for (int slope = 0; slope < 3; ++slope) for (int count : {2,3}) {
+        const int lrOrder = slopes[slope] / 6;
+        for (const auto& c : cases) {
+            const auto [rate, lo, hi] = c;
             Multiband split; split.prepare(rate);
-            std::complex<double> input{}, output{};
-            std::array<std::complex<double>,3> spectrum{};
-            const int warm = int(rate*.6), length = int(rate*.25);
-            for (int i = 0; i < warm+length; ++i) {
-                const double phase = 2*pi*hz*i/rate;
-                const float x = float(.2*std::cos(phase));
-                audio = true; const auto b = split.process(x, -x, count, 250, 4000); audio = false;
-                for (int j = 0; j < 3; ++j) {
-                    check(std::isfinite(b[j][0]), "nonfinite crossover");
-                    near(b[j][0], -b[j][1], 1e-8, "stereo crossover mismatch");
-                    if (i >= warm) spectrum[j] += double(b[j][0])*std::polar(1.,-phase);
-                }
+            PhaseReference lowPhase(lo, rate, lrOrder), highPhase(hi, rate, lrOrder);
+            const double skirt = rate/pi*std::atan(2*std::tan(pi*lo/rate));
+            constexpr size_t probes = 7;
+            const std::array<double, probes> frequencies{0., lo, skirt, std::sqrt(double(lo)*hi), hi, rate*.41, rate*.5};
+            std::array<std::complex<double>, probes> rotation{}, phasor{};
+            std::array<std::array<std::complex<double>, 3>, probes> spectra{};
+            for (size_t f = 0; f < frequencies.size(); ++f) {
+                rotation[f] = std::polar(1., -2*pi*frequencies[f]/rate);
+                phasor[f] = 1.;
+            }
+            constexpr int rightDelay = 7; // Exercise separate channel history; neither reference is time-aligned after the fact.
+            std::array<double, rightDelay> expectedHistory{};
+            double rawEnergy = 0, matchedEnergy = 0, inputEnergy = 0, matchedPeak = 0;
+            const int length = int(std::ceil(32*rate/lo));
+            for (int i = 0; i < length; ++i) {
+                const float x = i == 0 ? 1.f : 0.f, r = i == rightDelay ? -.5f : 0.f;
+                audio = true; const auto b = split.process(x,r,count,lo,hi,slope); audio = false;
+                const double low = lowPhase.process(x);
+                const double expected = count == 2 ? low : highPhase.process(low);
+                const double expectedRight = -.5*expectedHistory[i%rightDelay];
+                expectedHistory[i%rightDelay] = expected;
                 if (count == 2) check(b[2][0] == 0 && b[2][1] == 0, "two-band third port not silent");
-                if (i >= warm) {
-                    const auto z = std::polar(1.,-phase);
-                    input += double(x)*z;
-                    output += double(b[0][0]+b[1][0]+b[2][0])*z;
+                for (int ch = 0; ch < 2; ++ch) {
+                    const double sum = double(b[0][ch]) + b[1][ch] + b[2][ch];
+                    const double dry = ch == 0 ? x : r;
+                    const double raw = sum - dry;
+                    const double matched = sum - (ch == 0 ? expected : expectedRight);
+                    check(std::isfinite(sum), "nonfinite crossover");
+                    rawEnergy += raw*raw; matchedEnergy += matched*matched; inputEnergy += dry*dry;
+                    matchedPeak = std::max(matchedPeak, std::abs(matched));
+                }
+                for (size_t f = 0; f < frequencies.size(); ++f) {
+                    for (int band = 0; band < count; ++band)
+                        spectra[f][band] += double(b[band][0])*phasor[f];
+                    phasor[f] *= rotation[f];
                 }
             }
-            near(std::abs(output/input), 1., .003, "LR4 recombination magnitude not flat");
-            if (hz == 250) near(std::abs(spectrum[0]/input), .5, .003, "LR4 low cutoff not -6 dB");
-            if (count == 2 && hz == 250) {
-                near(std::abs(spectrum[1]/input), .5, .003, "LR4 high cutoff not -6 dB");
-                check(std::abs(output/input-std::complex<double>{1,0}) > 1, "incorrect dry-null claim");
+            std::cout << slopes[slope] << " dB/oct, " << count << " bands, " << rate << " Hz, "
+                      << lo << '/' << hi << " Hz: raw null " << relativeDb(rawEnergy,inputEnergy)
+                      << " dB, phase-matched null " << relativeDb(matchedEnergy,inputEnergy)
+                      << " dB (energy relative to input)\n";
+            check(rawEnergy/inputEnergy > .0025, "raw dry unexpectedly nulled");
+            check(matchedEnergy/inputEnergy < 1e-12 && matchedPeak < 1e-6, "phase-matched dry did not null");
+            for (size_t f = 0; f < frequencies.size(); ++f) {
+                const auto& b = spectra[f];
+                near(std::abs(b[0]+b[1]+b[2]), 1., 2e-6, "crossover recombination magnitude not flat");
+                const auto graph = Multiband::responseMagnitudes(frequencies[f],rate,lo,hi,count,slope);
+                for (int band = 0; band < 3; ++band)
+                    near(std::abs(b[band]), graph[band], 2e-6, "graph magnitude disagrees with DSP");
             }
+            near(std::abs(spectra[1][0]), .5, 2e-6, "low branch cutoff not -6 dB");
+            near(std::abs(spectra[2][0]), 1/(1+std::pow(2.,lrOrder)), 2e-7, "wrong crossover slope");
+            if (count == 2) near(std::abs(spectra[1][1]), .5, 2e-6, "high branch cutoff not -6 dB");
             split.reset(); Multiband fresh; fresh.prepare(rate);
-            for (int i = 0; i < 500; ++i) {
+            for (int i = 0; i < 128; ++i) {
                 const float x = float(std::sin(i*.07)*.1);
-                check(split.process(x,0,count) == fresh.process(x,0,count), "reset retained crossover history");
+                check(split.process(x,0,count,lo,hi,slope) == fresh.process(x,0,count,lo,hi,slope),
+                      "reset retained crossover history");
             }
         }
+    }
 }
 Graph bandGraph(int count = 3, bool duplicate = false) {
     Graph g{{{1,NodeType::lead},{100,NodeType::crossover},{2,NodeType::output}},{{1,100,0}}};
@@ -72,14 +138,15 @@ Graph bandGraph(int count = 3, bool duplicate = false) {
     return g;
 }
 void routing() {
-    for (int count : {2,3}) for (bool duplicate : {false,true}) {
+    for (int slope = 0; slope < 3; ++slope) for (int count : {2,3}) for (bool duplicate : {false,true}) {
         RoutingExecutor executor; executor.prepare(48000);
         auto g = bandGraph(count,duplicate);
+        g.nodes[1].crossoverSlope = slope;
         check(bool(executor.requestGraph(g)), "band routing rejected");
         Multiband reference; reference.prepare(48000);
         for (int i = 0; i < 10000; ++i) {
             RoutingSources s; s.lead = {float(.2*std::sin(i*.03)),float(.1*std::cos(i*.13))};
-            const auto b = reference.process(s.lead.left,s.lead.right,count);
+            const auto b = reference.process(s.lead.left,s.lead.right,count,250,4000,slope);
             audio = true; const auto out = executor.process(s,{}); audio = false;
             if (i <= 3000 || i > 3500) {
                 near(out.left,b[0][0]+b[1][0]+b[2][0],2e-6,"complementary/duplicated low merge attenuated");
@@ -120,18 +187,28 @@ void automationAndSilence() {
         const int bands = (i/137)%2+2;
         const float lo = i%13 == 0 ? std::numeric_limits<float>::quiet_NaN() : float(10+i%2000);
         const float hi = i%17 == 0 ? std::numeric_limits<float>::infinity() : float(3000+i%10000);
-        audio = true; const auto b = split.process(.1f,-.2f,bands,lo,hi); audio = false;
+        const int slope = (i/301)%3;
+        audio = true; const auto b = split.process(.1f,-.2f,bands,lo,hi,slope); audio = false;
         for (const auto& channel : b) for (float x : channel) check(std::isfinite(x),"automation poisoned crossover");
     }
     split.reset();
     for (int i = 0; i < 5000; ++i)
         for (const auto& band : split.process(0,0)) for (float x : band) check(x == 0,"reset silence failed");
+    Multiband fresh; fresh.prepare(48000);
+    for (int slope : {2,1,0,2}) {
+        fresh.reset();
+        for (int i = 0; i < 128; ++i) {
+            const float x = i == 0 ? .25f : 0.f;
+            check(split.process(x,-x,3,200,5000,slope) == fresh.process(x,-x,3,200,5000,slope),
+                  "slope change retained crossover history");
+        }
+    }
     check(Multiband::latencySamples == 0 && Waveshaper::latencySamples == 0 && Equalizer::latencySamples == 0,"latency changed");
 }
 int main() {
     try {
         responses(); routing(); automationAndSilence();
         check(allocations == 0 && destructions == 0,"audio allocation/destruction");
-        std::cout << "Multiband: LR4 magnitude/phase, rates, stereo, ports, complementary and duplicate-band provenance, state, automation and RT ownership passed\n";
+        std::cout << "Multiband: LR4/LR8/LR16 magnitude, phase and nulls; routing, automation and RT ownership passed\n";
     } catch (const std::exception& e) { audio = false; std::cerr << e.what() << '\n'; return 1; }
 }
