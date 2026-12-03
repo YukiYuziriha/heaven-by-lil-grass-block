@@ -42,7 +42,7 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
         std::array<float, spatialEqSlopeParameterCount> spatialEqSlopeValues{};
         std::array<float, spatialEqDynamicParameterCount> spatialEqDynamicValues{};
                 std::array<std::array<float, 2>, 15> waveValues{};
-                        std::array<float, 15> qualityValues{}, levelMatchValues{};
+                        std::array<float, 15> qualityValues{}, levelMatchValues{}, crossoverSlopeValues{};
         std::array<std::array<float, creativeParameterCount>, 15> creativeValues{};
         static_assert(utilityParameterCount <= 64);
         std::array<std::bitset<creativeParameterCount>, 15> creativeUndoMasks{};
@@ -50,6 +50,7 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
         std::array<std::uint64_t, 15> utilityUndoMasks{};
         unsigned fxMixUndoMask = 0;
         unsigned fxOnUndoMask = 0;
+        unsigned bandCountUndoMask = 0;
         bool parameterEdit = false;
         bool layoutOnly = false;
         std::vector<Assignment> modulationAssignments;
@@ -59,11 +60,15 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
     public:
         explicit Canvas(RoutingPanel& p) : panel(p) { detail::passiveControl(*this); }
         void paint(juce::Graphics& g) override { panel.paintCanvas(g); }
+        void mouseMove(const juce::MouseEvent& e) override { panel.updateCanvasCursor(e.position); }
+        void mouseExit(const juce::MouseEvent&) override {
+            if (!panel.cardResize) setMouseCursor(juce::MouseCursor::NormalCursor);
+        }
         void mouseDown(const juce::MouseEvent& e) override { panel.canvasDown(e); }
         void mouseDrag(const juce::MouseEvent& e) override { panel.canvasDrag(e); }
         void mouseUp(const juce::MouseEvent& e) override { panel.canvasUp(e); }
         void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
-            if (wheel.deltaY != 0.0f)
+            if (!panel.cardResize && wheel.deltaY != 0.0f)
                 panel.zoomAt(e.position, wheel.deltaY > 0 ? 1.12f : 1.0f / 1.12f);
         }
     private:
@@ -100,6 +105,7 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
             } else if (slot > 0 && isUtilityEffect(n.type)) {
                 utility = std::make_unique<UtilityEffectPanel>(panel.owner, size_t(slot), utilityKind(n.type));
                 if (n.type == NodeType::autoLevel) utility->setInspectorLayout(true);
+                if (n.type == NodeType::gain) utility->useCompactRoutingGainLayout();
                 if (n.type == NodeType::stereo) utility->bindMonoAuditionParameter(stereoMonoParameterId(size_t(slot)));
                 panel.bindCardEdits(*utility, slot, true, editing); addAndMakeVisible(*utility);
             } else if (slot > 0 && isEffect(n.type)) {
@@ -107,19 +113,18 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
             } else if (n.type == NodeType::sidechainBlend) {
                 setInterceptsMouseClicks(false, true);
                 addKnob("sidechainBlend", "Blend", "%");
-                knobs.back()->slider.getProperties().set("vocalstackCellRotary", true);
+                knobs.back()->useVoiceCaption();
                 knobs.back()->slider.setTooltip("Lead / Sidechain: 0% Lead, 100% Sidechain. With no host sidechain, the Lead input passes through.");
                 refresh(n);
             } else if (n.type == NodeType::output) {
                 addKnob("outputGain", "Output trim", "dB");
-                knobs.back()->slider.getProperties().set("vocalstackCellRotary", true);
             } else if (n.type == NodeType::mix) {
                 const auto id = n.mainControls ? juce::String("double") : localMixParameterId(n.id);
                 if (id.isNotEmpty()) addKnob(id, "Dry / Wet", "%");
                 else {
                     addAndMakeVisible(localMix);
-                    localMix.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-                    localMix.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 90, 22);
+                    localMix.setSliderStyle(juce::Slider::LinearHorizontal);
+                    localMix.setTextBoxStyle(juce::Slider::TextBoxRight, false, 62, 22);
                     localMix.setRange(0, 100, .1); localMix.setScrollWheelEnabled(false);
                     localMix.setValue(n.mix * 100, juce::dontSendNotification);
                     localMix.setTooltip("Graph-local Dry / Wet (%); not a host modulation target");
@@ -155,15 +160,13 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
             if (spectral) spectral->setBounds(body);
             if (creative) creative->setBounds(body);
             if (utility) utility->setBounds(body);
-            const int width = body.getWidth() / juce::jmax(1, int(knobs.size()));
-            for (size_t i = 0; i < knobs.size(); ++i) {
-                if (model.type == NodeType::sidechainBlend)
-                    knobs[i]->setBounds(body.withSizeKeepingCentre(110, body.getHeight()));
-                else if (model.type == NodeType::output) knobs[i]->setBounds(body.getX(), body.getY(), juce::jmin(110, body.getWidth()), body.getHeight());
-                else if (model.type == NodeType::chorale || model.type == NodeType::mix) knobs[i]->setBounds(body.getX(), body.getY() + int(i) * 46, body.getWidth(), 44);
-                else knobs[i]->setBounds(body.getX() + int(i) * width, body.getY(), width, body.getHeight());
+            const int rowHeight = model.type == NodeType::sidechainBlend ? blendRowHeight : fxui::mixHeight;
+            const int controlsHeight = int(knobs.size()) * rowHeight;
+            if (controlsHeight > 0) {
+                auto controls = body.withSizeKeepingCentre(body.getWidth(), controlsHeight);
+                for (auto& knob : knobs) knob->setBounds(controls.removeFromTop(rowHeight));
             }
-            localMix.setBounds(body);
+            localMix.setBounds(body.withSizeKeepingCentre(body.getWidth(), fxui::mixHeight));
         }
         void setNeon(bool neon) {
             if (voice) voice->setNeon(neon);
@@ -215,7 +218,7 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
     private:
         void addKnob(const juce::String& id, const juce::String& label, const char* unit) {
             knobs.push_back(std::make_unique<ParameterKnob>(panel.owner, id, label, unit));
-            if (model.type == NodeType::chorale || model.type == NodeType::mix) knobs.back()->setLinear(true);
+            knobs.back()->setLinear(true);
                         if (model.type == NodeType::mix) configureCrossfadeDisplay(knobs.back()->slider);
                         if (model.type == NodeType::mix && !model.mainControls)
                             knobs.back()->slider.setTooltip("Blend Dry and Wet inputs: 0% Dry, 100% Wet; 50% is half of each.");
@@ -479,15 +482,20 @@ public:
 
         auto previousRedo = std::move(redoStates);
         remember();
+        unsigned bandCountEdits = 0;
+        for (const auto& n : candidate.nodes) if (n.type == NodeType::crossover)
+            if (const auto* old = node(n.id); old && old->type == n.type && old->bandCount != n.bandCount)
+                if (const auto slot = fxSlot(n); slot > 0) bandCountEdits |= 1u << slot;
+        undoStates.back().bandCountUndoMask = bandCountEdits;
         graph = candidate;
-        const bool accepted = publish();
+        const bool accepted = publish(true, nullptr, bandCountEdits);
         if (!accepted) redoStates = std::move(previousRedo);
         validateSelection(); rebuildInspector(); updateButtons();
         rejectionReason = error;
         return accepted;
     }
-    void visibilityChanged() override { syncNodeCards(); }
-    void parentHierarchyChanged() override { syncNodeCards(); }
+    void visibilityChanged() override { if (!isShowing()) cancelCardResize(); syncNodeCards(); }
+    void parentHierarchyChanged() override { if (!isShowing()) cancelCardResize(); syncNodeCards(); }
     // Call only after the embedded canvas has its final bounds.
     void fitIfUnpositioned() {
         const auto savedLayout = owner.getRoutingLayout();
@@ -997,11 +1005,13 @@ private:
         const int rows = pinRows(n) + int(canOwnWetPocket(n));
         return float(juce::jmax(64, 40 + rows * 22) + (isEffect(n.type) && !effectEnabled(n) ? 18 : 0) + 6);
     }
-    static juce::Point<int> bodySize(const RoutingNode& n) {
+    static constexpr int blendRowHeight = 58, cardBottomGutter = 16;
+    static juce::Point<int> defaultBodySize(const RoutingNode& n) {
         if (n.type == NodeType::voice || n.type == NodeType::lead) return {400, 258};
         if (n.type == NodeType::spectralMorph) return {500, 310};
         if (isCreativeEffect(n.type)) return {500, 470};
         if (n.type == NodeType::autoLevel) return {560, 470};
+        if (n.type == NodeType::gain) return {204, 32 + UtilityEffectPanel::compactGainHeight};
         if (isUtilityEffect(n.type)) {
             const auto kind = utilityKind(n.type);
             int rows = 1; // Dry / Wet plus this effect's actual parameter rows.
@@ -1010,9 +1020,58 @@ private:
             return {500, juce::jmin(470, 84 + visual + rows * 48 + 32)};
         }
         if (isEffect(n.type) && n.type != NodeType::chorale) return {400, 430};
-        if (n.type == NodeType::sidechainBlend) return {204, 124};
-        if (n.type == NodeType::output) return {190, 138};
-                return n.type == NodeType::chorale ? juce::Point<int>(280, 146) : juce::Point<int>(190, 114);
+        if (n.type == NodeType::chorale) return {204, 32 + 2 * fxui::mixHeight};
+        return {174, n.type == NodeType::sidechainBlend ? blendRowHeight : fxui::mixHeight};
+    }
+    static juce::Point<int> constrainBodySize(const RoutingNode& n, juce::Point<float> size) {
+        auto minimum = defaultBodySize(n);
+        if (n.type == NodeType::spatialEq) minimum.y = 330; // Keep room for the native plot and its header.
+        else if (n.type == NodeType::equalizer || n.type == NodeType::waveshaper || n.type == NodeType::crossover)
+            minimum = {360, 250};
+        else if (n.type != NodeType::gain && (isUtilityEffect(n.type) || isCreativeEffect(n.type)))
+            minimum = {360, 250}; // These bodies have their own scrolling content.
+        return {juce::roundToInt(juce::jlimit(float(minimum.x), 1200.0f, size.x)),
+                juce::roundToInt(juce::jlimit(float(minimum.y), 900.0f, size.y))};
+    }
+    juce::Point<int> bodySize(const RoutingNode& n) const {
+        if (cardResize && cardResize->id == n.id) return cardResize->size;
+        if (const auto it = cardSizes.find(n.id); it != cardSizes.end()) return constrainBodySize(n, it->second.toFloat());
+        return defaultBodySize(n);
+    }
+    static juce::Rectangle<float> resizeGrip(juce::Rectangle<float> bounds) {
+        return bounds.removeFromBottom(float(cardBottomGutter)).removeFromRight(24.0f);
+    }
+    void updateCanvasCursor(juce::Point<float> screen) {
+        bool overGrip = bool(cardResize);
+        if (!overGrip) {
+            const auto world = toWorld(screen);
+            for (auto it = graph.nodes.rbegin(); it != graph.nodes.rend(); ++it) {
+                if (!nodeVisible(*it)) continue;
+                const auto bounds = nodeBounds(*it);
+                if (!bounds.contains(world)) continue;
+                overGrip = hasNodeCard(*it) && resizeGrip(bounds).contains(world);
+                break;
+            }
+        }
+        canvas.setMouseCursor(overGrip ? juce::MouseCursor::BottomRightCornerResizeCursor : juce::MouseCursor::NormalCursor);
+    }
+    void previewCardResize(juce::Point<float> screen) {
+        const auto* n = node(cardResize->id);
+        if (!n || !nodeVisible(*n) || !hasNodeCard(*n)) { cancelCardResize(); syncNodeCards(); canvas.repaint(); return; }
+        if (screen.getDistanceFrom(dragStart) <= 2 && cardResize->size == cardResize->start) return;
+        const auto size = constrainBodySize(*n, cardResize->start.toFloat() + (screen - dragStart) / cardResize->zoom);
+        if (size == cardResize->size) return;
+        cardResize->size = size;
+        syncNodeCards(); canvas.repaint();
+    }
+    void cancelCardResize() {
+        if (!cardResize) return;
+       #if JUCE_WINDOWS
+        if (const auto it = nodeCards.find(cardResize->id); it != nodeCards.end())
+            it->second->setRoutingDragPreview(false);
+       #endif
+        cardResize.reset();
+        canvas.setMouseCursor(juce::MouseCursor::NormalCursor);
     }
     juce::Rectangle<float> expansionButton(const RoutingNode& n) const {
         const auto b = nodeBounds(n);
@@ -1164,12 +1223,13 @@ private:
             }
             card->refresh(n);
             const auto size = bodySize(n);
-            card->setBounds(0, 0, size.x, size.y);
             const auto screen = toScreen(b.getTopLeft() + juce::Point<float>(8, bodyTop(n)));
            #if JUCE_WINDOWS
-            if (draggingNode == n.id && n.type == NodeType::spatialEq && positions[n.id] != startNode)
+            if (n.type == NodeType::spatialEq && ((draggingNode == n.id && positions[n.id] != startNode)
+                || (cardResize && cardResize->id == n.id && cardResize->size != cardResize->start)))
                 card->setRoutingDragPreview(true);
            #endif
+            card->setBounds(0, 0, size.x, size.y);
             card->setTransform(juce::AffineTransform::scale(zoom).translated(screen.x, screen.y));
             // ComboBox::parentHierarchyChanged recreates its internal Label.
             // Apply this after mounting/layout, not only in the card constructor;
@@ -1182,7 +1242,7 @@ private:
         const auto p = it == positions.end() ? juce::Point<float>() : it->second;
         if (hasNodeCard(n)) {
             const auto size = bodySize(n);
-            return {p.x, p.y, float(size.x + 16), bodyTop(n) + float(size.y) + 8};
+            return {p.x, p.y, float(size.x + 16), bodyTop(n) + float(size.y + cardBottomGutter)};
         }
         return {p.x, p.y, 190.0f, bodyTop(n) - 6};
     }
@@ -1253,28 +1313,36 @@ private:
                              juce::PathStrokeType::butt).createStrokedPath(hit, path);
         return hit.contains(point);
     }
-    int spliceAt(juce::Point<float> point, Graph* result = nullptr) const {
+    struct SpliceTarget {
+        int index = -1;
+        bool allowed = false;
+    };
+    SpliceTarget spliceAt(juce::Point<float> point, Graph* result = nullptr) const {
         const auto* n = node(draggingNode);
-        if (!n || !nodeVisible(*n) || !inputs(*n) || !outputPins(*n)
-            || !canvas.getLocalBounds().toFloat().contains(point)
-            || std::any_of(graph.links.begin(), graph.links.end(), [id = n->id](const auto& l) {
+        if (!n || !nodeVisible(*n) || !canvas.getLocalBounds().toFloat().contains(point)) return {};
+        const bool eligible = inputs(*n) && outputPins(*n)
+            && std::none_of(graph.links.begin(), graph.links.end(), [id = n->id](const auto& l) {
                 return l.source == id || l.destination == id;
-            })) return -1;
-        const auto links = displayLinks();
-        for (auto it = links.rbegin(); it != links.rend(); ++it) {
-            if (!cableHit(*it, point)) continue;
-            const auto& l = it->link;
+            });
+        SpliceTarget rejected;
+        for (int i = int(graph.links.size()) - 1; i >= 0; --i) {
+            DisplayLink item;
+            if (!displayLink(i, item) || !cableHit(item, point)) continue;
+            if (!eligible) return {i, false};
+            // Preserve valid-target priority where cables overlap.
+            if (rejected.index < 0) rejected.index = i;
+            const auto& l = item.link;
             auto candidate = graph;
             const RoutingLink in{l.source, n->id, 0, l.sourcePin}, out{n->id, l.destination, l.inputPin, 0};
             if (!prepareWetPinConnection(candidate, in) || !prepareWetPinConnection(candidate, out)) continue;
-            eraseDisplayedLink(candidate, *it);
+            eraseDisplayedLink(candidate, item);
             candidate.links.push_back(in);
             candidate.links.push_back(out);
             if (!RoutingExecutor::validate(candidate)) continue;
             if (result) *result = std::move(candidate);
-            return it->index;
+            return {i, true};
         }
-        return -1;
+        return rejected;
     }
     void paintCanvas(juce::Graphics& g) {
         struct PaintMeasurement {
@@ -1422,15 +1490,28 @@ private:
                 g.setFont(themeFont(theme, 12.0f));
                 g.drawText("Bypassed", badge, juce::Justification::centred);
             }
+            if (hasNodeCard(n)) {
+                g.setColour(cardResize && cardResize->id == n.id ? nodeAccent : palette.muted);
+                const auto corner = resizeGrip(face).getBottomRight().translated(-4, -4);
+                for (float length : {6.0f, 11.0f})
+                    g.drawLine(corner.x - length, corner.y, corner.x, corner.y - length, 1.5f);
+            }
             if (dim) g.endTransparencyLayer();
         }
         DisplayLink splice;
-        if (spliceHighlight >= 0 && displayLink(spliceHighlight, splice)) {
+        if (displayLink(spliceHighlight.index, splice)) {
             const auto path = displayedCablePath(splice);
-            g.setColour(palette.background.withAlpha(.85f));
-            g.strokePath(path, juce::PathStrokeType(7.0f));
-            g.setColour(palette.secondary);
-            g.strokePath(path, routingCableStyle::stroke(true));
+            const auto colour = spliceHighlight.allowed ? palette.secondary : juce::Colour(0xffff797e);
+            const auto stroke = [&](float width, juce::Colour tint) {
+                g.setColour(tint);
+                g.strokePath(path, juce::PathStrokeType(width, juce::PathStrokeType::curved,
+                                                       juce::PathStrokeType::rounded));
+            };
+            stroke(15.0f, colour.withAlpha(.10f));
+            stroke(12.0f, colour.withAlpha(.22f));
+            stroke(9.0f, colour);
+            stroke(6.0f, palette.background);
+            stroke(3.0f, colour);
         }
     }
     void canvasDown(const juce::MouseEvent& e) {
@@ -1472,7 +1553,13 @@ private:
             if (!e.mods.isPopupMenu() && expandable(*it) && expansionButton(*it).contains(world)) {
                 toggleExpanded(*it); return;
             }
-            if (nodeBounds(*it).contains(world)) {
+            const auto bounds = nodeBounds(*it);
+            if (bounds.contains(world)) {
+                if (e.mods.isLeftButtonDown() && !e.mods.isPopupMenu() && hasNodeCard(*it) && resizeGrip(bounds).contains(world)) {
+                    const auto size = bodySize(*it);
+                    cardResize = CardResize{it->id, size, size, zoom};
+                    updateCanvasCursor(e.position); canvas.repaint(); return;
+                }
                 selectedNode = it->id; selectedLink = -1;
                 if (!e.mods.isPopupMenu()) {
                     draggingNode = it->id; startNode = positions[it->id]; dragBefore = state(); dragBefore.layoutOnly = true;
@@ -1493,10 +1580,11 @@ private:
     }
     void canvasDrag(const juce::MouseEvent& e) {
         pointer = e.position;
+        if (cardResize) { previewCardResize(e.position); return; }
         if (draggingNode) {
             nodeDragMoved |= e.position.getDistanceFrom(dragStart) > 2;
             positions[draggingNode] = startNode + (e.position - dragStart) / zoom;
-            spliceHighlight = nodeDragMoved ? spliceAt(pointer) : -1;
+            spliceHighlight = nodeDragMoved ? spliceAt(pointer) : SpliceTarget{};
         } else if (panning) pan = startPan + e.position - dragStart;
         syncNodeCards(); canvas.repaint();
     }
@@ -1561,42 +1649,59 @@ private:
         if (stateRevision() != lastStateRevision) {
             cancelCanvasGesture(); refreshGraphFromOwner(); return;
         }
+        if (cardResize) {
+            // Do not commit the preview over a host graph/layout change mid-gesture.
+            refreshGraphFromOwner();
+            if (!cardResize) return;
+            previewCardResize(e.position);
+            if (cardResize && cardResize->size != cardResize->start) {
+                rememberLayout();
+                cardSizes[cardResize->id] = cardResize->size;
+                saveLayout(); updateButtons();
+            }
+            cancelCardResize(); updateCanvasCursor(e.position); canvas.repaint(); return;
+        }
         const bool cableEdit = bool(connecting) || rewiringLink >= 0;
         if (cableEdit && e.position.getDistanceFrom(dragStart) > 2) finishCableEdit(e.position);
         bool spliced = false;
+        bool saveCanvasLayout = !cableEdit;
         if (draggingNode && nodeDragMoved && e.position.getDistanceFrom(dragStart) > 2) {
             positions[draggingNode] = startNode + (e.position - dragStart) / zoom;
-            if (const auto* n = node(draggingNode); n && isExpanded(*n))
-                expandedPositions[draggingNode] = positions[draggingNode];
             Graph candidate;
-            if (spliceAt(e.position, &candidate) >= 0) {
+            const auto target = spliceAt(e.position, &candidate);
+            if (target.allowed) {
                 graph = std::move(candidate);
-                spliceHighlight = -1;
+                spliceHighlight = {};
                 spliced = publish(false);
             }
-            // Successful drops undo position and topology together; a rejected
-            // splice leaves the original cable and is just a layout move.
-            dragBefore.layoutOnly = !spliced;
-            undoStates.push_back(std::move(dragBefore)); limitHistory(); redoStates.clear(); updateButtons();
+            if (target.index < 0 || spliced) {
+                if (const auto* n = node(draggingNode); n && isExpanded(*n))
+                    expandedPositions[draggingNode] = positions[draggingNode];
+                dragBefore.layoutOnly = !spliced;
+                undoStates.push_back(std::move(dragBefore)); limitHistory(); redoStates.clear(); updateButtons();
+            } else {
+                positions[draggingNode] = startNode;
+                // Only resave if publication was attempted and persisted the preview position.
+                saveCanvasLayout = target.allowed;
+            }
         } else if (draggingNode) positions[draggingNode] = startNode;
-        if (!cableEdit && !spliced) saveLayout();
-       #if JUCE_WINDOWS
-        if (const auto* n = node(draggingNode); n && n->type == NodeType::spatialEq)
-            syncNodeCards(); // Set the final card bounds before restoring its native window.
-       #endif
+        if (saveCanvasLayout && !spliced) saveLayout();
+        if (draggingNode && !spliced) syncNodeCards();
         cancelCanvasGesture();
         if (cableEdit || spliced) rebuildInspector();
         canvas.repaint();
     }
     void cancelCanvasGesture() {
+        cancelCardResize();
        #if JUCE_WINDOWS
         if (const auto it = nodeCards.find(draggingNode); it != nodeCards.end())
             it->second->setRoutingDragPreview(false);
        #endif
         connecting = {}; draggingNode = 0; rewiringLink = -1; rewiringSource = false; panning = false;
-        nodeDragMoved = false; spliceHighlight = -1;
+        nodeDragMoved = false; spliceHighlight = {};
     }
     void zoomAt(juce::Point<float> point, float factor) {
+        if (cardResize) return;
         const auto world = toWorld(point);
         zoom = juce::jlimit(0.35f, 1.8f, zoom * factor);
         pan = point - world * zoom; saveLayout(); syncNodeCards(); canvas.repaint();
@@ -1631,6 +1736,10 @@ private:
             const auto* n = node(p.first);
             const bool open = n && isExpanded(*n);
             child.setProperty("expanded", open, nullptr);
+            if (const auto it = cardSizes.find(p.first); it != cardSizes.end()) {
+                child.setProperty("bodyWidth", it->second.x, nullptr);
+                child.setProperty("bodyHeight", it->second.y, nullptr);
+            }
 
             const auto writePosition = [&](const auto& saved, const char* x, const char* y, bool active) {
                 const auto it = saved.find(p.first);
@@ -1653,7 +1762,8 @@ private:
             desiredInspectorWidth = juce::jlimit(320, 480, int(tree.getProperty("inspectorWidth", 320)));
             desiredModulationHeight = juce::jlimit(160, 480, int(tree.getProperty("modulationHeight", ModulationPanel::preferredHeight)));
         }
-        positions.clear(); compactPositions.clear(); expandedPositions.clear(); expanded.clear(); names.clear();
+        cancelCardResize();
+        positions.clear(); compactPositions.clear(); expandedPositions.clear(); expanded.clear(); cardSizes.clear(); names.clear();
         inspectorVisible = bool(tree.getProperty("inspectorVisible", true));
         modulationVisible = bool(tree.getProperty("modulationVisible", true));
         selectedNode = uint32_t(int(tree.getProperty("selectedNode", 0)));
@@ -1682,6 +1792,10 @@ private:
                 const auto* n = node(key);
                 if (n && isWetBoundary(n->type)) continue;
                 expanded[key] = bool(c.getProperty("expanded", false));
+                const float width = float(c.getProperty("bodyWidth", 0)), height = float(c.getProperty("bodyHeight", 0));
+                if (n && (expandable(*n) || n->type == NodeType::sidechainBlend)
+                    && std::isfinite(width) && std::isfinite(height) && width > 0 && height > 0)
+                    cardSizes[key] = constrainBodySize(*n, {width, height});
                 const auto alias = c.getProperty("name").toString().trim().substring(0, 48);
                 if (alias.isNotEmpty()) names[key] = alias;
                 // Old pocket coordinates used a separate origin and can cover main cards.
@@ -1816,6 +1930,8 @@ private:
             for (size_t field = 0; field < utilityParameterCount; ++field)
                 if (const auto* p = owner.parameters.getRawParameterValue(utilityParameterId(slot, field)))
                     result.utilityValues[slot - 1][field] = p->load();
+        for (size_t slot = 1; slot < 16; ++slot)
+            result.crossoverSlopeValues[slot - 1] = owner.values[crossoverSlopeParameterStart + slot - 1]->load();
         for (const auto& node : result.graph.nodes) if (node.type == NodeType::spatialEq) {
             const auto slot = size_t(routingFxSlot(node.id));
             const auto first = spatialEqParameterIndex(slot, 0, 0);
@@ -1899,6 +2015,7 @@ private:
         from.pop_back();
         current.fxOnUndoMask = s.fxOnUndoMask;
         current.fxMixUndoMask = s.fxMixUndoMask;
+        current.bandCountUndoMask = s.bandCountUndoMask;
         current.creativeUndoMasks = s.creativeUndoMasks;
         current.utilityUndoMasks = s.utilityUndoMasks;
         current.parameterEdit = s.parameterEdit;
@@ -1912,7 +2029,7 @@ private:
         }
         if (!s.parameterEdit) {
             graph = s.graph; loadLayout(s.layout, false); selectedNode = 0; selectedLink = -1;
-            if (!publish(false, &s.routingStateRevision)) { from.push_back(s); to.pop_back(); rebuildInspector(); return; }
+            if (!publish(false, &s.routingStateRevision, s.bandCountUndoMask)) { from.push_back(s); to.pop_back(); rebuildInspector(); return; }
         }
         for (size_t slot = 0; slot < 16; ++slot) {
             const auto id = slot == 0 ? 12u : unsigned(slot + 99);
@@ -1941,6 +2058,8 @@ private:
                                                 setParameter(utilityParameterId(slot, field), s.utilityValues[slot - 1][field]);
             }
             if (slot > 0 && lifecycleChange) {
+                if (after && after->type == NodeType::crossover)
+                    setParameter(crossoverSlopeParameterId(slot), s.crossoverSlopeValues[slot - 1]);
                 if (after && after->type == NodeType::spatialEq) {
                     const auto first = spatialEqParameterIndex(slot, 0, 0);
                     for (size_t field = 0; field < spatialEqParametersPerSlot; ++field)
@@ -1980,7 +2099,7 @@ private:
         status.setColour(juce::Label::textColourId, error.isEmpty() ? themePalette(*this, neon).secondary : themePalette(*this, neon).accent);
         updateButtons();
     }
-    bool publish(bool discardUndoOnReject = true, const uint64_t* historyRevision = nullptr) {
+    bool publish(bool discardUndoOnReject = true, const uint64_t* historyRevision = nullptr, unsigned bandCountEdits = 0) {
         // Parameter-bound mixers follow current base automation on cable edits;
         // stale node copies must never rewind a knob or rebuild while dragging.
         const auto current = owner.getRoutingGraph();
@@ -1993,8 +2112,12 @@ private:
                     // unchanged machine identities. Lifecycle undo restores its
                     // parameter arrays explicitly after graph acceptance.
                     const auto wetOwner = n.wetOwner;
+                    const auto bandCount = n.bandCount;
                     n = old;
                     n.wetOwner = wetOwner;
+                    // A rack mode edit swaps cables and band count as one undoable change.
+                    if (n.type == NodeType::crossover)
+                        if (const int slot = fxSlot(n); slot > 0 && (bandCountEdits & (1u << slot))) n.bandCount = bandCount;
                 }
                 break;
             }
@@ -2030,7 +2153,7 @@ private:
         const auto removing = [id](const RoutingNode& item) { return item.id == id || item.wetOwner == id; };
         for (const auto& child : graph.nodes) if (removing(child)) {
             positions.erase(child.id); compactPositions.erase(child.id); expandedPositions.erase(child.id);
-            expanded.erase(child.id); names.erase(child.id);
+            expanded.erase(child.id); cardSizes.erase(child.id); names.erase(child.id);
         }
         const auto removesId = [&](uint32_t endpoint) {
             const auto* item = node(endpoint);
@@ -2076,7 +2199,7 @@ private:
         graph = current;
         graph.nodes.push_back(copy);
         positions[copy.id] = insertion; compactPositions[copy.id] = insertion;
-        expandedPositions.erase(copy.id); expanded.erase(copy.id);
+        expandedPositions.erase(copy.id); expanded.erase(copy.id); cardSizes.erase(copy.id);
         names.erase(copy.id);
         selectedNode = copy.id; selectedLink = -1;
         publish(); rebuildInspector();
@@ -2262,7 +2385,7 @@ private:
         }
         remember();
         positions[n.id] = insertion; compactPositions[n.id] = insertion;
-        expandedPositions.erase(n.id); expanded.erase(n.id);
+        expandedPositions.erase(n.id); expanded.erase(n.id); cardSizes.erase(n.id);
         graph.nodes.push_back(n); selectedNode = n.id; selectedLink = -1;
 
         if (createDonor) {
@@ -2314,7 +2437,7 @@ private:
             updateButtons(); return;
         }
         inspectorTitle.setText(n ? nodeLabel(*n) : selectedLink >= 0 ? "AUDIO CONNECTION" : "ROUTING INSPECTOR", juce::dontSendNotification);
-        juce::String info = "Select a machine to edit its controls.\n\nInputs accept multiple voices with automatic merge compensation. Each output (each Multiband band) has one outgoing cable. Dragging it to another input replaces its existing links; dropping on empty space disconnects them. Saved fanout remains until that output is edited. A click without dragging leaves wiring unchanged. Drop a disconnected node on a highlighted cable to splice it in.\n\nDrag an occupied input end to reconnect; drop it on empty space to disconnect that cable. Ctrl/Command-drag an output to move a cable's source. Wheel zooms at the cursor; Alt/middle-drag pans.\n\nWet Out and Wet Return patch the owner's wet signal before its Mix. Connect a disconnected FX chain to either pin to put it on that wet path. Main and wet routing may not be joined. Absent voices are hidden; muted voices stay visible. Unconnected inputs receive silence; rejected edits retain accepted routing.";
+        juce::String info = "Select a machine to edit its controls.\n\nInputs accept multiple voices with automatic merge compensation. Each output (each Multiband band) has one outgoing cable. Dragging it to another input replaces its existing links; dropping on empty space disconnects them. Saved fanout remains until that output is edited. A click without dragging leaves wiring unchanged. Drop a disconnected node on a highlighted cable to splice it in. A red highlight rejects the drop.\n\nDrag an occupied input end to reconnect; drop it on empty space to disconnect that cable. Ctrl/Command-drag an output to move a cable's source. Wheel zooms at the cursor; Alt/middle-drag pans.\n\nWet Out and Wet Return patch the owner's wet signal before its Mix. Connect a disconnected FX chain to either pin to put it on that wet path. Main and wet routing may not be joined. Absent voices are hidden; muted voices stay visible. Unconnected inputs receive silence; rejected edits retain accepted routing.";
         if (n) {
             info = "Node ID " + juce::String(n->id);
 
@@ -2623,11 +2746,15 @@ private:
         const auto ports = portSignature();
         if (ports != lastPortSignature) {
             lastPortSignature = ports;
-            connecting = {}; rewiringLink = -1; rewiringSource = false; spliceHighlight = -1;
+            connecting = {}; rewiringLink = -1; rewiringSource = false;
             const auto previousNode = selectedNode;
             const int previousLink = selectedLink;
             validateSelection();
-            if (draggingNode && (!node(draggingNode) || !nodeVisible(*node(draggingNode)))) draggingNode = 0;
+            if (draggingNode && (!node(draggingNode) || !nodeVisible(*node(draggingNode)))) {
+                positions[draggingNode] = startNode;
+                cancelCanvasGesture();
+            }
+            spliceHighlight = nodeDragMoved ? spliceAt(pointer) : SpliceTarget{};
             if (previousNode != selectedNode || previousLink != selectedLink || selectedLink >= 0)
                 rebuildInspector();
             updateButtons(); canvas.repaint();
@@ -2672,6 +2799,13 @@ private:
     Graph graph;
     std::map<std::uint32_t, juce::Point<float>> positions, compactPositions, expandedPositions;
     std::map<std::uint32_t, bool> expanded;
+    std::map<std::uint32_t, juce::Point<int>> cardSizes;
+    struct CardResize {
+        std::uint32_t id;
+        juce::Point<int> start, size;
+        float zoom;
+    };
+    std::optional<CardResize> cardResize;
     std::map<std::uint32_t, std::unique_ptr<NodeCard>> nodeCards;
     bool inspectorVisible = true, modulationVisible = true;
     int lastCardTheme = -1;
@@ -2681,7 +2815,7 @@ private:
     std::uint32_t selectedNode = 0, draggingNode = 0;
     VisualPin connecting;
     int selectedLink = -1, rewiringLink = -1;
-    int spliceHighlight = -1;
+    SpliceTarget spliceHighlight;
     bool nodeDragMoved = false;
     bool rewiringSource = false;
     bool neon = false, panning = false, inspectorDragging = false;

@@ -196,7 +196,7 @@ void utilityRouting() {
     check(!r->requestGraph(g), "nonfinite utility mode accepted");
 }
 void topologyAndLegacy() {
-    RoutingExecutor r; r.prepare(8000);
+    RoutingExecutor r; r.prepare(8000, Multiband::latencySamples);
     auto g = single(NodeType::reverb);
     g.nodes[1].creative[P::reverbDecay] = 1; // 2.278 s
     g.nodes.push_back({101, NodeType::granular});
@@ -217,9 +217,11 @@ void topologyAndLegacy() {
     Graph legacy{{{1, NodeType::lead}, {100, NodeType::chorale}, {101, NodeType::waveshaper},
         {102, NodeType::equalizer}, {103, NodeType::crossover}, {2, NodeType::output}},
         {{1, 100, 0}, {100, 101, 0}, {101, 102, 0}, {102, 103, 0}, {103, 2, 0}}};
-    install(r, legacy); near(r.tailSeconds(), .040 + 1 + 256 + 8, "legacy exact serial tail changed");
-    render(r, {}, 4096); near(r.tailSeconds(), .040 + 1 + 256 + 8, "periodic refresh changed legacy tail");
-    r.reset(); near(r.tailSeconds(), .040 + 1 + 256 + 8, "reset changed published tail");
+    legacy.nodes[4].crossoverLinearPhase = true;
+    const auto serialTail = .040 + 1 + 256 + 2.0 * Multiband::latencySamples / 8000;
+    install(r, legacy); near(r.tailSeconds(), serialTail, "serial crossover tail incorrect");
+    render(r, {}, 4096); near(r.tailSeconds(), serialTail, "periodic refresh changed serial tail");
+    r.reset(); near(r.tailSeconds(), serialTail, "reset changed published tail");
     r.prepare(96000); near(r.tailSeconds(), .040, "reprepare default tail");
     auto invalid = single(NodeType::delay); invalid.links.push_back(invalid.links[0]);
     check(!r.requestGraph(invalid), "invalid graph accepted");

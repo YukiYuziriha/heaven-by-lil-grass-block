@@ -379,6 +379,16 @@ inline void sidechainBlendControls() {
             return candidate.isShowing() && candidate.getText().endsWith("Sidechain Blend");
         }) != nullptr;
     }, "Sidechain Blend Routing inspector was not shown");
+    auto* panel = findMatching<RoutingPanel>(*editor, [](auto& candidate) { return candidate.isShowing(); });
+    require(panel && panel->selectSidechainBlend(), "Could not reveal Sidechain Blend on the Routing canvas");
+    auto* routingCanvas = findMatching<juce::Component>(*panel, [](auto& candidate) { return candidate.getName() == "Routing node canvas"; });
+    require(routingCanvas != nullptr, "Routing canvas missing");
+    auto* inlineBlend = dynamic_cast<juce::Slider*>(find(*routingCanvas, "sidechainBlend"));
+    require(inlineBlend && inlineBlend->isShowing() && inlineBlend->isEnabled()
+            && inlineBlend->getSliderStyle() == juce::Slider::LinearHorizontal
+            && inlineBlend->getParentComponent()->getHeight() <= 60,
+        "Sidechain Blend did not stay visible as a compact inline control");
+    require(inlineBlend->getValue() == 72., "Compact Sidechain Blend lost the host value");
     owner->setSkin(int(Theme::grass));
     awaitUi([&] { return componentTheme(*editor) == Theme::grass; }, "Routing did not switch to Grass Block");
     capture("grass-block-routing");
@@ -388,6 +398,20 @@ inline void sidechainBlendControls() {
 }
 inline void run() {
     guiTestDisplay::enumerate();
+    {
+        auto owner = std::make_unique<Processor>();
+        juce::String error;
+        require(owner->setRoutingGraph(defaultGraph(true, true), error), "Compact Sidechain Blend fixture rejected");
+        RoutingPanel panel(*owner);
+        fitAndAttach(panel, 1080, 850);
+        panel.fit.onClick();
+        require(panel.selectSidechainBlend(), "Compact Sidechain Blend is available");
+        auto* slider = dynamic_cast<juce::Slider*>(find(panel.canvas, "sidechainBlend"));
+        require(slider && slider->isShowing() && slider->getSliderStyle() == juce::Slider::LinearHorizontal
+                && slider->getParentComponent()->getHeight() <= 60,
+                "Routing Sidechain Blend is not a compact inline slider");
+        std::cout << "Routing compact Sidechain Blend check passed\n";
+    }
     const auto linkExists = [](const Graph& graph, uint32_t from, uint32_t to, int sourcePin = 0, int inputPin = 0) {
         return std::any_of(graph.links.begin(), graph.links.end(), [=](const auto& link) {
             return link.source == from && link.destination == to && link.sourcePin == sourcePin && link.inputPin == inputPin;
@@ -405,11 +429,15 @@ inline void run() {
         const auto bounds = panel.canvas.getLocalBounds().toFloat();
         require(bounds.contains(start) && bounds.contains(end), "Splice gesture fell outside the canvas");
         panel.canvas.mouseDown(mouse(panel.canvas, start, start));
-        require(panel.draggingNode == id && panel.spliceHighlight < 0, "Click did not pick up the node or highlighted before a drag");
+        require(panel.draggingNode == id && panel.spliceHighlight.index < 0, "Click did not pick up the node or highlighted before a drag");
         panel.canvas.mouseDrag(mouse(panel.canvas, end, start, true));
-        require(panel.spliceHighlight == (canSplice ? cable->index : -1), "Wrong cable splice highlight during drag");
+        require(panel.spliceHighlight.index == cable->index && panel.spliceHighlight.allowed == canSplice,
+            "Wrong cable or eligibility in the splice preview");
+        panel.canvas.mouseDrag(mouse(panel.canvas, {-20.f, -20.f}, start, true));
+        require(panel.spliceHighlight.index < 0, "Splice highlight persisted after moving off the cable");
+        panel.canvas.mouseDrag(mouse(panel.canvas, end, start, true));
         panel.canvas.mouseUp(mouse(panel.canvas, end, start, true));
-        require(panel.spliceHighlight < 0, "Splice highlight persisted after release");
+        require(panel.spliceHighlight.index < 0, "Splice highlight persisted after release");
     };
     {
         auto owner = std::make_unique<Processor>();
@@ -422,9 +450,19 @@ inline void run() {
         panel.positions[1] = {10, 20}; panel.positions[300] = {230, 20}; panel.positions[200] = {570, 20};
         panel.positions[13] = {800, 20}; panel.positions[301] = {300, 160};
         panel.fit.onClick();
+        // Persist Lead selection before checking that the invalid drag leaves layout untouched.
+        const auto leadPoint = panel.toScreen(panel.nodeBounds(*panel.node(1)).getTopLeft().translated(25, 14));
+        panel.canvas.mouseDown(mouse(panel.canvas, leadPoint, leadPoint));
+        panel.canvas.mouseUp(mouse(panel.canvas, leadPoint, leadPoint));
+        const auto leadPosition = panel.positions.at(1);
+        const auto savedLayout = owner->getRoutingLayout().toXmlString();
+        const auto savedGraph = processorRouting::encode(owner->getRoutingGraph(), "Graph").toXmlString();
         dragOntoCable(panel, 1, 300, 200, false);
-        require(linkExists(owner->getRoutingGraph(), 300, 200, 1, 1), "Dragging a connected node changed the cable");
-        panel.undo.onClick();
+        require(processorRouting::encode(owner->getRoutingGraph(), "Graph").toXmlString() == savedGraph,
+            "Rejected splice changed routing");
+        require(panel.positions.at(1) == leadPosition && owner->getRoutingLayout().toXmlString() == savedLayout,
+            "Rejected splice changed layout");
+        require(!panel.undo.isEnabled() && !panel.redo.isEnabled(), "Rejected splice added history");
         const auto before = panel.positions.at(301);
         dragOntoCable(panel, 301, 300, 200, true);
         const auto spliced = owner->getRoutingGraph();

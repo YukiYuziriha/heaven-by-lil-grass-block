@@ -98,6 +98,23 @@ Switching the Stack/Routing view does not itself change sound.
 - A branched or auxiliary path can make rack topology controls read-only. Use
   Routing to edit those wires/nodes; the rack will not flatten your graph.
 
+### Multiband
+
+Choose two or three bands and set the crossover frequencies in the Routing
+inspector. A Multiband node on the main bus is also editable in **FX Only**;
+use Routing for the branch connections. Colored spectra show actual output
+before downstream effects; solid curves show the filter response.
+
+- **Linear Phase off (default):** Use the original zero-latency crossover,
+  with 24, 48, or 96 dB/oct slopes. The untouched bands recombine to a flat
+  magnitude response, but do not null against dry.
+- **Linear Phase on:** Choose a Wide, Medium, or Narrow transition. The
+  untouched bands recombine to latency-aligned dry. Each serial node adds
+  512 samples (about 10.7 ms at 48 kHz). Turning Linear Phase off removes its
+  delay. The plugin requests host reactivation when the total delay changes;
+  the current mode stays active until the host applies it. The node's separate
+  On/bypass button does not change host latency.
+
 ### Vocal Glitch
 
 Add **Vocal Glitch** from **+ FX** or Routing. With the vocal playing, hit **Grab**

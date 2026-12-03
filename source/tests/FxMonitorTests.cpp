@@ -200,9 +200,9 @@ void bandPorts() {
     for (int count : {2, 3}) for (bool enabled : {false, true}) {
         FxMonitor monitor;
         RoutingExecutor executor;
-        executor.prepare(48000); executor.setFxMonitor(&monitor); monitor.retain(1);
+        executor.prepare(48000, Multiband::latencySamples); executor.setFxMonitor(&monitor); monitor.retain(1);
         RoutingNode split{100, NodeType::crossover};
-        split.enabled = enabled; split.bandCount = count;
+        split.enabled = enabled; split.bandCount = count; split.crossoverLinearPhase = true;
         Graph graph{{{1, NodeType::lead}, split, {13, NodeType::output}}, {{1, 100, 0}, {100, 13, 0}}};
         install(executor, graph);
         Multiband reference; reference.prepare(48000);
@@ -212,8 +212,9 @@ void bandPorts() {
         uint64_t previous = 0;
         for (size_t i = 0; i < 8000; ++i) {
             sources.lead = signal(i, 48000);
-            auto bands = reference.process(sources.lead.left, sources.lead.right, count);
-            if (!enabled) { bands = {}; bands[0] = {sources.lead.left, sources.lead.right}; }
+            Multiband::Bands bands{};
+            if (enabled) bands = reference.process(sources.lead.left, sources.lead.right, count);
+            else bands[0] = reference.delayOnly(sources.lead.left, sources.lead.right);
             ports.push_back(bands);
             executor.process(sources, controls);
             if (!monitor.read(1, frame) || frame.sequence == previous) continue;
@@ -227,6 +228,8 @@ void bandPorts() {
                     for (size_t band = 0; band < 3; ++band) {
                         sum += expected[band][ch];
                         power[band] += double(expected[band][ch]) * expected[band][ch] * .5;
+                        if (int(band) < frame.bandCount)
+                            near(frame.bandSamples[band][ch][j], expected[band][ch], "spectrum window is not the actual band port");
                     }
                     near(frame.output[ch][j], sum, "crossover post is not actual port sum");
                 }

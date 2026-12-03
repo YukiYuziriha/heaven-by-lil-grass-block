@@ -306,8 +306,18 @@ inline constexpr size_t utilityParameterIndex(size_t slot, size_t field) noexcep
         ? utilityParameterStart + (slot - 1) * legacyUtilityParameterCount + field
         : autoLevelParameterStart + (slot - 1) * autoLevelParameterCount + field - legacyUtilityParameterCount;
 }
+inline constexpr size_t crossoverSlopeParameterStart = autoLevelParameterStart + 15 * autoLevelParameterCount;
+inline const auto crossoverSlopeIdStorage = [] {
+    std::array<std::string, 15> ids;
+    for (size_t slot = 1; slot < 16; ++slot)
+        ids[slot - 1] = "fx" + std::to_string(slot) + "CrossoverSlope";
+    return ids;
+}();
+inline const char* crossoverSlopeParameterId(size_t slot) noexcept {
+    return slot > 0 && slot < 16 ? crossoverSlopeIdStorage[slot - 1].c_str() : nullptr;
+}
 inline const auto parameterIds = [] {
-    std::array<const char*, autoLevelParameterStart + 15 * autoLevelParameterCount> ids{};
+    std::array<const char*, crossoverSlopeParameterStart + 15> ids{};
     for (size_t i = 0; i < legacyParameterIds.size(); ++i) ids[i] = legacyParameterIds[i];
     for (size_t i = 0; i < toneParameterIdStorage.size(); ++i)
         ids[legacyParameterIds.size() + i] = toneParameterIdStorage[i].c_str();
@@ -339,6 +349,8 @@ inline const auto parameterIds = [] {
     for (size_t slot = 0; slot < 16; ++slot)
         ids[fxVolumeMatchParameterStart + slot] = fxVolumeMatchParameterId(slot);
     ids[masterGainMatchParameterIndex] = masterGainMatchParameterId;
+    for (size_t slot = 1; slot < 16; ++slot)
+        ids[crossoverSlopeParameterStart + slot - 1] = crossoverSlopeParameterId(slot);
     return ids;
 }();
 static_assert(parameterIds.size() <= ModulationBackend::maxTargets);
@@ -452,6 +464,8 @@ public:
     ModulationSnapshot getModulationSnapshot() const;
 
     Graph getRoutingGraph() const;
+    bool multibandLinearPhase(size_t slot, bool active = false) const;
+    bool setMultibandLinearPhase(size_t slot, bool enabled, juce::String& error);
     bool setRoutingGraph(const Graph&, juce::String& error);
     bool ensureSidechainBlend(juce::String& error);
     // Bit n is unavailable for new allocation in disposable FX slot n (1..15).

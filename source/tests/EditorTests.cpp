@@ -31,6 +31,7 @@
 #include "SpectralMorphUiTests.h"
 #include "NodeGalleryTests.h"
 #include "TypographyMotionTests.h"
+#include "ShowcaseCapture.h"
 #if JUCE_WINDOWS
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -87,7 +88,7 @@ void advancedParameterContract() {
     Processor& owner = *ownerStorage;
     const std::array<const char*, 10> originalNames{"Leveler", "Mix", "Human", "Width", "Formant",
         "Leveler Active", "Doubler Active", "Formant Active", "Bypass", "Output"};
-    expect(owner.getParameters().size() == 4064, "Expected 3914 existing controls and 150 appended Auto Level controls");
+    expect(owner.getParameters().size() == 4079, "Expected 4064 existing controls and 15 appended Multiband slope controls");
     for (size_t slot = 1; slot < 16; ++slot) {
         for (size_t field = 0; field < vocalstack::creativeParameterCount; ++field) {
             const auto expectedIndex = field < 48 ? 1007 + (slot - 1) * 48 + field
@@ -1032,6 +1033,15 @@ int main(int argc, char** argv) {
         try { benchmarkRoutingWork(); return 0; }
         catch (const std::exception& error) { std::cerr << "[FAIL] Native Routing cost probe: " << error.what() << '\n'; return 1; }
     }
+    if (argc == 4 && juce::String(argv[1]) == "--render-readme-showcase") {
+        try {
+            const juce::String effect(argv[2]);
+            if (effect != "multiband" && effect != "granular") throw std::runtime_error("Expected multiband or granular");
+            const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(argv[3]);
+            vocalstack::showcaseCapture::run(effect == "multiband", directory);
+            return 0;
+        } catch (const std::exception& error) { std::cerr << "[FAIL] README showcase: " << error.what() << '\n'; return 1; }
+    }
     if (argc == 2 && juce::String(argv[1]) == "--render-typography-motion") {
         try { vocalstack::typographyMotionTests::capture(); return 0; }
         catch (const std::exception& error) { std::cerr << "[FAIL] Typography/Motion capture: " << error.what() << '\n'; return 1; }
@@ -1203,7 +1213,8 @@ int main(int argc, char** argv) {
         {"Routing first-use packing and independent manual positions", routingExpansion::packingAndPositions},
         {"Routing horizontal packing separates parallel expanded lanes", routingExpansion::horizontalPacking},
         {"Routing layout-only history preserves newer graph and automation", routingExpansion::layoutHistory},
-        {"Routing expansion and position banks survive reopen/state recall", routingExpansion::reopen},
+        {"Routing expansion, positions and custom sizes survive reopen/state recall", routingExpansion::reopen},
+        {"Routing 3D EQ resize tracks zoom and connectors and supports layout history", routingExpansion::resizeSpatialCard},
         {"Expanded routing controls bind parameters in all three themes", routingExpansion::parameterBindings},
         {"Expanded routing virtualization, pan and cursor-centred zoom", routingExpansion::virtualization},
         {"Visible multi-synth scheduler coalescing, cancellation and UI responsiveness", routingExpansion::multiSynthScheduler},

@@ -1,12 +1,9 @@
 # HEAVEN: licenses, corresponding source and build provenance
 
-This notice covers the **HEAVEN by lil grass block 1.16.8** branch build.
-See [Getting Started](../docs/Getting-Started.md) for plugin usage and
-[the 3D EQ integration plan](../docs/Spatial-EQ-UI-Integration-Plan.md) for the UI
-change. In 1.16.8 the wide layout moves Shape and Slope beside the knobs,
-Routing presents the graph and its node together during drags, and the band
-trace follows frequency edits without changing Gain. `BUILD-PROVENANCE.json` records the build
-and exact binary and source-input hashes.
+This notice covers the **HEAVEN by lil grass block 1.16.11** Multiband branch build.
+See [Getting Started](../docs/Getting-Started.md#multiband) for the complementary
+linear-phase crossover, live band spectra, and the 512-sample latency. `BUILD-PROVENANCE.json` records the build and exact binary and
+source-input hashes.
 
 These CLAP/VST3 binaries combine GPLv3-covered Vocal Stack/Vital code with JUCE
 8.0.12 under **AGPLv3**, using the combination permission in section 13 of both
@@ -23,10 +20,11 @@ repository and corresponding-source ZIP for build and license details.
 
 ## Release source and evidence
 
-When publishing a GitHub Release, name the release assets `HEAVEN-1.16.8-Windows-x64.zip`,
-`HEAVEN-1.16.8-corresponding-source.zip` and `SHA256SUMS.txt`. Corresponding
-source is offered at no extra charge under GPLv3/AGPLv3 section 6(d). The source
-archive root is `HEAVEN-1.16.8/`; other versions use their selected version.
+When publishing a GitHub Release, include `HEAVEN-1.16.11-Windows-x64-Setup.exe`,
+`HEAVEN-1.16.11-Windows-x64.zip`, `HEAVEN-1.16.11-corresponding-source.zip` and
+`SHA256SUMS.txt`. Corresponding source is offered at no extra charge under
+GPLv3/AGPLv3 section 6(d). The source archive root is `HEAVEN-1.16.11/`; other
+versions use their selected version.
 
 The source ZIP includes the editable project, build/patch scripts, retained
 Vital subset, embedded fonts, licenses/notices, and complete pinned sources for
@@ -50,7 +48,9 @@ or a claim that the binaries equal an arbitrary Git revision.
 ## Maintainer commands
 
 Run from the repository root using **dedicated 64-bit PowerShell processes**.
-Python 3.12 or later is required. Every command below uses the resource wrapper;
+Python 3.12 or later and NSIS 3.11 or later are required for full packaging.
+Put `makensis.exe` on `PATH` or pass its path via `--makensis` when bundling.
+Every command below uses the resource wrapper;
 none compiles or installs plugins. Refresh requires an already completed,
 successful Release build, its captured wrapper log and an exit-code file
 containing `0`. Use the actual build/log locations for your build.
@@ -59,12 +59,12 @@ containing `0`. Use the actual build/log locations for your build.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Test-Release-Bundles.py
 ```
 
-After completing and validating the 1.16.8 Release build:
+After completing and validating the 1.16.11 Release build:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Refresh-Windows-Package.py --build-directory source/build --build-log source/build/release-build.log --build-exit-file source/build/release-build.exit --version 1.16.8
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Release-Assets.py --working-tree --version 1.16.8 --deps-cache source/build/_deps --output-directory source/build/publication-1.16.8
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Verify-Release-Assets.py --directory source/build/publication-1.16.8 --version 1.16.8
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Refresh-Windows-Package.py --build-directory source/build --build-log source/build/release-build.log --build-exit-file source/build/release-build.exit --version 1.16.11
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Release-Assets.py --working-tree --version 1.16.11 --deps-cache source/build/_deps --output-directory source/build/publication-1.16.11
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Verify-Release-Assets.py --directory source/build/publication-1.16.11 --version 1.16.11
 ```
 
 Refresh changes repository delivery files only, never installed plugins. It
@@ -80,7 +80,7 @@ documents; it includes the selected release validation document if present.
 Use a new output directory; existing ZIPs are not overwritten. Source-only export:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Corresponding-Source.py --working-tree --deps-cache source/build/_deps --output source/build/HEAVEN-1.16.8-corresponding-source.zip
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Corresponding-Source.py --working-tree --deps-cache source/build/_deps --output source/build/HEAVEN-1.16.11-corresponding-source.zip
 ```
 
 `--revision COMMIT` is available for an exact, independently established

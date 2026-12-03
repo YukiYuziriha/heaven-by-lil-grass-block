@@ -47,7 +47,7 @@ void testSerialEdits() {
     const auto empty = rack::remove(rack::remove(removed.graph, 101).graph, 100);
     expect(rack::discover(empty.graph).editable() && rack::discover(empty.graph).effects.empty(), "empty main bus remains editable");
     expect(rack::add(empty.graph, NodeType::reverb).changed, "insert into direct Mix Output");
-    expect(!rack::add(graph, NodeType::splitter).changed && !rack::add(graph, NodeType::crossover).changed, "no structural rack nodes");
+    expect(!rack::add(graph, NodeType::splitter).changed, "ordinary structural nodes are not rack FX");
 }
 void testCustomGraphSafety() {
     auto graph = rack::add(defaultGraph(), NodeType::delay).graph;
@@ -171,6 +171,142 @@ void testMorphDefaultDonorSafety() {
     expectUnchanged(overBudget, serial, "latency rejection rolls back new Morph and default donor cable");
     expect(overBudget.error.find("4096") != std::string::npos, "serial Morph retains executor latency restriction");
 }
+void testMultibandEdits() {
+    const auto added = rack::add(defaultGraph(), NodeType::crossover);
+    expect(added.changed && rack::discover(added.graph).effects == std::vector<uint32_t>({12, 100}), "add one outer Multiband card");
+    const auto& split = added.graph;
+    for (int band = 0; band < 3; ++band) {
+        expect(hasLink(split, 100, 13, 0, band), "empty bands recombine on the Output input");
+        const auto segment = rack::discover(split, 100, band);
+        expect(segment.editable() && segment.effects.empty(), "empty band is editable");
+    }
+    expect(split.nodes.size() == defaultGraph().nodes.size() + 1, "no legacy Sum helper required");
+    expectUnchanged(rack::add(split, NodeType::crossover, 0, 100, 0), split, "nested Multiband refused");
+    expectUnchanged(rack::add(split, NodeType::gain, 0, 100, -1), split, "invalid logical band refused");
+    expectUnchanged(rack::add(split, NodeType::gain, 0, 12, 0), split, "non-crossover parent refused");
+
+    const auto first = rack::add(split, NodeType::spectralMorph, 1u << 2, 100, 0);
+    expect(first.changed && hasLink(first.graph, 14, 102, 1), "band Morph uses shared slots and keeps its donor");
+    const auto second = rack::add(first.graph, NodeType::gain, 1u << 2, 100, 0);
+    expect(second.changed && rack::discover(second.graph, 100, 0).effects == std::vector<uint32_t>({102, 103}), "Low follows serial order");
+    const auto moved = rack::move(second.graph, 103, 0, 100, 0);
+    expect(moved.changed && hasLink(moved.graph, 100, 103) && hasLink(moved.graph, 103, 102)
+        && hasLink(moved.graph, 14, 102, 1) && hasLink(moved.graph, 100, 13, 0, 2), "nested reorder retains donor and other bands");
+    expectUnchanged(rack::remove(moved.graph, 102), moved.graph, "a band child is not an outer peer");
+    expectUnchanged(rack::remove(moved.graph, 102, 100, 2), moved.graph, "a band child is not editable from another band");
+
+    const auto after = rack::add(moved.graph, NodeType::delay);
+    expect(after.changed && hasLink(after.graph, 102, 101) && hasLink(after.graph, 100, 101, 0, 1)
+        && hasLink(after.graph, 100, 101, 0, 2), "append moves all band tails to the following FX input");
+    const auto outerMoved = rack::move(after.graph, 100, 0);
+    expect(outerMoved.changed && rack::discover(outerMoved.graph).effects == std::vector<uint32_t>({100, 12, 101})
+        && hasLink(outerMoved.graph, 11, 100) && hasLink(outerMoved.graph, 102, 12)
+        && hasLink(outerMoved.graph, 103, 102), "moving Multiband carries its nested paths intact");
+    const auto nextSplit = rack::add(after.graph, NodeType::crossover);
+    const auto adjacent = rack::move(nextSplit.graph, 104, 1);
+    expect(nextSplit.changed && adjacent.changed && rack::discover(adjacent.graph).effects == std::vector<uint32_t>({12, 104, 100, 101})
+        && hasLink(adjacent.graph, 104, 100, 0, 2), "two successive outer splits can move independently");
+    const auto lowRemoved = rack::remove(outerMoved.graph, 103, 100, 0);
+    expect(lowRemoved.changed && hasLink(lowRemoved.graph, 100, 102)
+        && hasLink(lowRemoved.graph, 14, 102, 1), "removing band head bridges only its own band");
+    const auto removed = rack::remove(lowRemoved.graph, 100);
+    expect(removed.changed && !rack::find(removed.graph, 100) && !rack::find(removed.graph, 102)
+        && rack::find(removed.graph, 14) && hasLink(removed.graph, 11, 12)
+        && rack::discover(removed.graph).effects == std::vector<uint32_t>({12, 101}), "removing the split removes owned FX, not donor source");
+}
+void testRoutingWiredMultiband() {
+    auto graph = defaultGraph();
+    graph.nodes.push_back({100, NodeType::crossover});
+    graph.nodes.push_back({101, NodeType::gain});
+    graph.nodes.push_back({102, NodeType::delay});
+    graph.links.back() = {12, 100, 0, 0};
+    graph.links.insert(graph.links.end(), {{100, 101, 0, 1}, {100, 13, 0, 0},
+        {101, 102, 0, 0}, {100, 13, 0, 2}, {102, 13, 0, 0}});
+    std::reverse(graph.links.begin(), graph.links.end());
+    expect(rack::discover(graph).effects == std::vector<uint32_t>({12, 100})
+        && rack::discover(graph, 100, 1).effects == std::vector<uint32_t>({101, 102}), "infer band membership from Routing cable order, not creation history");
+    const auto clean = graph;
+    graph.links.push_back({11, 13, 0, 0});
+    expectUnchanged(rack::add(graph, NodeType::gain), graph, "extra main contribution to recombination is custom");
+    expectUnchanged(rack::remove(graph, 101, 100, 1), graph, "nested mutation blocked for custom recombination");
+    graph = clean; graph.links.push_back({1, 12, 0, 0});
+    expect(!rack::discover(graph).editable() && rack::discover(graph).effects == std::vector<uint32_t>({12, 100})
+        && rack::discover(graph, 100, 1).effects == std::vector<uint32_t>({101, 102}), "provable band FX stay nested in outer custom fallback");
+    graph = clean; graph.nodes.push_back({103, NodeType::gain}); graph.links.push_back({101, 103, 0, 0});
+    expect(bool(RoutingExecutor::validate(graph)), "shared-band fixture is legal Routing");
+    expectUnchanged(rack::remove(graph, 100), graph, "outer removal cannot delete a tapped band FX");
+    expectUnchanged(rack::move(graph, 102, 0, 100, 1), graph, "nested reorder cannot move a shared band FX");
+    graph = clean; graph.links.push_back({100, 101, 0, 2});
+    expectUnchanged(rack::remove(graph, 100), graph, "shared band stage cannot be flattened");
+    graph = clean;
+    graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(), [](const auto& link) {
+        return link.source == 100 && link.sourcePin == 2;
+    }), graph.links.end());
+    expectUnchanged(rack::add(graph, NodeType::gain), graph, "incomplete three-band Routing is custom");
+    for (auto& node : graph.nodes) if (node.id == 100) node.bandCount = 2;
+    expect(rack::discover(graph, 100, 2).editable() && rack::discover(graph, 100, 2).effects == std::vector<uint32_t>({101, 102}),
+        "two-band Routing with no stored port maps physical pin 1 to High");
+    const auto expanded = rack::setBandCount(graph, 100, 3);
+    expect(expanded.changed && hasLink(expanded.graph, 100, 101, 0, 2) && hasLink(expanded.graph, 100, 13, 0, 1),
+        "expanding a two-path Routing split inserts an empty Mid");
+}
+void testDormantMid() {
+    auto graph = rack::add(defaultGraph(), NodeType::crossover).graph;
+    graph = rack::add(graph, NodeType::delay, 0, 100, 1).graph;
+    graph = rack::add(graph, NodeType::gain, 0, 100, 2).graph;
+    const auto reduced = rack::setBandCount(graph, 100, 2);
+    expect(reduced.changed && rack::find(reduced.graph, 100)->bandCount == 2 && hasLink(reduced.graph, 100, 101, 0, 2)
+        && hasLink(reduced.graph, 100, 102, 0, 1), "Mid goes silent and High keeps its chain");
+    const auto mid = rack::discover(reduced.graph, 100, 1);
+    expect(!mid.editable() && mid.effects == std::vector<uint32_t>{101}, "dormant Mid remains discoverable and read-only");
+    expectUnchanged(rack::remove(reduced.graph, 101, 100, 1), reduced.graph, "dormant Mid cannot be inadvertently erased");
+    const auto high = rack::add(reduced.graph, NodeType::gain, 0, 100, 2);
+    expect(high.changed && hasLink(high.graph, 100, 101, 0, 2) && hasLink(high.graph, 101, 13), "two-band High edit preserves Mid cables");
+    const auto restored = rack::setBandCount(high.graph, 100, 3);
+    expect(restored.changed && hasLink(restored.graph, 100, 101, 0, 1) && hasLink(restored.graph, 100, 102, 0, 2)
+        && rack::discover(restored.graph, 100, 1).editable()
+        && rack::discover(restored.graph, 100, 2).effects == std::vector<uint32_t>({102, 103}), "restoring Mid does not affect High edits or slot identities");
+    const auto removed = rack::remove(high.graph, 100);
+    expect(removed.changed && !rack::find(removed.graph, 101) && !rack::find(removed.graph, 102), "removing block also removes dormant children");
+}
+void testMultibandUnity() {
+    const auto added = rack::add(defaultGraph(false), NodeType::crossover);
+    expect(added.changed, "unity fixture split added");
+    auto graph = added.graph;
+    for (auto& node : graph.nodes) if (node.id == 100) node.crossoverLinearPhase = true;
+    for (const int count : {3, 2}) {
+        if (count == 2) {
+            const auto reduced = rack::setBandCount(graph, 100, 2);
+            expect(reduced.changed, "unity fixture mode change accepted");
+            graph = reduced.graph;
+        }
+        RoutingExecutor executor;
+        executor.prepare(48000, Multiband::latencySamples);
+        expect(bool(executor.requestGraph(graph)), "unity fixture compiles");
+        RoutingControls controls; controls.mix = 0.f;
+        for (int i = 0; i <= 2 * Multiband::latencySamples; ++i) {
+            RoutingSources sources;
+            if (i == 0) sources.lead = {.5f, -.25f};
+            const auto output = executor.process(sources, controls);
+            const auto expected = i == Multiband::latencySamples ? StereoSample{.5f, -.25f} : StereoSample{};
+            expect(std::abs(output.left - expected.left) < 2e-6f && std::abs(output.right - expected.right) < 2e-6f,
+                "complementary cables sum at unity without residual in either mode");
+        }
+    }
+}
+void testMultibandLinkCapacity() {
+    auto graph = defaultGraph();
+    for (uint32_t id = 200; graph.links.size() < size_t(RoutingExecutor::maxLinks - 3); ++id) {
+        graph.nodes.push_back({id, NodeType::sum});
+        for (int pin = 0; pin < 16 && graph.links.size() < size_t(RoutingExecutor::maxLinks - 3); ++pin)
+            graph.links.push_back({1, id, pin, 0});
+    }
+    const auto full = rack::add(graph, NodeType::crossover);
+    expect(full.changed && full.graph.links.size() == size_t(RoutingExecutor::maxLinks), "Multiband accounts for three net cables");
+    expectUnchanged(rack::add(full.graph, NodeType::gain, 0, 100, 2), full.graph, "band FX share link capacity");
+    graph.nodes.push_back({300, NodeType::sum}); graph.links.push_back({1, 300, 0, 0});
+    expectUnchanged(rack::add(graph, NodeType::crossover), graph, "short link budget cannot partly insert Multiband");
+}
 void testCapacityAndReuse() {
     auto graph = defaultGraph();
     for (int i = 0; i < 15; ++i) {
@@ -185,7 +321,11 @@ void testCapacityAndReuse() {
 }
 }
 int main() {
-    try { testSerialEdits(); testCustomGraphSafety(); testMorphDonorEdits(); testMorphDefaultDonorSafety(); testCapacityAndReuse(); }
+    try {
+        testSerialEdits(); testCustomGraphSafety(); testMorphDonorEdits(); testMorphDefaultDonorSafety();
+        testMultibandEdits(); testRoutingWiredMultiband(); testDormantMid(); testMultibandUnity();
+                testMultibandLinkCapacity(); testCapacityAndReuse();
+    }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
     std::cout << "Main Bus FX rack topology tests passed\n";
 }

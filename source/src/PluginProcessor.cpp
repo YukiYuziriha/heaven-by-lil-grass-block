@@ -410,6 +410,9 @@ State::ParameterLayout Processor::makeParameters() {
             const auto& d = utilityParameters[p];
             appendDescriptor(utilityParameterId(slot, p), "FX " + juce::String(int(slot)) + " Auto Level " + d.label, d, 4);
         }
+    for (size_t slot = 1; slot < 16; ++slot)
+        layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{crossoverSlopeParameterId(slot), 5},
+            "FX " + juce::String(int(slot)) + " Multiband Transition", juce::StringArray{"Wide", "Medium", "Narrow"}, 0));
     return layout;
 }
 
@@ -450,6 +453,7 @@ Settings Processor::settingsFromValues(const std::array<float, parameterIds.size
         processorRouting::applyToneSettings(result.fxSettings[slot], [&](size_t field) {
             return value(toneParameterIndex(slot, field));
         });
+        result.fxSettings[slot].crossoverSlope = int(value(crossoverSlopeParameterStart + slot - 1));
         auto& spatialBands = result.fxSettings[slot].spatialEq.bands;
         for (size_t band = 0; band < spatialBands.size(); ++band) {
             processorRouting::SpatialEqValues v{};
@@ -1109,7 +1113,13 @@ bool Processor::restoreState(const juce::XmlElement& xml) {
                     if (isUtilityEffect(node.type) && node.type != NodeType::autoLevel && processorRouting::fxSlot(node.id) == int(slot))
                         initial = node.utility.values[field];
             }
-            if (i >= autoLevelParameterStart) {
+            if (i >= crossoverSlopeParameterStart) {
+                const auto slot = 1 + i - crossoverSlopeParameterStart;
+                for (const auto& node : active.nodes)
+                    if (node.type == NodeType::crossover && routingFxSlot(node.id) == int(slot))
+                        initial = float(node.crossoverSlope);
+            }
+            if (i >= autoLevelParameterStart && i < crossoverSlopeParameterStart) {
                 const auto offset = i - autoLevelParameterStart;
                 const size_t slot = 1 + offset / autoLevelParameterCount;
                 const size_t field = legacyUtilityParameterCount + offset % autoLevelParameterCount;
@@ -1359,7 +1369,7 @@ Processor::ProcessingRequirements Processor::processingRequirements(const Graph&
             if (!mainWet) result.independentVoices |= bit;
         }
         const auto declaredLatency = routingDeclaredLatency(node.type);
-        if (declaredLatency && node.enabled) {
+        if (declaredLatency && node.enabled && node.type != NodeType::crossover) {
             const int slot = routingFxSlot(node.id);
             if (slot > 0) result.latencyEffects |= uint16_t(1u << slot);
         }
@@ -1447,6 +1457,13 @@ Graph Processor::qualitySnapshot(Graph graph) const {
                     node.utility.values[p] = values[utilityParameterIndex(size_t(slot), p)]->load(std::memory_order_relaxed);
             }
         }
+        if (node.type == NodeType::crossover) {
+            const int slot = routingFxSlot(node.id);
+            if (slot > 0) {
+                node.crossoverSlope = int(values[crossoverSlopeParameterStart + size_t(slot - 1)]->load(std::memory_order_relaxed));
+                node.bandCount = values[toneParameterIndex(size_t(slot), 6)]->load(std::memory_order_relaxed) >= 2.5f ? 3 : 2;
+            }
+        }
         if (node.type != NodeType::waveshaper) continue;
         const int slot = processorRouting::fxSlot(node.id);
         if (slot > 0 && slot < 16) {
@@ -1461,6 +1478,39 @@ Graph Processor::qualitySnapshot(Graph graph) const {
 Graph Processor::getRoutingGraph() const {
     const std::lock_guard<std::recursive_mutex> lock(controlMutex);
     return qualitySnapshot(routingDraft);
+}
+
+bool Processor::multibandLinearPhase(size_t slot, bool active) const {
+    if (!crossoverSlopeParameterId(slot)) return false;
+    const std::lock_guard<std::recursive_mutex> lock(controlMutex);
+    const auto& graph = active && prepared ? routingActive : routingDraft;
+    const auto node = std::find_if(graph.nodes.begin(), graph.nodes.end(), [slot](const auto& n) {
+        return n.type == NodeType::crossover && routingFxSlot(n.id) == int(slot);
+    });
+    return node != graph.nodes.end() && node->crossoverLinearPhase;
+}
+
+bool Processor::setMultibandLinearPhase(size_t slot, bool enabled, juce::String& error) {
+    bool requestActivation = false;
+    {
+        const std::lock_guard<std::recursive_mutex> lock(controlMutex);
+        auto graph = routingDraft;
+        const auto node = std::find_if(graph.nodes.begin(), graph.nodes.end(), [slot](const auto& n) {
+            return n.type == NodeType::crossover && routingFxSlot(n.id) == int(slot);
+        });
+        if (!crossoverSlopeParameterId(slot) || node == graph.nodes.end()) {
+            error = "This Multiband node is no longer in the patch.";
+            return false;
+        }
+        error.clear();
+        if (node->crossoverLinearPhase == enabled) return true;
+        const bool wasPending = restartPending;
+        node->crossoverLinearPhase = enabled;
+        if (!setRoutingGraphLocked(graph, error)) return false;
+        requestActivation = restartPending || wasPending;
+    }
+    updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true).withLatencyChanged(requestActivation));
+    return true;
 }
 
 juce::String Processor::getRoutingError() const {
@@ -1668,6 +1718,8 @@ bool Processor::setRoutingGraphImpl(const Graph& graph, juce::String& error, con
                         if (old == previous.nodes.end() || node.utility.values[p] != old->utility.values[p])
                             setParameterValue(parameterIds[utilityParameterIndex(slot, p)], node.utility.values[p]);
                 }
+                if (slot > 0 && node.type == NodeType::crossover && old == previous.nodes.end())
+                    setParameterValue(crossoverSlopeParameterId(slot), float(node.crossoverSlope));
                 if (slot > 0 && node.type == NodeType::spatialEq) {
                     for (size_t band = 0; band < node.spatialEq.bands.size(); ++band) {
                         const auto next = processorRouting::spatialEqBandValues(node.spatialEq.bands[band]);
@@ -1852,6 +1904,7 @@ bool Processor::setModulationState(const ModulationState& state, juce::String& e
         for (size_t i = 0; i < plan.modulatorCount; ++i) if (plan.modulators[i].id == a.modulatorId) source = i;
         for (size_t i = 0; i < parameterIds.size(); ++i) if (a.targetParameterId == parameterIds[i]) target = i;
         if (source == plan.modulatorCount || target == parameterIds.size()) return fail("Unknown modulation source or parameter ID");
+        if (target >= crossoverSlopeParameterStart) return fail("Multiband transition width is host automation only, not a modulation target");
         if (target >= fxVolumeMatchParameterStart) return fail("Match switches are host automation only, not modulation targets");
         if (target >= spatialEqParameterStart) return fail("3D EQ controls are host automation only, not modulation targets");
         if (target >= sidechainBlendParameterIndex) return fail("Sidechain controls are host automation only, not modulation targets");

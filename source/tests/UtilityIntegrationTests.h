@@ -79,8 +79,8 @@ inline void parameterContract() {
     auto p = std::make_unique<Processor>();
     require(creativeParameterCount == 68 && legacyUtilityParameterCount == 21 && utilityParameterStart == 1772
         && autoLevelParameterCount == 10 && autoLevelParameterStart == 3914 && utilityParameterCount == 31
-        && parameterIds.size() == 4064 && ModulationBackend::maxTargets == 4096, "Expanded host capacity contract");
-    require(p->getParameters().size() == 4064, "Wrong utility host layout count");
+        && parameterIds.size() == 4079 && ModulationBackend::maxTargets == 4096, "Expanded host capacity contract");
+    require(p->getParameters().size() == 4079, "Wrong utility host layout count");
     for (size_t i = 0; i < parameterIds.size(); ++i)
         require(p->getParameters()[int(i)] == p->parameters.getParameter(parameterIds[i]), "Host layout/index mismatch");
     for (size_t slot = 1; slot <= 15; ++slot) for (size_t i = 0; i < utilityParameterCount; ++i) {

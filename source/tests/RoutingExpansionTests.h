@@ -44,23 +44,23 @@ void inspector(Fixture& f, bool visible) {
     expect(divider != nullptr && divider->isShowing() == visible, "Inspector divider visibility differs from sticky preference");
 }
 
-// Geometry of the four fixture node types, from RoutingPanel's public canvas
-// drawing contract: 22px port rows, 6px body gap and 8px bottom padding.
+// Geometry of the four fixture node types, including the resize gutter.
 juce::Rectangle<float> bounds(Processor& owner, uint32_t id) {
     const auto p = position(owner, id);
     const bool open = expanded(owner, id);
-    const float top = id == 11 ? 90.0f : 70.0f;
-    const float width = id == 1 ? 416.0f : id == 100 ? 296.0f : 206.0f;
-    const float height = id == 1 ? 258.0f : id == 100 ? 146.0f : 114.0f;
-    return {p.x, p.y, open ? width : 190.0f, open ? top + height + 8 : top - 6};
+    const float top = (id == 11 || id == 100) ? 90.0f : 70.0f;
+    const auto saved = nodeLayout(owner, id);
+    const float width = float(saved.getProperty("bodyWidth", id == 1 ? 400 : id == 100 ? 204 : 174));
+    const float height = float(saved.getProperty("bodyHeight", id == 1 ? 258 : id == 100 ? 120 : 44));
+    return {p.x, p.y, open ? width + 16 : 190.0f, open ? top + height + 16 : top - 6};
 }
 void pan(Fixture& f, juce::Point<float> delta) {
     const auto start = f.canvas().getLocalBounds().getCentre().toFloat();
     ui::drag(f.canvas(), start, start + delta, juce::ModifierKeys::middleButtonModifier);
 }
-void focus(Fixture& f, uint32_t id, float bodyHeight = 114) {
+void focus(Fixture& f, uint32_t id, float bodyHeight = 44) {
     // Centre the body rather than fitting the entire graph to an illegible scale.
-    const auto target = f.point(id, id == 1 ? 208.0f : id == 100 ? 258.0f : 103.0f, 70 + bodyHeight * .5f);
+    const auto target = f.point(id, id == 1 ? 208.0f : id == 100 ? 110.0f : 95.0f, 70 + bodyHeight * .5f);
     pan(f, f.canvas().getLocalBounds().getCentre().toFloat() - target);
 }
 void toggle(Fixture& f, uint32_t id) {
@@ -200,8 +200,7 @@ void horizontalPacking() {
         const auto neighbour = position(single.owner, 100);
         toggle(single, 13);
         nonoverlap(single);
-        expect(position(single.owner, 13).x >= 642 && position(single.owner, 13).y == 20,
-               "Single expansion pushed downward instead of using adjacent horizontal space");
+        expectPoint(position(single.owner, 13), {640, 20}, "Small output expansion moved despite available space");
         expectPoint(position(single.owner, 100), neighbour, "Single expansion rearranged its neighbour");
         const auto card = bounds(single.owner, 13);
         expect(single.canvas().getLocalBounds().toFloat().contains(juce::Rectangle<float>(
@@ -263,16 +262,23 @@ void layoutHistory() {
 }
 
 void reopen() {
-    Fixture f(graph(), false);
+    Fixture f(graph(), false, true);
+    inspector(f, false);
     move(f, 13, {670, 90});
     const auto compact = position(f.owner, 13);
     toggle(f, 13); move(f, 13, {750, 240}); inspector(f, false);
+    const auto grip = f.point(13, 190 - 12, 70 + 44 + 8);
+    const float scale = float(f.owner.getRoutingLayout().getProperty("zoom"));
+    ui::drag(f.canvas(), grip, grip + juce::Point<float>(48, 32) * scale);
+    expectPoint(position(f.owner, 13, "bodyWidth", "bodyHeight"), {222, 76}, "Initial resize did not persist");
+    focus(f, 13, 76);
     const auto saved = f.owner.getRoutingLayout().createCopy();
     juce::MemoryBlock state; f.owner.getStateInformation(state);
     const auto check = [&](Processor& owner, juce::Component& panel, const juce::String& stage) {
         expect(expanded(owner, 13) && !inspectorVisible(owner), "Reopen lost expanded/sticky state");
         expectPoint(position(owner, 13), {750, 240}, "Reopen lost expanded movement");
         expectPoint(position(owner, 13, "compactX", "compactY"), compact, "Reopen lost compact movement");
+        expectPoint(position(owner, 13, "bodyWidth", "bodyHeight"), {222, 76}, "Reopen lost custom size");
         for (const auto* key : {"zoom", "panX", "panY"}) expectNear(float(owner.getRoutingLayout().getProperty(key)), float(saved.getProperty(key)), "Reopen changed viewport");
         expect(findButton(panel, "<") != nullptr, "Reopened hidden inspector lacks Show action");
         auto* canvas = ui::find<juce::Component>(panel, [](auto& c) { return c.getName() == "Routing node canvas"; });
@@ -281,7 +287,7 @@ void reopen() {
         const float zoom = float(layout.getProperty("zoom"));
         const auto top = (position(owner, 13) + juce::Point<float>(8, 70)) * zoom
                        + juce::Point<float>(float(layout.getProperty("panX")), float(layout.getProperty("panY")));
-        expect(canvas->getLocalBounds().toFloat().contains(juce::Rectangle<float>(top.x, top.y, 190 * zoom, 114 * zoom)),
+        expect(canvas->getLocalBounds().toFloat().contains(juce::Rectangle<float>(top.x, top.y, 222 * zoom, 76 * zoom)),
                stage + ": saved output body is not fully onscreen; fixture cannot require a mounted attachment");
         const auto mounted = [&] {
             auto* gain = ui::find<juce::Slider>(*canvas, [](auto& s) { return s.getComponentID() == "outputGain"; });
@@ -291,17 +297,66 @@ void reopen() {
         routingPolish::pumpTimers();
         mounted();
     };
+    const auto fixtureSize = f.panel->getLocalBounds();
     f.panel.reset();
     f.panel = std::make_unique<vocalstack::RoutingPanel>(f.owner);
-    f.panel->addToDesktop(0); f.panel->setVisible(true);
+    f.panel->setBounds(fixtureSize);
+    vocalstack::guiTestDisplay::attach(*f.panel);
     check(f.owner, *f.panel, "Same-processor panel reopen");
     toggle(f, 13); expectPoint(position(f.owner, 13), compact, "Reopened collapse lost compact bank");
     toggle(f, 13); expectPoint(position(f.owner, 13), {750, 240}, "Reopened expand lost expanded bank");
     auto restored = std::make_unique<Processor>();
     restored->setStateInformation(state.getData(), int(state.getSize()));
     auto panel = std::make_unique<vocalstack::RoutingPanel>(*restored);
-    panel->addToDesktop(0); panel->setVisible(true);
+    panel->setBounds(fixtureSize);
+    vocalstack::guiTestDisplay::attach(*panel);
     check(*restored, *panel, "Binary-state processor reopen");
+}
+
+void resizeSpatialCard() {
+    const auto patch = vocalstack::updateUiTests::effectGraph(NodeType::spatialEq);
+    Fixture f(patch, false, true); inspector(f, false);
+    toggle(f, 100);
+    routingPolish::action(*f.panel, "-");
+    const auto scale = float(f.owner.getRoutingLayout().getProperty("zoom"));
+    pan(f, juce::Point<float>(48, 24) - f.point(100, 0, 0));
+    auto* plot = ui::find<SpatialEqView>(f.canvas(), [](auto&) { return true; });
+    expect(plot && plot->isShowing(), "Expanded 3D EQ plot is missing");
+    expect(f.canvas().getNumChildComponents() == 1, "Expected one expanded 3D EQ card");
+    auto* body = f.canvas().getChildComponent(0);
+    const auto originalSize = body->getLocalBounds().getBottomRight();
+    const auto originalPosition = position(f.owner, 100);
+
+    const auto grip = juce::Point<float>(float(originalSize.x - 4), float(originalSize.y + 8))
+                          .transformedBy(body->getTransform());
+    const juce::Point<int> delta(84, 48);
+    const auto end = grip + delta.toFloat() * scale;
+    auto& canvas = f.canvas();
+    expect(canvas.getComponentAt(grip.roundToInt()) == &canvas, "3D EQ body obscures the resize grip");
+    canvas.mouseDown(ui::mouse(canvas, grip, grip));
+    canvas.mouseDrag(ui::mouse(canvas, end, grip, true));
+    expect(body->getLocalBounds().getBottomRight() == originalSize + delta, "Resize did not scale with zoom");
+    expect(!nodeLayout(f.owner, 100).hasProperty("bodyWidth"), "Preview wrote host layout before mouse-up");
+
+    canvas.mouseUp(ui::mouse(canvas, end, grip, true, 0));
+    expect(ui::find<SpatialEqView>(canvas, [](auto&) { return true; }) == plot && plot->isShowing(),
+           "Resize discarded the 3D EQ plot");
+    expectPoint(position(f.owner, 100), originalPosition, "Resize moved the card anchor");
+    expectPoint(position(f.owner, 100, "bodyWidth", "bodyHeight"), (originalSize + delta).toFloat(), "Resize lost its final dimensions");
+    routingPolish::action(*f.panel, "Undo");
+    expect(!nodeLayout(f.owner, 100).hasProperty("bodyWidth"), "Undo retained custom size");
+    routingPolish::action(*f.panel, "Redo");
+    toggle(f, 100); toggle(f, 100);
+    expectPoint(position(f.owner, 100, "bodyWidth", "bodyHeight"), (originalSize + delta).toFloat(), "Re-expansion lost custom size");
+    f.expectGraph(patch, "Resize or resize history changed connectors");
+    auto disconnected = patch;
+    disconnected.links.pop_back();
+    const auto output = f.point(100, float(originalSize.x + delta.x + 16), 42.0f);
+    const auto empty = canvas.getLocalBounds().getBottomRight().toFloat().translated(-20, -20);
+    ui::drag(canvas, output, empty);
+    f.expectGraph(disconnected, "Audio cable could not be grabbed at the resized output pin");
+    routingPolish::action(*f.panel, "Undo");
+    f.expectGraph(patch, "Cable undo after resize failed");
 }
 
 void binding(Fixture& f, const juce::String& id) {
@@ -343,7 +398,7 @@ void parameterBindings() {
     for (int theme = 0; theme < 3; ++theme) {
         Fixture f(graph(), false); routingExpansion::theme(f, theme); inspector(f, false);
         for (auto id : {1u, 11u, 100u, 13u}) {
-            toggle(f, id); focus(f, id, id == 1 ? 258 : id == 100 ? 146 : 114);
+            toggle(f, id); focus(f, id, id == 1 ? 258 : id == 100 ? 120 : 44);
             binding(f, id == 1 ? "leadGain" : id == 11 ? "double" : id == 100 ? "fx1Mix" : "outputGain");
             if (id == 100) {
                 auto& on = ui::button(f.canvas(), "FX enabled");
@@ -367,6 +422,11 @@ void parameterBindings() {
             });
             expect(slider != nullptr, "Expanded effect missing non-Mix parameter control");
             binding(effect, slider->getComponentID());
+            if (type == NodeType::gain) {
+                auto* visual = ui::find<juce::Component>(effect.canvas(), [](auto& c) { return c.getComponentID() == "utilityVisual"; });
+                expect(effect.canvas().getChildComponent(0)->getHeight() < 150 && (!visual || !visual->isShowing()),
+                       "Expanded Gain should show its two controls without the full inspector layout");
+            }
             expectPassiveControls(*effect.panel);
             // Parent changes recreate ComboBox labels. A fresh virtualized mount
             // must remain passive too; never exempt those internal labels.
@@ -446,7 +506,7 @@ enum class InterruptedControl { output, creative, utility, synthHandle, eqHandle
 enum class Unmount { hide, panAway, destroy };
 
 juce::String interruptionName(InterruptedControl control, Unmount removal) {
-    const auto name = control == InterruptedControl::output ? "Output knob" : control == InterruptedControl::creative ? "Creative slider"
+    const auto name = control == InterruptedControl::output ? "Output slider" : control == InterruptedControl::creative ? "Creative slider"
                     : control == InterruptedControl::utility ? "Utility slider" : control == InterruptedControl::synthHandle ? "Synth handle" : "EQ handle";
     return juce::String(name) + (removal == Unmount::hide ? " / hide" : removal == Unmount::panAway ? " / offscreen pan" : " / destroy");
 }
@@ -466,7 +526,7 @@ void setupInterruptedControl(Fixture& f, InterruptedControl control) {
     inspector(f, false);
     const auto id = control == InterruptedControl::output ? 13u : 100u;
     ui::click(f.canvas(), f.point(id, 175, 14));
-    focus(f, id, control == InterruptedControl::output ? 114 : 470);
+    focus(f, id, control == InterruptedControl::output ? 44 : 470);
     if (control == InterruptedControl::eqHandle) {
         setParameter(f.owner, "fx1EqBand1On", 1); setParameter(f.owner, "fx1EqBand1Mode", 0);
         setParameter(f.owner, "fx1EqBand1Frequency", 1000); setParameter(f.owner, "fx1EqBand1Gain", 6);
@@ -593,8 +653,7 @@ CapturedDrag interruptedDrag(Fixture& f, InterruptedControl control) {
         drag.target = &slider; drag.ids = {id};
         const auto track = slider.getLookAndFeel().getSliderLayout(slider).sliderBounds.toFloat();
         drag.from = track.getCentre();
-        drag.to = drag.from.translated(control == InterruptedControl::output ? 25.f : track.getWidth() * .2f,
-                                      control == InterruptedControl::output ? -25.f : 0.f);
+        drag.to = drag.from.translated(track.getWidth() * .2f, 0.f);
     }
     expect(drag.target->isShowing(), "Interrupted drag target is hidden");
     expect(f.canvas().getLocalBounds().contains(f.canvas().getLocalPoint(drag.target, drag.from).roundToInt())

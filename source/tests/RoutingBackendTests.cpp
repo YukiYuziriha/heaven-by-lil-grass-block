@@ -332,7 +332,7 @@ void activePlanTails() {
     };
     RoutingExecutor r;
     tailNear(r.tailSeconds(), 0, "unprepared tail");
-    r.prepare(48000);
+    r.prepare(48000, Multiband::latencySamples);
     tailNear(r.tailSeconds(), .040, "default routing advertises excessive tail");
     const auto install = [&](const Graph& graph, double expected) {
         const double before = r.tailSeconds();
@@ -354,7 +354,8 @@ void activePlanTails() {
     Graph serial{{{1,NodeType::lead},{100,NodeType::chorale},{101,NodeType::waveshaper},
         {102,NodeType::equalizer},{103,NodeType::crossover},{2,NodeType::output}},
         {{1,100,0},{100,101,0},{101,102,0},{102,103,0},{103,2,0}}};
-    install(serial, .040+1.0+256+8);
+    serial.nodes[4].crossoverLinearPhase = true;
+    install(serial, .040 + 1.0 + 256 + 2.0 * Multiband::latencySamples / 48000);
     auto parallel = serial;
     parallel.links = {{1,100,0},{1,101,0},{1,102,0},{1,103,0},
         {100,2,0},{101,2,0},{102,2,0},{103,2,0}};
@@ -375,7 +376,7 @@ void activePlanTails() {
     tailNear(r.tailSeconds(),.040,"rejected graph changed tail");
 
     VocalEngine engine; Settings settings;
-    engine.prepare(48000,1,2,settings);
+    engine.prepare(48000,1,2,settings,Multiband::latencySamples);
     const double defaultTail = engine.tailSeconds();
     check(defaultTail >= .040 && defaultTail < 1, "default engine still advertises worst-case tail");
     check(bool(engine.requestGraph(direct())),"engine tail direct request");
@@ -386,7 +387,8 @@ void activePlanTails() {
     tailNear(engine.tailSeconds(),defaultTail-.040,"engine did not use active routing tail");
     check(bool(engine.requestGraph(serial)),"engine tail serial request");
     audio = true; engine.process(in,out,64,settings); audio = false;
-    tailNear(engine.tailSeconds(),defaultTail-.040+.040+1.0+256+8,"engine serial tail forwarding");
+    tailNear(engine.tailSeconds(),defaultTail + 1.0 + 256 + 2.0 * Multiband::latencySamples / 48000,
+             "engine serial tail forwarding");
     check(allocations == 0 && destructions == 0,"tail publication allocated/destroyed on audio");
 }
 #include "RoutingSplitterTests.h"

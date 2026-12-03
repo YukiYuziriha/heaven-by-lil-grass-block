@@ -35,7 +35,10 @@ struct FxMonitorFrame {
     size_t historyUsed = 0;
     uint64_t historySamples = 0;
     size_t historyBinSamples = 960;
-    std::array<std::array<float, sampleCount>, 2> input{}, output{};
+    using StereoWindow = std::array<std::array<float, sampleCount>, 2>;
+    StereoWindow input{}, output{};
+    // Actual crossover ports before downstream FX, oldest first like input.
+    std::array<StereoWindow, 3> bandSamples{};
     // Linear amplitude RMS: sqrt(mean((L*L + R*R)/2)), over this window.
     // Crossover ports only; bypass has one full-band port, unused entries zero.
     std::array<float, 3> bandRms{};
@@ -215,10 +218,11 @@ public:
         if (hasCrusherHold) s.staging.crusherHeldLeft[p] = *crusherHeldLeft;
         s.staging.input[0][p] = inL; s.staging.input[1][p] = inR;
         s.staging.output[0][p] = outL; s.staging.output[1][p] = outR;
-        for (size_t b = 0; b < 3; ++b)
-            s.powers[b][p] = int(b) < bandCount
-                ? (double(bands[b][0]) * bands[b][0] + double(bands[b][1]) * bands[b][1]) * 0.5
-                                : (b == 0 && hasWet ? (double(wetL) * wetL + double(wetR) * wetR) * .5 : 0);
+        for (size_t b = 0; b < bands.size() && int(b) < bandCount; ++b) {
+            s.staging.bandSamples[b][0][p] = bands[b][0];
+            s.staging.bandSamples[b][1][p] = bands[b][1];
+        }
+        if (hasWet) s.wetPowers[p] = (double(wetL) * wetL + double(wetR) * wetR) * .5;
         s.position = (p + 1) % FxMonitorFrame::sampleCount;
         s.used = std::min(s.used + 1, FxMonitorFrame::sampleCount);
         ++s.elapsed;
@@ -240,7 +244,7 @@ private:
         std::atomic<uint64_t> request{0}, latest{0};
         std::array<Buffer, 3> buffers;
         FxMonitorFrame staging;
-        std::array<std::array<double, FxMonitorFrame::sampleCount>, 3> powers{};
+        std::array<double, FxMonitorFrame::sampleCount> wetPowers{};
         uint64_t generation = 0, sequence = 0, epoch = 0;
         size_t used = 0, position = 0, elapsed = 0;
         bool enabled = false, hasUtilityDynamics = false;
@@ -281,9 +285,20 @@ private:
             }
             frame.hasCrusherHold = s.staging.hasCrusherHold;
             if (frame.hasCrusherHold) copy(s.staging.crusherHeldLeft, frame.crusherHeldLeft);
-            for (size_t band = 0; band < 3; ++band) {
+            frame.bandRms = {};
+            for (size_t band = 0; band < frame.bandSamples.size(); ++band) {
+                if (int(band) >= s.staging.bandCount) {
+                    if (int(band) < frame.bandCount) frame.bandSamples[band] = {};
+                    continue;
+                }
+                const auto& samples = s.staging.bandSamples[band];
+                for (size_t ch = 0; ch < samples.size(); ++ch)
+                    copy(samples[ch], frame.bandSamples[band][ch]);
                 double power = 0;
-                for (auto x : s.powers[band]) power += x;
+                for (size_t j = 0; j < FxMonitorFrame::sampleCount; ++j) {
+                    const double left = samples[0][j], right = samples[1][j];
+                    power += (left * left + right * right) * .5;
+                }
                 frame.bandRms[band] = float(std::sqrt(power / FxMonitorFrame::sampleCount));
             }
             // Same exclusive payload ownership as the full-rate windows: no
@@ -297,8 +312,12 @@ private:
             frame.historySamples = s.staging.historySamples;
             frame.historyBinSamples = historyInterval;
             frame.hasWet = s.staging.hasWet;
-            frame.wetRms = frame.hasWet ? frame.bandRms[0] : 0;
-            if (frame.hasWet) frame.bandRms[0] = 0;
+            frame.wetRms = 0;
+            if (frame.hasWet) {
+                double power = 0;
+                for (auto x : s.wetPowers) power += x;
+                frame.wetRms = float(std::sqrt(power / FxMonitorFrame::sampleCount));
+            }
             frame.nodeId = s.staging.nodeId;
             frame.bandCount = s.staging.bandCount;
             frame.nodeKind = s.staging.nodeKind;

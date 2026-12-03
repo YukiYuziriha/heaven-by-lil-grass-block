@@ -80,7 +80,7 @@ public:
     int latency() const noexcept { return vocalLatency() + routingReserve; }
     // Active routing plan's longest connected tail, plus source delay/latency.
     // Queued graph edits update the routing bound when audio installs them.
-    // Tone EQ/LR4 phase and ADAA phase are not integer sample latency.
+    // Minimum-phase EQ and ADAA phase are not integer sample latency.
     double tailSeconds() const noexcept {
         return (latencySamples + routingReserve + maxDoubleDelay) / rate + routing.tailSeconds();
     }

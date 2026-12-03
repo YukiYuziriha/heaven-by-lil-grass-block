@@ -14,17 +14,23 @@ namespace vocalstack {
 // Host-bound tabs over the processor's graph. No private graph/FX-slot pool.
 class MainBusFxRackPanel final : public juce::Component, private juce::Timer {
 public:
-    explicit MainBusFxRackPanel(Processor& processor) : owner(processor) {
-        setName("Main Bus FX rack"); setComponentID("mainBusFxRack");
+    explicit MainBusFxRackPanel(Processor& processor, uint32_t crossover = 0, int band = -1)
+        : owner(processor), crossoverId(crossover), bandIndex(band) {
+        setName(crossover ? "Multiband FX rack" : "Main Bus FX rack");
+        setComponentID(crossover ? "multibandFxRack" + juce::String(band) : juce::String("mainBusFxRack"));
         setLookAndFeel(&panelStyle);
         add.setButtonText("Add FX"); add.setComponentID("mainBusAddFx");
-        add.onClick = [this] { showAddMenu(); };
+        add.onClick = [this] {
+            if (openRoutingInstead) { if (onOpenRouting) onOpenRouting(); }
+            else showAddMenu();
+        };
         addAndMakeVisible(add); addAndMakeVisible(status); addAndMakeVisible(viewport);
         viewport.setComponentID("mainBusFxRowViewport");
         content.setComponentID("mainBusFxRow");
         viewport.setViewedComponent(&content, false); viewport.setScrollBarsShown(false, true);
         status.setFont(juce::Font(pixelFontOptions(11.f)));
-        detail::passiveControl(*this); sync(); startTimerHz(12);
+        detail::passiveControl(*this);
+        if (!crossoverId) { sync(); startTimerHz(12); }
     }
     ~MainBusFxRackPanel() override {
         stopTimer(); viewport.setViewedComponent(nullptr, false); setLookAndFeel(nullptr);
@@ -53,7 +59,7 @@ public:
         resized(); repaint();
     }
     void sync() {
-        const auto graph = owner.getRoutingGraph(); const auto segment = mainBusFx::discover(graph);
+        const auto graph = owner.getRoutingGraph(); const auto segment = discover(graph);
         juce::String signature;
         for (auto id : segment.effects) if (const auto* node = mainBusFx::find(graph, id))
             signature += juce::String(id) + ":" + juce::String(int(node->type)) + ";";
@@ -89,12 +95,17 @@ public:
         const auto capacity = mainBusFx::capacityProblem(graph, owner.spentFxSlots());
         const auto reason = !segment.editable() ? segment.unavailable : !commitGraph
             ? std::string("Shared Routing Undo bridge unavailable; parameter editing remains active.") : capacity;
-        add.setEnabled(segment.editable() && capacity.empty() && bool(commitGraph));
+        const bool openInstead = crossoverId && !segment.editable();
+        const bool addLayoutChanged = openRoutingInstead != openInstead;
+        openRoutingInstead = openInstead;
+        add.setButtonText(openRoutingInstead ? "Edit in Routing" : "Add FX");
+        add.setEnabled(openRoutingInstead ? bool(onOpenRouting) : segment.editable() && capacity.empty() && bool(commitGraph));
         add.setTooltip(juce::String(reason));
         for (auto& card : cards) {
             card->remove.setEnabled(segment.editable() && bool(commitGraph));
             card->canReorder = segment.editable() && bool(commitGraph);
             card->syncTabState();
+            if (card->isVisible()) card->syncBands(graph);
             card->remove.setTooltip(segment.editable() ? "Remove this routing node (Undo in Routing)" : juce::String(segment.unavailable));
             card->handle.setTooltip(card->canReorder ? "Select FX; drag horizontally to reorder (Undo in Routing)" : "Select FX / " + juce::String(reason));
         }
@@ -102,16 +113,18 @@ public:
                     ? (owner.routingRestartPending() ? "APPLYING ROUTING / Host reactivation requested. " : juce::String()) + lastError
                     : owner.routingRestartPending()
             ? "APPLYING ROUTING / Host reactivation requested; current audio stays active until applied."
-            : reason.empty() ? "MAIN BUS FX  /  same nodes as Routing  /  before Output trim"
+            : reason.empty() ? (crossoverId ? "BAND FX / same nodes as Routing" : "MAIN BUS FX  /  same nodes as Routing  /  before Output trim")
             : juce::String(reason), juce::dontSendNotification);
         status.setTooltip(status.getText());
+        if (addLayoutChanged) resized();
         notifyPreferredHeightChanged();
     }
     void resized() override {
         auto area = getLocalBounds().reduced(rackInset);
+        const int addWidth = openRoutingInstead ? 138 : 76;
         viewport.setVisible(!cards.empty());
         if (cards.empty()) {
-            add.setBounds(area.removeFromLeft(76).reduced(2, 2));
+            add.setBounds(area.removeFromLeft(addWidth).reduced(2, 2));
             area.removeFromLeft(6);
             status.setBounds(area);
             viewport.setBounds(juce::Rectangle<int>{});
@@ -120,7 +133,7 @@ public:
         }
         status.setBounds(area.removeFromBottom(statusHeight));
         auto header = area.removeFromTop(tabStripHeight);
-        add.setBounds(header.removeFromRight(76).reduced(2, 4));
+        add.setBounds(header.removeFromRight(addWidth).reduced(2, 4));
         header.removeFromRight(4);
         viewport.setBounds(header);
         int total = 0;
@@ -145,7 +158,19 @@ public:
     }
 private:
     static constexpr int rackInset = 6, tabStripHeight = 42, statusHeight = 18;
+    mainBusFx::Segment discover(const Graph& graph) const {
+        return crossoverId ? mainBusFx::discover(graph, crossoverId, bandIndex) : mainBusFx::discover(graph);
+    }
+    void removeEffect(uint32_t id) {
+        const auto graph = owner.getRoutingGraph();
+        apply(crossoverId ? mainBusFx::remove(graph, id, crossoverId, bandIndex) : mainBusFx::remove(graph, id));
+    }
+    void moveEffect(uint32_t id, size_t index) {
+        const auto graph = owner.getRoutingGraph();
+        apply(crossoverId ? mainBusFx::move(graph, id, index, crossoverId, bandIndex) : mainBusFx::move(graph, id, index));
+    }
     static juce::String name(NodeType type) {
+        if (type == NodeType::crossover) return "Multiband";
         if (type == NodeType::spectralMorph) return "Spectral Morph";
         if (isCreativeEffect(type)) return CreativeEffectPanel::effectName(creativeKind(type));
         if (isUtilityEffect(type)) return UtilityEffectPanel::effectName(utilityKind(type));
@@ -173,10 +198,11 @@ private:
             void mouseDown(const juce::MouseEvent& e) override {
                 if (!e.mods.isLeftButtonDown()) return;
                 card.rack.select(card.model.id);
+                started = card.canReorder;
+                if (!started) return;
                 startX = e.getEventRelativeTo(&card.rack.content).x;
-                started = true;
                 signature = card.rack.cardSignature;
-                order = mainBusFx::discover(card.rack.owner.getRoutingGraph()).effects;
+                order = card.rack.discover(card.rack.owner.getRoutingGraph()).effects;
                 card.rack.dragTarget = int(std::find_if(card.rack.cards.begin(), card.rack.cards.end(),
                     [this](const auto& c) { return c.get() == &card; }) - card.rack.cards.begin());
             }
@@ -194,7 +220,7 @@ private:
             }
             void mouseUp(const juce::MouseEvent& e) override {
                 const bool valid = started && card.canReorder && signature == card.rack.cardSignature
-                    && order == mainBusFx::discover(card.rack.owner.getRoutingGraph()).effects;
+                    && order == card.rack.discover(card.rack.owner.getRoutingGraph()).effects;
                 started = false;
                 if (!valid || std::abs(e.getEventRelativeTo(&card.rack.content).x - startX) < 5) return;
                 const auto id = card.model.id; auto* rack = &card.rack;
@@ -202,8 +228,8 @@ private:
                 juce::Component::SafePointer<MainBusFxRackPanel> safe(rack);
                 const auto expectedOrder = order;
                 juce::MessageManager::callAsync([safe, id, index, expectedOrder] {
-                    if (safe && mainBusFx::discover(safe->owner.getRoutingGraph()).effects == expectedOrder)
-                        safe->apply(mainBusFx::move(safe->owner.getRoutingGraph(), id, size_t(index)));
+                    if (safe && safe->discover(safe->owner.getRoutingGraph()).effects == expectedOrder)
+                        safe->moveEffect(id, size_t(index));
                 });
             }
         private:
@@ -219,7 +245,8 @@ private:
             tab.setComponentID("mainBusFxTab" + juce::String(model.id));
             tab.setName(getName());
             tab.addAndMakeVisible(handle); tab.addAndMakeVisible(enabled);
-            tab.addAndMakeVisible(remove);
+            tab.addChildComponent(remove);
+            remove.setVisible(mainBusFx::eligible(model.type));
             remove.setComponentID("mainBusFxRemove");
             handle.setButtonText(name(model.type) + " #" + juce::String(model.id));
             enabled.setButtonText("On"); enabled.setClickingTogglesState(true);
@@ -271,15 +298,17 @@ private:
             }
             remove.onClick = [this] {
                 const auto id = model.id; juce::Component::SafePointer<MainBusFxRackPanel> safe(&rack);
-                juce::MessageManager::callAsync([safe, id] { if (safe) safe->apply(mainBusFx::remove(safe->owner.getRoutingGraph(), id)); });
+                juce::MessageManager::callAsync([safe, id] { if (safe) safe->removeEffect(id); });
             };
+            if (model.type == NodeType::crossover) setupBands();
             detail::passiveControl(*this);
             detail::passiveControl(tab);
         }
         ~Card() override { cancelEditing(); bodyViewport.setViewedComponent(nullptr, false); }
                 int preferredTabWidth() {
                     const auto font = themeFont(Theme::neon, 12.f, juce::Font::bold);
-                    return int(std::ceil(juce::GlyphArrangement::getStringWidth(font, handle.getButtonText()))) + 62;
+                    const int controlsWidth = remove.isVisible() ? 62 : 40;
+                    return int(std::ceil(juce::GlyphArrangement::getStringWidth(font, handle.getButtonText()))) + controlsWidth;
                 }
         int preferredHeightForWidth(int cardWidth) {
             const int width = juce::jmax(1, cardWidth - 2 * cardInset);
@@ -320,7 +349,7 @@ private:
             auto area = getLocalBounds().reduced(cardInset);
             if (volumeMatch) volumeMatch->setBounds(area.removeFromTop(matchHeight()).withWidth(juce::jmin(320, area.getWidth())));
             auto header = tab.getLocalBounds().reduced(1);
-            remove.setBounds(header.removeFromRight(22));
+            if (remove.isVisible()) remove.setBounds(header.removeFromRight(22));
             enabled.setBounds(header.removeFromRight(30));
             handle.setBounds(header);
             if (fullPanel && !dynamic_cast<ToneEffectPanel*>(fullPanel.get())) fullPanel->setBounds(area);
@@ -335,6 +364,14 @@ private:
                     const int panelHeight = tonePanel->preferredContentHeight(width);
                     controls.setSize(width, juce::jmax(area.getHeight(), toneContentHeight(*tonePanel, width)));
                     fullPanel->setBounds(0, 0, width, panelHeight);
+                    if (bandRacks[0]) {
+                        auto tabs = juce::Rectangle<int>(8, panelHeight, juce::jmax(0, width - 16), bandTabsHeight);
+                        for (auto& button : bandButtons) if (button.isVisible())
+                            button.setBounds(tabs.removeFromLeft(76).reduced(1, 2));
+                        const int bodyWidth = juce::jmax(1, width - 16);
+                        auto& band = *bandRacks[size_t(selectedBand)];
+                        band.setBounds(8, panelHeight + bandTabsHeight, bodyWidth, bandBodyHeight(bodyWidth));
+                    }
                 } else if (model.type == NodeType::chorale && knobs.size() == 2) {
                     const int barWidth = juce::jmax(1, width - 16);
                     controls.setSize(width, juce::jmax(area.getHeight(), 16 + 2 * mixHeight + controlGap));
@@ -359,6 +396,15 @@ private:
             if (auto* panel = dynamic_cast<CreativeEffectPanel*>(fullPanel.get())) panel->setNeon(neon);
             if (auto* panel = dynamic_cast<UtilityEffectPanel*>(fullPanel.get())) panel->setNeon(neon);
             if (auto* panel = dynamic_cast<ToneEffectPanel*>(fullPanel.get())) panel->setNeon(neon);
+            if (bandRacks[0]) {
+                for (auto& button : bandButtons) {
+                    button.setColour(juce::TextButton::buttonColourId, p.inset);
+                    button.setColour(juce::TextButton::textColourOffId, p.text);
+                    button.setColour(juce::TextButton::buttonOnColourId, p.accent);
+                    button.setColour(juce::TextButton::textColourOnId, p.accent.contrasting());
+                }
+                for (auto& band : bandRacks) band->setNeon(neon);
+            }
             repaint();
         }
         void paint(juce::Graphics& g) override {
@@ -376,6 +422,27 @@ private:
                              active ? selectedText : selectedText.interpolatedWith(p.accent, .25f));
         }
         void cancelEditing() { cancelGestures(*this); }
+        void syncBands(const Graph& graph) {
+            if (!bandRacks[0]) return;
+            const auto* node = mainBusFx::find(graph, model.id);
+            if (!node) return;
+            const bool three = node->bandCount != 2;
+            if (!three && selectedBand == 1) selectedBand = 0;
+            static_cast<ToneEffectPanel&>(*fullPanel).setRackBandCountEditable(
+                bool(rack.commitGraph) && mainBusFx::discover(graph, model.id, 2).editable());
+            bool layoutChanged = bandButtons[1].isVisible() != three;
+            for (size_t i = 0; i < bandRacks.size(); ++i) {
+                const bool active = int(i) == selectedBand;
+                auto& band = *bandRacks[i];
+                if (band.isVisible() && !active) band.cancelRackEditing();
+                layoutChanged |= band.isVisible() != active;
+                band.setVisible(active);
+                bandButtons[i].setVisible(i != 1 || three);
+                bandButtons[i].setToggleState(active, juce::dontSendNotification);
+            }
+            bandRacks[size_t(selectedBand)]->sync();
+            if (layoutChanged) resized();
+        }
         void showSelected(bool selected) {
             if (!selected && isVisible()) cancelEditing();
             setVisible(selected);
@@ -394,8 +461,40 @@ private:
                 if (auto* viewport = dynamic_cast<juce::Viewport*>(child)) return viewport;
             return nullptr;
         }
+        static constexpr int bandTabsHeight = 32;
+        int bandBodyHeight(int width) const {
+            return bandRacks[size_t(selectedBand)]->preferredHeightForWidth(width);
+        }
         int toneContentHeight(const ToneEffectPanel& tone, int width) const {
-            return tone.preferredContentHeight(juce::jmax(1, width)) + (knobs.empty() ? 0 : mixHeight + controlGap);
+            return tone.preferredContentHeight(juce::jmax(1, width)) + (knobs.empty() ? 0 : mixHeight + controlGap)
+                + (bandRacks[0] ? bandTabsHeight + bandBodyHeight(juce::jmax(1, width - 16)) + 8 : 0);
+        }
+        void setupBands() {
+            auto& tone = static_cast<ToneEffectPanel&>(*fullPanel);
+            tone.useRackBandCount([this](int count) {
+                rack.apply(mainBusFx::setBandCount(rack.owner.getRoutingGraph(), model.id, count));
+            });
+            constexpr std::array names{"Low", "Mid", "High"};
+            for (size_t i = 0; i < bandRacks.size(); ++i) {
+                auto& button = bandButtons[i];
+                button.setButtonText(names[i]);
+                button.setComponentID("multibandBand" + juce::String(int(i)));
+                button.onClick = [this, i] {
+                    selectedBand = int(i);
+                    syncBands(rack.owner.getRoutingGraph());
+                    resized();
+                    rack.notifyPreferredHeightChanged();
+                };
+                controls.addAndMakeVisible(button);
+                auto band = std::make_unique<MainBusFxRackPanel>(rack.owner, model.id, int(i));
+                band->commitGraph = [this](const Graph& graph, juce::String& error) {
+                    return rack.commitGraph && rack.commitGraph(graph, error);
+                };
+                band->onOpenRouting = [this] { if (rack.onOpenRouting) rack.onOpenRouting(); };
+                band->onPreferredHeightChanged = [this] { resized(); rack.notifyPreferredHeightChanged(); };
+                controls.addChildComponent(*band);
+                bandRacks[i] = std::move(band);
+            }
         }
         static void cancelGestures(juce::Component& component) {
             for (auto* child : component.getChildren()) cancelGestures(*child);
@@ -428,12 +527,16 @@ private:
 
         std::vector<std::unique_ptr<ParameterKnob>> knobs;
         std::unique_ptr<juce::Component> fullPanel;
+        int selectedBand = 0;
+        std::array<juce::TextButton, 3> bandButtons;
+        std::array<std::unique_ptr<MainBusFxRackPanel>, 3> bandRacks;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> enabledLink;
     };
     void select(uint32_t id) {
         if (selectedId != id) {
             selectedId = id;
             updateSelection();
+            for (auto& card : cards) if (card->isVisible()) card->syncBands(owner.getRoutingGraph());
             notifyPreferredHeightChanged();
         }
         revealSelection();
@@ -454,12 +557,18 @@ private:
                 viewport.setViewPosition(juce::jmax(0, bounds.getRight() - width), 0);
         }
     }
+    void cancelRackEditing() { for (auto& card : cards) card->cancelEditing(); }
     void showAddMenu() {
         juce::PopupMenu menu;
-        for (auto type : types) menu.addItem(int(type) + 1, name(type));
+        for (auto type : types) if (!crossoverId || mainBusFx::bandEligible(type)) menu.addItem(int(type) + 1, name(type));
         juce::Component::SafePointer<MainBusFxRackPanel> safe(this);
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(add), [safe](int choice) {
-            if (safe && choice) safe->apply(mainBusFx::add(safe->owner.getRoutingGraph(), NodeType(choice - 1), safe->owner.spentFxSlots()));
+            if (!safe || !choice) return;
+            const auto graph = safe->owner.getRoutingGraph();
+            const auto type = NodeType(choice - 1);
+            const auto spent = safe->owner.spentFxSlots();
+            safe->apply(safe->crossoverId ? mainBusFx::add(graph, type, spent, safe->crossoverId, safe->bandIndex)
+                                          : mainBusFx::add(graph, type, spent));
         });
     }
     void apply(const mainBusFx::Edit& edit) {
@@ -472,14 +581,16 @@ private:
         sync();
     }
     void timerCallback() override { sync(); }
-    inline static constexpr std::array<NodeType, 19> types{NodeType::chorale, NodeType::waveshaper,
+    inline static constexpr std::array<NodeType, 20> types{NodeType::chorale, NodeType::waveshaper,
         NodeType::bitcrusher, NodeType::compressor, NodeType::delay, NodeType::reverb, NodeType::convolution, NodeType::granular, NodeType::vocalGlitch,
-        NodeType::equalizer, NodeType::spatialEq, NodeType::gain, NodeType::stereo, NodeType::gate, NodeType::autoLevel, NodeType::xpFilter, NodeType::synthFilter, NodeType::saturator, NodeType::spectralMorph};
+        NodeType::equalizer, NodeType::spatialEq, NodeType::gain, NodeType::stereo, NodeType::gate, NodeType::autoLevel, NodeType::xpFilter, NodeType::synthFilter, NodeType::saturator, NodeType::spectralMorph, NodeType::crossover};
 
     modulationui::PanelStyle panelStyle;
     FluidBackground background;
     Processor& owner;
-    bool neon = false;
+    const uint32_t crossoverId;
+    const int bandIndex;
+    bool neon = false, openRoutingInstead = false;
     uint32_t selectedId = 0;
     int dragTarget = 0;
     juce::TextButton add;

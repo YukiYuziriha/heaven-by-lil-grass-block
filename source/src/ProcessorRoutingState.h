@@ -32,6 +32,7 @@ inline void boundToneSettings(RoutingNode& n) noexcept {
     n.bandCount = std::clamp(n.bandCount, 2, 3);
     n.crossoverLow = bounded(n.crossoverLow, 20, 20000, 250);
     n.crossoverHigh = bounded(n.crossoverHigh, 20, 20000, 4000);
+    n.crossoverSlope = std::clamp(n.crossoverSlope, 0, 2);
 }
 
 // Same 9 + 8*5 layout as the appended host parameter block. No ID lookup is
@@ -184,6 +185,9 @@ inline juce::ValueTree encode(const Graph& graph, const char* type) {
         node.setProperty("bandCount", n.bandCount, nullptr);
         node.setProperty("crossoverLow", n.crossoverLow, nullptr);
         node.setProperty("crossoverHigh", n.crossoverHigh, nullptr);
+        if (n.crossoverSlope != 0) node.setProperty("crossoverSlope", n.crossoverSlope, nullptr);
+        if (n.type == NodeType::crossover && n.crossoverLinearPhase)
+            node.setProperty("crossoverLinearPhase", true, nullptr);
         juce::ValueTree wave("Waveshaper");
         wave.setProperty("enabled", n.waveshaper.enabled, nullptr);
         wave.setProperty("driveDb", n.waveshaper.driveDb, nullptr);
@@ -292,6 +296,8 @@ inline bool decode(const juce::ValueTree& tree, Graph& graph) {
             n.bandCount = child.getProperty("bandCount", n.bandCount);
             n.crossoverLow = child.getProperty("crossoverLow", n.crossoverLow);
             n.crossoverHigh = child.getProperty("crossoverHigh", n.crossoverHigh);
+            n.crossoverSlope = child.getProperty("crossoverSlope", 0);
+            n.crossoverLinearPhase = n.type == NodeType::crossover && bool(child.getProperty("crossoverLinearPhase", false));
             const auto wave = child.getChildWithName("Waveshaper");
             n.waveshaper.enabled = wave.getProperty("enabled", n.waveshaper.enabled);
             n.waveshaper.driveDb = wave.getProperty("driveDb", n.waveshaper.driveDb);

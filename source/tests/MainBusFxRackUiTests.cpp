@@ -946,6 +946,185 @@ void waveshaperVolumeMatchRecall() {
     expect(status->getText() == "Learning", "Relearn remains active while awaiting signal");
 }
 
+void multibandPhaseScreenshots(const juce::File& output) {
+    constexpr uint32_t mixId = 11, crossoverId = 100, outputId = 13;
+    auto storage = std::make_unique<Processor>();
+    auto& owner = *storage;
+    auto graph = defaultGraph(false); // Start with the direct main Mix -> Output connection.
+    std::erase_if(graph.links, [](const auto& link) { return link.source == mixId && link.destination == outputId; });
+    graph.nodes.push_back({crossoverId, NodeType::crossover});
+    graph.links.push_back({mixId, crossoverId, 0, 0});
+    for (int port = 0; port < 3; ++port) graph.links.push_back({crossoverId, outputId, 0, port});
+    juce::String error;
+    if (!owner.setRoutingGraph(graph, error))
+        throw std::runtime_error("Cannot install Multiband capture graph: " + error.toStdString());
+
+    juce::ValueTree layout("RoutingLayout");
+    layout.setProperty("editorView", "stack", nullptr);
+    layout.setProperty("fxOnlyEditorHeight", 560, nullptr);
+    layout.setProperty("routingEditorWidth", 1320, nullptr);
+    layout.setProperty("routingEditorHeight", 900, nullptr);
+    layout.setProperty("inspectorVisible", true, nullptr);
+    layout.setProperty("inspectorWidth", 420, nullptr);
+    owner.setRoutingLayout(layout);
+    Editor editor(owner);
+    editor.setVisible(true);
+    expect(editor.getPeer() == nullptr, "Multiband captures must stay offscreen");
+
+    const auto buttonWithText = [](auto&& self, juce::Component& root, const juce::String& text) -> juce::Button* {
+        if (!root.isVisible()) return nullptr;
+        if (auto* button = dynamic_cast<juce::Button*>(&root); button && button->getButtonText() == text) return button;
+        for (auto* child : root.getChildren())
+            if (auto* button = self(self, *child, text)) return button;
+        return nullptr;
+    };
+    const auto openView = [&](const char* title) {
+        auto* button = buttonWithText(buttonWithText, editor, title);
+        expect(button && button->onClick, "Multiband capture view tab is available");
+        button->onClick();
+        expect(button->getToggleState(), "Multiband capture view tab is selected");
+    };
+    const auto toggleId = "fx" + juce::String(processorRouting::fxSlot(crossoverId)) + "CrossoverLinearPhase";
+    const auto capture = [&](juce::Component& panel, const char* filename) {
+        auto* toggle = dynamic_cast<juce::Button*>(find(panel, toggleId));
+        if (!toggle) toggle = buttonWithText(buttonWithText, panel, "Linear Phase");
+        expect(toggle && !toggle->getLocalBounds().isEmpty(), "Multiband Linear Phase toggle is present and laid out");
+        for (auto* part = static_cast<juce::Component*>(toggle); part; part = part->getParentComponent())
+            expect(part->isVisible() && part->getLocalBounds().contains(part->getLocalArea(toggle, toggle->getLocalBounds())),
+                   "Multiband Linear Phase toggle is visible and unclipped in the capture");
+
+        const auto slot = processorRouting::fxSlot(crossoverId);
+        for (const auto* field : {"CrossoverLow", "CrossoverHigh"}) {
+            const auto id = toneParameterId(processorRouting::fxSlot(crossoverId), field);
+            auto* slider = dynamic_cast<juce::Slider*>(find(panel, id));
+            expect(slider && slider->getSliderStyle() == juce::Slider::LinearHorizontal
+                       && bool(slider->getProperties()["vocalstackPointerOnlyBar"]),
+                   "Multiband cutoff uses the pointer-only horizontal slider");
+            expect(!slider->getLocalBounds().isEmpty(), "Multiband cutoff slider is laid out");
+            for (auto* part = static_cast<juce::Component*>(slider); part; part = part->getParentComponent())
+                if (!part->isVisible() || !part->getLocalBounds().contains(part->getLocalArea(slider, slider->getLocalBounds())))
+                    throw std::runtime_error((id + " clipped by " + part->getName() + " (" + part->getBounds().toString()
+                                            + "): " + part->getLocalArea(slider, slider->getLocalBounds()).toString()).toStdString());
+        }
+        auto* shift = find(panel, "fx" + juce::String(slot) + "CrossoverShift");
+        expect(shift && !shift->getLocalBounds().isEmpty(), "Linked cutoff shift is present in the panel");
+        for (auto* part = shift; part; part = part->getParentComponent())
+            if (!part->isVisible() || !part->getLocalBounds().contains(part->getLocalArea(shift, shift->getLocalBounds())))
+                throw std::runtime_error((juce::String(filename) + ": Shift clipped by " + part->getName() + "/"
+                    + part->getComponentID() + " (" + part->getLocalBounds().toString() + "): "
+                    + part->getLocalArea(shift, shift->getLocalBounds()).toString()).toStdString());
+        const auto low = toneParameterId(slot, "CrossoverLow"), high = toneParameterId(slot, "CrossoverHigh");
+        const auto frequency = [&](const juce::String& id) { return owner.parameters.getRawParameterValue(id)->load(); };
+        const auto startLow = frequency(low), startHigh = frequency(high);
+        const auto start = shift->getLocalBounds().getCentre().toFloat();
+        const auto mouse = [&](float dx, bool pressed) {
+            const auto time = juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), start.translated(dx, 0),
+                juce::ModifierKeys(pressed ? juce::ModifierKeys::leftButtonModifier : 0),
+                0, 0, 0, 0, 0, shift, shift, time, start, time, 1, dx != 0);
+        };
+        const auto thumbY = shift->getHeight() * 3 / 4;
+        const auto restPixel = shift->createComponentSnapshot(shift->getLocalBounds()).getPixelAt(int(start.x), thumbY);
+        shift->mouseDown(mouse(0, true));
+        shift->mouseDrag(mouse(100, true));
+        if (!(std::abs(frequency(low) - 2 * startLow) < 1.f && std::abs(frequency(high) - 2 * startHigh) < 1.f))
+            throw std::runtime_error("Moving right shifts both cutoffs by the same octave: "
+                + std::to_string(startLow) + "/" + std::to_string(startHigh) + " -> "
+                + std::to_string(frequency(low)) + "/" + std::to_string(frequency(high)));
+        expect(shift->createComponentSnapshot(shift->getLocalBounds()).getPixelAt(int(start.x), thumbY) != restPixel,
+               "Shift pointer moves off centre while dragging");
+        shift->mouseDrag(mouse(1000, true));
+        const auto highLimit = frequency(high);
+        expect(std::abs(frequency(low) / startLow - highLimit / startHigh) < .01f,
+               "A cutoff hitting its limit clamps both together");
+        shift->mouseDrag(mouse(900, true));
+        expect(std::abs(frequency(high) - highLimit * .5f) < 1.f, "Reversing at the limit takes effect immediately");
+        const auto shiftedLow = frequency(low), shiftedHigh = frequency(high);
+        shift->mouseUp(mouse(900, false));
+        expect(shift->createComponentSnapshot(shift->getLocalBounds()).getPixelAt(int(start.x), thumbY) == restPixel,
+               "Shift pointer recentres on release");
+        expect(frequency(low) == shiftedLow && frequency(high) == shiftedHigh, "Recentering leaves the shifted cutoffs in place");
+        set(owner, low, startLow);
+        set(owner, high, startHigh);
+        writeSnapshot(editor, output, filename);
+        std::cout << "Actual production-component offscreen capture (no physical monitor placement): "
+                  << output.getChildFile(juce::String(filename) + ".png").getFullPathName() << '\n';
+    };
+
+    openView("FX Only");
+    auto* rack = find(editor, "mainBusFxRack");
+    expect(rack && rack->isVisible(), "FX Only displays the production main-bus rack");
+    auto& fxCard = *selectRackNode(*rack, crossoverId);
+    capture(fxCard, "multiband-linear-phase-fx-only");
+    const auto clickBand = [&](juce::Component& card, int index) {
+        auto* button = dynamic_cast<juce::TextButton*>(find(card, "multibandBand" + juce::String(index)));
+        expect(button && button->isVisible() && button->onClick, "Logical band tab is available");
+        button->onClick();
+        expect(button->getToggleState(), "Logical band tab selects its nested rack");
+        auto* nested = find(card, "multibandFxRack" + juce::String(index));
+        expect(nested && nested->isVisible(), "Selected band rack is visible");
+        return nested;
+    };
+    // Simulate a supported effect wired into the Mid branch from Routing.
+    auto withMid = owner.getRoutingGraph();
+    constexpr uint32_t midFx = 101;
+    withMid.nodes.push_back({midFx, NodeType::delay});
+    for (auto& link : withMid.links) if (link.source == crossoverId && link.sourcePin == 1) link.destination = midFx;
+    withMid.links.push_back({midFx, outputId, 0, 0});
+    expect(owner.setRoutingGraph(withMid, error), "Routing accepts an exclusive Mid FX path");
+    static_cast<MainBusFxRackPanel*>(rack)->sync();
+    auto* nested = clickBand(fxCard, 1);
+    expect(find(*nested, "mainBusFxTab101") != nullptr, "Routing-added Mid effect appears in the nested rack");
+    auto* mode = dynamic_cast<juce::ComboBox*>(find(fxCard, toneParameterId(processorRouting::fxSlot(crossoverId), "BandCount")));
+    expect(mode && mode->onChange, "Band count control uses the shared graph edit path");
+    mode->setSelectedId(1, juce::dontSendNotification); mode->onChange();
+    expect(!find(fxCard, "multibandBand1")->isVisible(), "Two-band mode hides the Mid tab");
+    expect(find(*clickBand(fxCard, 2), "mainBusFxTab101") == nullptr, "Two-band High does not inherit Mid FX");
+    auto* historyPanel = descendant<RoutingPanel>(editor);
+    expect(historyPanel != nullptr, "Band count uses the production Routing Undo owner");
+    const auto history = [&](const char* title) {
+        for (auto* child : historyPanel->getChildren()) if (auto* button = dynamic_cast<juce::TextButton*>(child))
+            if (button->getButtonText() == title) {
+                expect(button->isEnabled(), "Band count graph history action is enabled");
+                button->onClick(); static_cast<MainBusFxRackPanel*>(rack)->sync(); return;
+            }
+        expect(false, "Production Routing history action exists");
+    };
+    history("Undo");
+    expect(find(*clickBand(fxCard, 1), "mainBusFxTab101") != nullptr, "Undo restores band count and logical Mid path");
+    history("Redo");
+    expect(!find(fxCard, "multibandBand1")->isVisible(), "Redo hides Mid without moving its effects to High");
+    mode->setSelectedId(2, juce::dontSendNotification); mode->onChange();
+    expect(find(*clickBand(fxCard, 1), "mainBusFxTab101") != nullptr, "Three-band mode restores the Mid chain");
+
+    openView("Stack");
+    auto* stackRack = find(editor, "mainBusFxRack");
+    expect(stackRack != nullptr, "Stack has a main rack");
+    static_cast<MainBusFxRackPanel*>(stackRack)->sync();
+    auto* stackMid = clickBand(*selectRackNode(*stackRack, crossoverId), 1);
+    expect(find(*stackMid, "mainBusFxTab101") != nullptr, "Stack shows the same Mid FX chain");
+
+    openView("Routing");
+    auto* routing = descendant<RoutingPanel>(editor);
+    expect(routing && routing->isVisible(), "Routing displays the production routing panel");
+    routing->selectEffect(crossoverId);
+    expect(int(owner.getRoutingLayout().getProperty("selectedNode", 0)) == int(crossoverId),
+           "Routing selected the Multiband node");
+    const juce::Component* canvas = nullptr;
+    for (auto* child : routing->getChildren())
+        if (child->getName() == "Routing node canvas") canvas = child;
+    expect(canvas != nullptr, "Routing canvas is available to distinguish the side inspector");
+    ToneEffectPanel* inspector = nullptr;
+    for (auto* child : routing->getChildren()) {
+        if (!child->isVisible() || child->getX() < canvas->getRight()) continue;
+        inspector = descendant<ToneEffectPanel>(*child);
+        if (inspector) break;
+    }
+    expect(inspector != nullptr, "Routing capture uses the side inspector, not a canvas node card");
+    expect(find(*inspector, "multibandBand0") == nullptr, "Routing inspector does not duplicate band FX tabs");
+    capture(*inspector, "multiband-linear-phase-routing");
+}
+
 void run(const juce::File& output) {
     auto storage = std::make_unique<Processor>(); auto& owner = *storage;
     juce::String error;
@@ -1026,9 +1205,13 @@ int main(int argc, char** argv) {
         guiTestDisplay::enumerate();
         std::cout << "Rack PNGs use offscreen component rendering, not a physical framebuffer capture\n";
         if (argc == 2 && juce::String(argv[1]) == "--geometry") { stackRackGeometry(); return 0; }
-        const auto output = argc > 1 ? juce::File::getCurrentWorkingDirectory().getChildFile(argv[1])
-            : juce::File::getCurrentWorkingDirectory().getChildFile("mainbus-rack-screenshots");
+        const bool multibandPhase = argc > 1 && juce::String(argv[1]) == "--multiband-phase-screenshots";
+        if (multibandPhase) expect(argc <= 3, "Usage: --multiband-phase-screenshots [output-directory]");
+        const int outputArg = multibandPhase ? 2 : 1;
+        const auto output = juce::File::getCurrentWorkingDirectory().getChildFile(
+            argc > outputArg ? argv[outputArg] : "mainbus-rack-screenshots");
         expect(output.createDirectory().wasOk(), "create rack screenshot directory");
+        if (multibandPhase) { multibandPhaseScreenshots(output); return 0; }
         waveshaperVolumeMatchRecall();
         std::cout << "Waveshaper Volume Match recall passed" << std::endl;
         run(output);
