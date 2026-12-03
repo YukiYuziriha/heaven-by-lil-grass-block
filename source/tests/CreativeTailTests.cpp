@@ -217,6 +217,7 @@ void topologyAndLegacy() {
     Graph legacy{{{1, NodeType::lead}, {100, NodeType::chorale}, {101, NodeType::waveshaper},
         {102, NodeType::equalizer}, {103, NodeType::crossover}, {2, NodeType::output}},
         {{1, 100, 0}, {100, 101, 0}, {101, 102, 0}, {102, 103, 0}, {103, 2, 0}}};
+    legacy.nodes[4].crossoverLinearPhase = true;
     const auto serialTail = .040 + 1 + 256 + 2.0 * Multiband::latencySamples / 8000;
     install(r, legacy); near(r.tailSeconds(), serialTail, "serial crossover tail incorrect");
     render(r, {}, 4096); near(r.tailSeconds(), serialTail, "periodic refresh changed serial tail");

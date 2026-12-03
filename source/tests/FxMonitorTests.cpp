@@ -202,7 +202,7 @@ void bandPorts() {
         RoutingExecutor executor;
         executor.prepare(48000, Multiband::latencySamples); executor.setFxMonitor(&monitor); monitor.retain(1);
         RoutingNode split{100, NodeType::crossover};
-        split.enabled = enabled; split.bandCount = count;
+        split.enabled = enabled; split.bandCount = count; split.crossoverLinearPhase = true;
         Graph graph{{{1, NodeType::lead}, split, {13, NodeType::output}}, {{1, 100, 0}, {100, 13, 0}}};
         install(executor, graph);
         Multiband reference; reference.prepare(48000);

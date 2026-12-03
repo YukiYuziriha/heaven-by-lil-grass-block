@@ -146,6 +146,7 @@ public:
 private:
     static constexpr int rackInset = 6, tabStripHeight = 42, statusHeight = 18;
     static juce::String name(NodeType type) {
+        if (type == NodeType::crossover) return "Multiband";
         if (type == NodeType::spectralMorph) return "Spectral Morph";
         if (isCreativeEffect(type)) return CreativeEffectPanel::effectName(creativeKind(type));
         if (isUtilityEffect(type)) return UtilityEffectPanel::effectName(utilityKind(type));
@@ -173,8 +174,9 @@ private:
             void mouseDown(const juce::MouseEvent& e) override {
                 if (!e.mods.isLeftButtonDown()) return;
                 card.rack.select(card.model.id);
+                started = card.canReorder;
+                if (!started) return;
                 startX = e.getEventRelativeTo(&card.rack.content).x;
-                started = true;
                 signature = card.rack.cardSignature;
                 order = mainBusFx::discover(card.rack.owner.getRoutingGraph()).effects;
                 card.rack.dragTarget = int(std::find_if(card.rack.cards.begin(), card.rack.cards.end(),
@@ -219,7 +221,8 @@ private:
             tab.setComponentID("mainBusFxTab" + juce::String(model.id));
             tab.setName(getName());
             tab.addAndMakeVisible(handle); tab.addAndMakeVisible(enabled);
-            tab.addAndMakeVisible(remove);
+            tab.addChildComponent(remove);
+            remove.setVisible(mainBusFx::eligible(model.type));
             remove.setComponentID("mainBusFxRemove");
             handle.setButtonText(name(model.type) + " #" + juce::String(model.id));
             enabled.setButtonText("On"); enabled.setClickingTogglesState(true);
@@ -279,7 +282,8 @@ private:
         ~Card() override { cancelEditing(); bodyViewport.setViewedComponent(nullptr, false); }
                 int preferredTabWidth() {
                     const auto font = themeFont(Theme::neon, 12.f, juce::Font::bold);
-                    return int(std::ceil(juce::GlyphArrangement::getStringWidth(font, handle.getButtonText()))) + 62;
+                    const int controlsWidth = remove.isVisible() ? 62 : 40;
+                    return int(std::ceil(juce::GlyphArrangement::getStringWidth(font, handle.getButtonText()))) + controlsWidth;
                 }
         int preferredHeightForWidth(int cardWidth) {
             const int width = juce::jmax(1, cardWidth - 2 * cardInset);
@@ -320,7 +324,7 @@ private:
             auto area = getLocalBounds().reduced(cardInset);
             if (volumeMatch) volumeMatch->setBounds(area.removeFromTop(matchHeight()).withWidth(juce::jmin(320, area.getWidth())));
             auto header = tab.getLocalBounds().reduced(1);
-            remove.setBounds(header.removeFromRight(22));
+            if (remove.isVisible()) remove.setBounds(header.removeFromRight(22));
             enabled.setBounds(header.removeFromRight(30));
             handle.setBounds(header);
             if (fullPanel && !dynamic_cast<ToneEffectPanel*>(fullPanel.get())) fullPanel->setBounds(area);

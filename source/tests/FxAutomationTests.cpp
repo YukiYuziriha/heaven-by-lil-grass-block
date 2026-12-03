@@ -195,9 +195,10 @@ void engineForwarding(bool crossoverOnly = false) {
         Graph fxGraph{{{1, NodeType::lead}, {id, type}, {2, NodeType::output}},
                       {{1, id, 0}, {id, 2, 0}}};
         fxGraph.nodes[1].enabled = false; fxGraph.nodes[1].mix = 0; // automation must override both
+        fxGraph.nodes[1].crossoverLinearPhase = type == NodeType::crossover;
         Graph dryGraph{{{1, NodeType::lead}, {2, NodeType::output}}, {{1, 2, 0}}};
         VocalEngine engine, dryEngine;
-        engine.prepare(48000, 1, 2, settings, routingDeclaredLatency(type));
+        engine.prepare(48000, 1, 2, settings, routingDeclaredLatency(fxGraph.nodes[1]));
         dryEngine.prepare(48000, 1, 2, settings);
         check(bool(engine.requestGraph(fxGraph)) && bool(dryEngine.requestGraph(dryGraph)), "engine graph request");
         ReferenceFx reference(type);
@@ -245,7 +246,8 @@ void newEffectSlots(bool crossoverOnly = false) {
             n.waveshaper = {true, 9,-2,.7f,2};
             n.eq.bands[0] = {true,700,5,.9f,0};
             n.crossoverLow = 450; n.crossoverHigh = 2500; n.bandCount = 3;
-            RoutingExecutor executor; executor.prepare(48000, routingDeclaredLatency(type));
+            n.crossoverLinearPhase = type == NodeType::crossover;
+            RoutingExecutor executor; executor.prepare(48000, routingDeclaredLatency(n));
             check(bool(executor.requestGraph(g)),"new effect slot graph");
             ReferenceFx reference(type);
             RoutingControls c; c.choraleOn = false; // must never gate added FX

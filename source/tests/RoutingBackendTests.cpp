@@ -354,6 +354,7 @@ void activePlanTails() {
     Graph serial{{{1,NodeType::lead},{100,NodeType::chorale},{101,NodeType::waveshaper},
         {102,NodeType::equalizer},{103,NodeType::crossover},{2,NodeType::output}},
         {{1,100,0},{100,101,0},{101,102,0},{102,103,0},{103,2,0}}};
+    serial.nodes[4].crossoverLinearPhase = true;
     install(serial, .040 + 1.0 + 256 + 2.0 * Multiband::latencySamples / 48000);
     auto parallel = serial;
     parallel.links = {{1,100,0},{1,101,0},{1,102,0},{1,103,0},

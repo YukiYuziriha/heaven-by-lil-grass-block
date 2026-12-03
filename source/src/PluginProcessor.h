@@ -464,6 +464,8 @@ public:
     ModulationSnapshot getModulationSnapshot() const;
 
     Graph getRoutingGraph() const;
+    bool multibandLinearPhase(size_t slot, bool active = false) const;
+    bool setMultibandLinearPhase(size_t slot, bool enabled, juce::String& error);
     bool setRoutingGraph(const Graph&, juce::String& error);
     bool ensureSidechainBlend(juce::String& error);
     // Bit n is unavailable for new allocation in disposable FX slot n (1..15).

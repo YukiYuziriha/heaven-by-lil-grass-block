@@ -248,6 +248,7 @@ void multibandRecombinationLatency() {
         Graph graph{{{1, NodeType::lead}, {100, NodeType::crossover}, {13, NodeType::output}},
                     {{1, 100, 0}}};
         graph.nodes[1].bandCount = bandCount;
+        graph.nodes[1].crossoverLinearPhase = true;
         for (int port = 0; port < bandCount; ++port) graph.links.push_back({100, 13, 0, port});
         juce::String error;
         check(processor->setRoutingGraph(graph, error), "Multiband recombination fixture rejected");
@@ -278,11 +279,64 @@ void multibandRecombinationLatency() {
         parameter(*processor, "globalMix", 50.f);
         checkRender("Multiband output did not align with Global Mix dry", 80);
         parameter(*processor, "globalMix", 100.f);
-        parameter(*processor, "fx1On", 0.f);
-        pumpActivationTimers();
+        {
+            ActivationListener listener(*processor);
+            parameter(*processor, "fx1On", 0.f);
+            pumpActivationTimers();
+            check(listener.requests == 0, "Multiband bypass requested host reactivation");
+        }
         checkRender("internally bypassed Multiband did not match delayed dry", 80);
         processor->releaseResources();
     }
+}
+
+void multibandPhaseActivation() {
+    constexpr size_t slot = 1;
+    constexpr int latency = 512, blockSize = 137;
+    auto processor = std::make_unique<Processor>();
+    parameter(*processor, "doubleOn", 0.f);
+    parameter(*processor, "formantOn", 0.f);
+    Graph graph{{{1, NodeType::lead}, {100, NodeType::crossover}, {13, NodeType::output}},
+                {{1, 100, 0}, {100, 13, 0, 0}, {100, 13, 0, 1}}};
+    graph.nodes[1].bandCount = 2;
+    juce::String error;
+    check(processor->setRoutingGraph(graph, error), "Multiband phase activation fixture rejected");
+    processor->prepareToPlay(48000., blockSize);
+    check(!processor->multibandLinearPhase(slot) && !processor->multibandLinearPhase(slot, true)
+          && processor->getLatencySamples() == 0 && !processor->routingRestartPending(),
+          "default Multiband was not zero latency");
+
+    const auto toggle = [&](bool enabled, int before, int after) {
+        {
+            ActivationListener listener(*processor);
+            check(processor->setMultibandLinearPhase(slot, enabled, error), "Multiband phase toggle rejected");
+            check(processor->routingRestartPending() && processor->multibandLinearPhase(slot) == enabled
+                  && processor->multibandLinearPhase(slot, true) != enabled,
+                  "Multiband phase toggle did not defer the active mode change");
+            pumpActivationTimers();
+            check(listener.requests == 1 && listener.pendingAtRequest && listener.latencyAtRequest == before,
+                  "Multiband phase toggle did not request host reactivation exactly once at the old latency");
+        }
+        processor->releaseResources();
+        check(processor->getLatencySamples() == before, "Multiband phase toggle changed host latency before prepare");
+        processor->prepareToPlay(48000., blockSize);
+        check(!processor->routingRestartPending() && processor->multibandLinearPhase(slot, true) == enabled
+              && processor->getLatencySamples() == after,
+              "Multiband phase reactivation applied the wrong mode or latency");
+    };
+    toggle(true, 0, latency);
+    juce::MemoryBlock saved;
+    processor->getStateInformation(saved);
+    toggle(false, latency, 0);
+    processor->releaseResources();
+
+    auto restored = std::make_unique<Processor>();
+    restored->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    check(restored->multibandLinearPhase(slot), "saved Multiband graph did not restore linear phase");
+    restored->prepareToPlay(48000., blockSize);
+    check(restored->multibandLinearPhase(slot, true) && restored->getLatencySamples() == latency,
+          "restored Multiband did not activate at 512 samples");
+    restored->releaseResources();
 }
 
 void hostActivationNotifications() {
@@ -315,6 +369,7 @@ int main() {
         hostActivationNotifications();
         pocketLatency();
         multibandRecombinationLatency();
+        multibandPhaseActivation();
         std::cout << "Host activation notification tests passed\n";
 #endif
         std::cout << "Routing activation tests passed\n";

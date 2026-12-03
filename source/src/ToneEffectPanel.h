@@ -135,7 +135,8 @@ public:
             const int columns = juce::jmax(1, (controlWidth + knobGap) / (knobWidth + knobGap));
             const int count = isEq() ? 5 : isWave() ? 3 : 2;
             const int gridHeight = ((count + columns - 1) / columns) * (knobHeight + knobGap);
-            return juce::jmax(280, (isEq() ? 158 : isWave() ? 148 : 83) + gridHeight) + mixSpace;
+            const int minimumHeight = type == NodeType::crossover ? 365 : 280;
+            return juce::jmax(minimumHeight, (isEq() ? 158 : isWave() ? 148 : 83) + gridHeight) + mixSpace;
         }
         const int inner = juce::jmax(1, width - 16);
         const int columns = juce::jmax(1, (inner + knobGap) / (knobWidth + knobGap));
@@ -144,7 +145,7 @@ public:
         // Match the fixed rows in layoutContent; short inspectors scroll without shrinking plots.
         const bool compact = width < compactWidth;
         const int fixedHeight = isEq() ? (compact ? 445 : 485)
-                                      : isWave() ? (compact ? 404 : 464) : (compact ? 314 : 394);
+                                      : isWave() ? (compact ? 404 : 464) : (compact ? 380 : 410);
         return juce::jmax(preferredHeight, fixedHeight + gridHeight + mixSpace);
     }
     void setNeon(bool enabled) {
@@ -158,12 +159,14 @@ public:
         heading.setColour(juce::Label::textColourId, accent);
         heading.setFont(juce::Font(pixelFontOptions(14.0f,
             selectedTheme == Theme::spectral ? juce::Font::plain : juce::Font::bold)));
-        hint.setColour(juce::Label::textColourId, device ? juce::Colour(0xffaebbc2) : p.muted);
+        const auto hintColour = device ? juce::Colour(0xffaebbc2) : p.muted;
+        hint.setColour(juce::Label::textColourId, hintColour);
+        crossoverStatus.setColour(juce::Label::textColourId, hintColour);
         if (mix) mix->setNeon(neon);
         for (auto& c : controls) c->setNeon(neon);
         for (auto& c : bandControls) c->setNeon(neon);
         for (auto& c : dynamicControls) c->setNeon(neon);
-        for (auto* b : std::initializer_list<juce::TextButton*>{&expand, &bandOn, &remove, &adaptive, &raw, &levelMatch,
+        for (auto* b : std::initializer_list<juce::TextButton*>{&expand, &bandOn, &remove, &adaptive, &raw, &levelMatch, &linearPhase,
                 &cameraButtons[0], &cameraButtons[1], &cameraButtons[2]}) {
             b->setColour(juce::TextButton::buttonColourId, device ? juce::Colour(0xff303932) : p.inset);
             b->setColour(juce::TextButton::buttonOnColourId, device ? accent : p.accent);
@@ -252,6 +255,10 @@ private:
         const auto [knobWidth, knobHeight] = knobCell();
         auto top = area.removeFromTop(23);
         if (expand.isVisible()) expand.setBounds(top.removeFromRight(91));
+        if (crossoverSlopeAttachment) {
+            linearPhase.setBounds(top.removeFromRight(100));
+            top.removeFromRight(fxui::gap);
+        }
         heading.setBounds(top);
         area.removeFromTop(5);
         if (mix) {
@@ -352,18 +359,21 @@ private:
                 auto& lane = wide ? plotArea : area;
                 auto choices = lane.removeFromTop(29);
                 if (crossoverSlopeAttachment) {
-                    slope.setBounds(choices.removeFromRight(juce::jmax(84, choices.getWidth() * 2 / 5)));
+                    slope.setBounds(choices.removeFromRight(juce::jmax(106, choices.getWidth() * 2 / 5)));
                     choices.removeFromRight(4);
                 }
                 mode.setBounds(choices);
                 lane.removeFromTop(wide ? 4 : 6);
+                if (crossoverSlopeAttachment) crossoverStatus.setBounds(lane.removeFromTop(16));
             }
             if (visual) {
                 if (wide) {
-                    visual->setBounds(plotArea.removeFromTop(juce::jlimit(160, 480, plotArea.getHeight() - 36)));
+                    const int footer = crossoverSlopeAttachment ? 42 : 36;
+                    visual->setBounds(plotArea.removeFromTop(juce::jlimit(160, 480, plotArea.getHeight() - footer)));
                     plotArea.removeFromTop(6);
                 } else {
-                    visual->setBounds(area.removeFromTop(compact ? 180 : isWave() ? 240 : 260));
+                    const int plotHeight = crossoverSlopeAttachment ? (compact ? 230 : 260) : (compact ? 180 : 240);
+                    visual->setBounds(area.removeFromTop(plotHeight));
                     area.removeFromTop(6);
                 }
             }
@@ -760,12 +770,27 @@ private:
         mode.setName("Number of crossover bands");
         mode.setTooltip("Select two or three audio branches; inactive Mid wiring/settings are retained");
         attachMode(toneParameterId(slot, "BandCount"));
-        for (size_t i = 0; i < toneui::crossoverTransitionNames.size(); ++i)
-            slope.addItem(toneui::crossoverTransitionNames[i], int(i) + 1);
-        slope.setName("Crossover transition width");
-        slope.setTooltip("Wide blends bands over a broader frequency range; Narrow separates them more sharply. "
-                         "The transition depends on cutoff frequency and sample rate. All choices add 512 samples of latency; "
-                         "summed, unprocessed bands null against dry delayed by 512 samples.");
+        linearPhase.setButtonText("Linear Phase");
+        linearPhase.setClickingTogglesState(true);
+        linearPhase.setTooltip("Request the linear-phase FIR crossover (512 samples of latency). "
+                               "Off uses the zero-latency legacy IIR crossover.");
+        linearPhase.onClick = [this] {
+            juce::String error;
+            const auto safe = juce::Component::SafePointer<ToneEffectPanel>(this);
+            const bool success = owner.setMultibandLinearPhase(slot, linearPhase.getToggleState(), error);
+            if (safe == nullptr) return;
+            crossoverModeError = success ? juce::String{} : (error.isNotEmpty() ? error : juce::String("Could not change crossover mode."));
+            updateBands();
+        };
+        content.addAndMakeVisible(linearPhase);
+        crossoverStatus.setFont(hint.getFont());
+        crossoverStatus.setInterceptsMouseClicks(false, false);
+        content.addAndMakeVisible(crossoverStatus);
+        for (size_t i = 0; i < toneui::crossoverSlopeNames.size(); ++i)
+            slope.addItem(toneui::crossoverSlopeNames[i], int(i) + 1);
+        slope.setName("Crossover slope or transition width");
+        slope.setTooltip("Select the legacy slope in dB per octave or the linear-phase FIR transition width. "
+                         "Wide blends bands over a broader frequency range; Narrow separates them more sharply.");
         slope.setComponentID(crossoverSlopeParameterId(slot));
         content.addAndMakeVisible(slope);
         crossoverSlopeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
@@ -894,20 +919,33 @@ private:
         }
     }
     void updateBands() {
+        const bool requested = owner.multibandLinearPhase(slot);
+        const bool active = owner.multibandLinearPhase(slot, true);
+        linearPhase.setToggleState(requested, juce::dontSendNotification);
+        const auto& names = requested ? toneui::crossoverTransitionNames : toneui::crossoverSlopeNames;
+        if (slope.getItemText(0) != names[0]) {
+            const int selectedId = slope.getSelectedId();
+            for (size_t i = 0; i < names.size(); ++i) slope.changeItemText(int(i) + 1, names[i]);
+            slope.setSelectedId(selectedId, juce::dontSendNotification);
+        }
+        crossoverStatus.setText(requested != active ? "Pending host latency update"
+                                                   : active ? "512 samples of latency" : "Zero added latency",
+                                juce::dontSendNotification);
+        if (active != crossoverActiveLinearPhase) {
+            crossoverActiveLinearPhase = active;
+            visual->repaint();
+        }
         const auto* count = owner.parameters.getParameter(toneParameterId(slot, "BandCount"));
         const bool three = count != nullptr && count->getValue() >= 0.5f;
         if (controls.size() >= 2) controls[1]->setEnabled(three);
         const auto low = toneui::value(owner, toneParameterId(slot, "CrossoverLow"), 250);
         const auto high = toneui::value(owner, toneParameterId(slot, "CrossoverHigh"), 4000);
-        if (toneui::value(owner, fxParameterId(slot, "On"), 1) < 0.5f) {
-            hint.setText("BYPASSED: one full-band output, not a split. Dormant crossover settings and branch wiring are retained.", juce::dontSendNotification);
-        } else {
-            const juce::String routing = !three ? "Mid wiring and the high crossover are retained."
-                : low >= high ? "Separate the cutoffs to restore the Mid band."
-                              : "Route Low / Mid / High to FX, then recombine.";
-            hint.setText("512 samples of latency. Unprocessed bands sum to delayed dry.\n" + routing,
-                         juce::dontSendNotification);
-        }
+        const bool bypassed = toneui::value(owner, fxParameterId(slot, "On"), 1) < 0.5f;
+        hint.setText(crossoverModeError.isNotEmpty() ? crossoverModeError
+            : bypassed ? "Bypassed: one full-band output. Branch wiring and settings are retained."
+            : !three ? "Mid wiring and the high crossover are retained."
+            : active && low >= high ? "Separate the cutoffs to restore the Mid band."
+            : "Route Low / Mid / High to FX, then recombine.", juce::dontSendNotification);
     }
     void updateWaveQuality() {
         const bool rawActive = raw.getToggleState();
@@ -943,9 +981,11 @@ private:
     FluidBackground background;
     juce::Component content;
     PassiveViewport contentViewport;
-    juce::Label heading, hint, qualityLabel, dynamicsLabel;
+    juce::Label heading, hint, qualityLabel, dynamicsLabel, crossoverStatus;
     toneui::PassiveComboBox mode, quality, slope, dynamicsMode;
-    juce::TextButton expand, remove;
+    juce::TextButton expand, remove, linearPhase;
+    bool crossoverActiveLinearPhase = false;
+    juce::String crossoverModeError;
         modulationui::Button bandOn, adaptive, raw, levelMatch;
     std::array<juce::TextButton, 8> bandButtons;
     std::vector<std::unique_ptr<toneui::Control>> controls, bandControls, dynamicControls;

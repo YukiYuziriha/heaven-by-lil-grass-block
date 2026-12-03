@@ -50,7 +50,9 @@ inline Segment discover(const Graph& graph) {
     reachable(downstream, true); reachable(upstream, false);
     for (const auto id : downstream) {
         const auto* node = find(graph, id);
-        if (node && eligible(node->type) && std::find(upstream.begin(), upstream.end(), id) != upstream.end())
+        // A crossover has inspector controls, but even a single connected band is not a serial FX path.
+        if (node && (eligible(node->type) || node->type == NodeType::crossover)
+            && std::find(upstream.begin(), upstream.end(), id) != upstream.end())
             result.effects.push_back(id);
     }
     const auto fail = [&]() {

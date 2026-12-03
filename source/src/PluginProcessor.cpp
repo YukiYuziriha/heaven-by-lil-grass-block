@@ -1477,6 +1477,39 @@ Graph Processor::getRoutingGraph() const {
     return qualitySnapshot(routingDraft);
 }
 
+bool Processor::multibandLinearPhase(size_t slot, bool active) const {
+    if (!crossoverSlopeParameterId(slot)) return false;
+    const std::lock_guard<std::recursive_mutex> lock(controlMutex);
+    const auto& graph = active && prepared ? routingActive : routingDraft;
+    const auto node = std::find_if(graph.nodes.begin(), graph.nodes.end(), [slot](const auto& n) {
+        return n.type == NodeType::crossover && routingFxSlot(n.id) == int(slot);
+    });
+    return node != graph.nodes.end() && node->crossoverLinearPhase;
+}
+
+bool Processor::setMultibandLinearPhase(size_t slot, bool enabled, juce::String& error) {
+    bool requestActivation = false;
+    {
+        const std::lock_guard<std::recursive_mutex> lock(controlMutex);
+        auto graph = routingDraft;
+        const auto node = std::find_if(graph.nodes.begin(), graph.nodes.end(), [slot](const auto& n) {
+            return n.type == NodeType::crossover && routingFxSlot(n.id) == int(slot);
+        });
+        if (!crossoverSlopeParameterId(slot) || node == graph.nodes.end()) {
+            error = "This Multiband node is no longer in the patch.";
+            return false;
+        }
+        error.clear();
+        if (node->crossoverLinearPhase == enabled) return true;
+        const bool wasPending = restartPending;
+        node->crossoverLinearPhase = enabled;
+        if (!setRoutingGraphLocked(graph, error)) return false;
+        requestActivation = restartPending || wasPending;
+    }
+    updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true).withLatencyChanged(requestActivation));
+    return true;
+}
+
 juce::String Processor::getRoutingError() const {
     const std::lock_guard<std::recursive_mutex> lock(controlMutex);
     return routingError;

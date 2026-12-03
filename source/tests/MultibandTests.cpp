@@ -1,3 +1,4 @@
+#include "LegacyMultiband.h"
 #include "Routing.h"
 #include <complex>
 #include <cstdlib>
@@ -25,6 +26,7 @@ void operator delete(void* p, size_t) noexcept { ::operator delete(p); }
 void operator delete[](void* p, size_t) noexcept { ::operator delete(p); }
 using namespace vocalstack;
 
+static_assert(LegacyMultiband::latencySamples == 0);
 static_assert(Multiband::latencySamples == 512);
 constexpr int delay = Multiband::latencySamples;
 
@@ -111,6 +113,7 @@ void routing() {
     for (int slope = 0; slope < 3; ++slope) for (int count : {2,3}) for (bool duplicate : {false,true}) {
         RoutingExecutor executor; executor.prepare(48000, Multiband::latencySamples);
         auto g = bandGraph(count,duplicate);
+        g.nodes[1].crossoverLinearPhase = true;
         g.nodes[1].crossoverSlope = slope;
         check(bool(executor.requestGraph(g)), "band routing rejected");
         constexpr int warmup = 1024;
@@ -155,6 +158,7 @@ void routing() {
 void routingBypass() {
     RoutingExecutor executor; executor.prepare(48000, Multiband::latencySamples);
     auto g = bandGraph();
+    g.nodes[1].crossoverLinearPhase = true;
     g.nodes.push_back({200,NodeType::mix});
     g.nodes.back().mix = .5f;
     for (auto& link : g.links) if (link.destination == 2) {
@@ -175,6 +179,57 @@ void routingBypass() {
         const auto dry = stereoInput(i - 1024 - delay);
         near(out.left,dry.left,2e-6,"parallel dry left misaligned across internal bypass");
         near(out.right,dry.right,2e-6,"parallel dry right misaligned across internal bypass");
+    }
+}
+
+void legacyRouting() {
+    constexpr double rate = 48000;
+    constexpr float low = 1000, high = 4000;
+    for (int slope : {0,1,2}) for (int count : {2,3}) {
+        auto g = bandGraph(count);
+        g.nodes[1].crossoverLow = low;
+        g.nodes[1].crossoverHigh = high;
+        g.nodes[1].crossoverSlope = slope;
+        check(RoutingExecutor::graphLatency(g) == 0, "default legacy crossover adds graph latency");
+        RoutingExecutor executor; executor.prepare(rate);
+        check(bool(executor.requestGraph(g)), "legacy crossover rejected with zero latency reserve");
+
+        RoutingControls controls;
+        controls.fxAutomation = true;
+        auto& fx = controls.fxSettings[routingFxSlot(100)];
+        fx.enabled = true;
+        fx.bandCount = count;
+        fx.crossoverSlope = slope;
+        fx.crossoverLow = low;
+        fx.crossoverHigh = high;
+        std::array<double, 2> dryPower{}, wetPower{}, residualPower{};
+        // 750 Hz has a 64-sample period. Measure whole cycles once the IIR and graph settle.
+        for (int i = 0; i < 8192; ++i) {
+            RoutingSources s;
+            s.lead = {float(.25 * std::sin(i*pi/32)), float(.125 * std::cos(i*pi/32))};
+            audio = true; const auto out = executor.process(s,controls); audio = false;
+            if (i < 4096) continue;
+            const std::array<double, 2> dry{s.lead.left, s.lead.right}, wet{out.left, out.right};
+            for (int ch = 0; ch < 2; ++ch) {
+                dryPower[ch] += dry[ch]*dry[ch];
+                wetPower[ch] += wet[ch]*wet[ch];
+                const double residual = wet[ch] - dry[ch];
+                residualPower[ch] += residual*residual;
+            }
+        }
+        for (int ch = 0; ch < 2; ++ch) {
+            near(std::sqrt(wetPower[ch]/dryPower[ch]), 1., 2e-6, "settled legacy band sum is not unity gain");
+            check(residualPower[ch] > .01*dryPower[ch], "legacy band sum unexpectedly nulls with raw dry");
+        }
+
+        fx.enabled = false;
+        g.nodes[1].enabled = false;
+        check(RoutingExecutor::graphLatency(g) == 0, "bypassed legacy crossover adds graph latency");
+        for (int i = 0; i < 1024; ++i) {
+            RoutingSources s; s.lead = stereoInput(i);
+            audio = true; const auto out = executor.process(s,controls); audio = false;
+            check(out.left == s.lead.left && out.right == s.lead.right, "legacy bypass is not exact zero-delay dry");
+        }
     }
 }
 
@@ -237,8 +292,8 @@ void bypassTimeline() {
 
 int main() {
     try {
-        responses(); routing(); routingBypass(); automationAndSilence(); cutoffSmoothing(); bypassTimeline();
+        responses(); routing(); routingBypass(); legacyRouting(); automationAndSilence(); cutoffSmoothing(); bypassTimeline();
         check(allocations == 0 && destructions == 0,"audio allocation/destruction");
-        std::cout << "Multiband: complementary FIR response, 512-sample stereo null, routing, automation and bypass passed\n";
+        std::cout << "Multiband: FIR response and 512-sample stereo null, legacy unity and zero-delay bypass, routing and automation passed\n";
     } catch (const std::exception& e) { audio = false; std::cerr << e.what() << '\n'; return 1; }
 }

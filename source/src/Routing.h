@@ -7,6 +7,7 @@
 #include "Equalizer.h"
 #include "SpatialEq.h"
 #include "Multiband.h"
+#include "LegacyMultiband.h"
 #include "FxMonitor.h"
 #include "CreativeEffects.h"
 #include "VocalGlitch.h"
@@ -55,7 +56,6 @@ inline constexpr EffectInputDeclaration routingInput(NodeType type, int pin) noe
 // Mandatory whole-sample DSP delay only, not creative timing or filter phase.
 inline constexpr int routingDeclaredLatency(NodeType type) noexcept {
     static_assert(SpatialEq::latencySamples == 0);
-    if (type == NodeType::crossover) return Multiband::latencySamples;
     return type == NodeType::spectralMorph ? SpectralMorph::latencySamples : 0;
 }
 inline constexpr bool isCreativeEffect(NodeType type) noexcept {
@@ -105,7 +105,12 @@ struct RoutingNode {
     std::uint32_t wetOwner = 0; // Pocket scope (0 = main); processed before the owner's local Mix.
     SpatialEqSettings spatialEq;
     int crossoverSlope = 0;
+    bool crossoverLinearPhase = false;
 };
+inline constexpr int routingDeclaredLatency(const RoutingNode& node) noexcept {
+    if (node.type == NodeType::crossover && node.crossoverLinearPhase) return Multiband::latencySamples;
+    return routingDeclaredLatency(node.type);
+}
 inline constexpr bool routingUsesInput(const RoutingNode& node, int pin) noexcept {
     return node.enabled || !routingInput(node.type, pin).auxiliary;
 }
@@ -351,7 +356,7 @@ public:
             auto& step = plan->steps[i];
             const int index = order[i];
             step.node = g.nodes[index];
-            const int declared = routingDeclaredLatency(step.node.type);
+            const int declared = routingDeclaredLatency(step.node);
             const int arrival = latency.paths[index] - latency.local[index];
             const int wetResult = pockets.result[index];
             if (wetResult >= 0) {
@@ -376,7 +381,8 @@ public:
                 step.fx = weak.lock();
                 const bool splitsWet = wetResult >= 0 && usesInternalWetMix(step.node.type);
                 if (!step.fx || step.fx->type != step.node.type || step.fx->splitsWet != splitsWet
-                    || step.fx->wetOwner != step.node.wetOwner) {
+                    || step.fx->wetOwner != step.node.wetOwner
+                    || step.fx->crossoverLinearPhase != step.node.crossoverLinearPhase) {
                     step.fx = std::make_shared<Machine>(step.node, splitsWet);
                     step.fx->prepare(rate);
                     step.fx->grainGeneration = ++nextGrainGeneration;
@@ -669,13 +675,18 @@ private:
                 // change host or parallel-path alignment.
                 if (!fx.enabled) {
                     value = in;
-                    const auto dry = step.fx->crossover->delayOnly(in.audio.left, in.audio.right);
-                    value.audio = {dry[0], dry[1]};
+                    if (const auto& fir = step.fx->crossover) {
+                        const auto dry = fir->delayOnly(in.audio.left, in.audio.right);
+                        value.audio = {dry[0], dry[1]};
+                    }
                     matchGain(step, value.audio, value.audio, fx, controls, false);
                     break;
                 }
-                const auto bands = step.fx->crossover->process(in.audio.left, in.audio.right,
-                    fx.bandCount, fx.crossoverLow, fx.crossoverHigh, fx.crossoverSlope);
+                const auto bands = step.fx->crossover
+                    ? step.fx->crossover->process(in.audio.left, in.audio.right,
+                        fx.bandCount, fx.crossoverLow, fx.crossoverHigh, fx.crossoverSlope)
+                    : step.fx->legacyCrossover->process(in.audio.left, in.audio.right,
+                        fx.bandCount, fx.crossoverLow, fx.crossoverHigh, fx.crossoverSlope);
                 const int slot = routingFxSlot(n.id);
                 float trim = 1.f;
                 if (slot >= 0 && (controls.volumeMatchEnabled[size_t(slot)] || matches[size_t(slot)].isRamping())) {
@@ -812,7 +823,7 @@ private:
     struct Machine {
         uint64_t grainGeneration = 0;
         explicit Machine(const RoutingNode& n, bool splitWet)
-            : type(n.type), wetOwner(n.wetOwner), splitsWet(splitWet) {}
+            : type(n.type), wetOwner(n.wetOwner), splitsWet(splitWet), crossoverLinearPhase(n.crossoverLinearPhase) {}
         // Track the bypass envelopes owned by DSP classes that don't expose
         // their settled state. EQ/Shaper receive an initial tick so a machine
         // starting bypassed still fades in on enable.
@@ -843,7 +854,12 @@ private:
                 bypassStep = -std::expm1(-1.0 / (sr * .025));
                 break;
             case NodeType::crossover:
-                crossover = std::make_unique<Multiband>(); crossover->prepare(sr); break;
+                if (crossoverLinearPhase) {
+                    crossover = std::make_unique<Multiband>(); crossover->prepare(sr);
+                } else {
+                    legacyCrossover = std::make_unique<LegacyMultiband>(); legacyCrossover->prepare(sr);
+                }
+                break;
             case NodeType::vocalGlitch: glitch = std::make_unique<VocalGlitch>(); glitch->prepare(sr); break;
             case NodeType::spectralMorph:
                 spectral = std::make_unique<SpectralMorph>(); spectral->prepare(sr);
@@ -860,6 +876,7 @@ private:
             bypassInitialized = false; bypassBlend = choraleWetBlend = 0.;
             chorale.reset(); waveshaper.reset(); eq.reset(); creative.reset(); utility.reset();
             if (crossover) crossover->reset();
+            if (legacyCrossover) legacyCrossover->reset();
             if (spectral) { spectral->reset(); alignedDry.reset(); spectralMix = 0; }
             if (glitch) glitch->reset();
             if (spatialEq) spatialEq->reset();
@@ -868,13 +885,14 @@ private:
         bool bypassInitialized = false;
         const NodeType type;
         const std::uint32_t wetOwner;
-        const bool splitsWet;
+        const bool splitsWet, crossoverLinearPhase;
         Chorale chorale;
         Waveshaper waveshaper;
         Equalizer eq;
         std::unique_ptr<SpatialEq> spatialEq;
         SpatialEqSettings spatialEqTarget;
         std::unique_ptr<Multiband> crossover;
+        std::unique_ptr<LegacyMultiband> legacyCrossover;
         CreativeEffect creative;
         UtilityEffect utility;
         std::unique_ptr<SpectralMorph> spectral;
@@ -888,7 +906,7 @@ private:
         case NodeType::waveshaper: return Waveshaper::tailSeconds; // DC / IIR resampling / smoothing
         case NodeType::equalizer: return 256; // conservative extreme-Q/low-cutoff IIR decay
         case NodeType::spatialEq: return 8; // Low-frequency IIR ringing plus the reflection return.
-        case NodeType::crossover: return (2.0 * Multiband::latencySamples) / rate;
+        case NodeType::crossover: return LegacyMultiband::tailSeconds;
 
         case NodeType::compressor: case NodeType::bitcrusher: return 2;
         case NodeType::vocalGlitch: return 6.25; // Up to one beat waiting plus one beat of playback at 20 BPM.
@@ -1280,8 +1298,11 @@ private:
             const int slot = routingFxSlot(n.id);
             const auto& settings = controls.fxAutomation && slot > 0
                 ? controls.fxSettings[size_t(slot)].creative : n.creative;
-            plan.pathTails[i] = upstream + (isCreativeEffect(n.type)
-                ? creativeTailSeconds(n.type, settings, controls.tempoBpm) : moduleTailSeconds(n.type));
+            const auto localTail = n.type == NodeType::crossover && n.crossoverLinearPhase
+                ? 2.0 * Multiband::latencySamples / rate
+                : isCreativeEffect(n.type) ? creativeTailSeconds(n.type, settings, controls.tempoBpm)
+                                           : moduleTailSeconds(n.type);
+            plan.pathTails[i] = upstream + localTail;
             if (step.wetResult >= 0) plan.pathTails[i] += plan.pathTails[step.wetResult];
         }
         reportedTail.store(plan.pathTails[plan.output], std::memory_order_release);
@@ -1467,7 +1488,7 @@ private:
         return {true, {}};
     }
     static int preparedLatency(const RoutingNode& node) noexcept {
-        return node.enabled || node.type == NodeType::crossover ? routingDeclaredLatency(node.type) : 0;
+        return node.enabled || node.type == NodeType::crossover ? routingDeclaredLatency(node) : 0;
     }
 
     struct LatencyPaths {
@@ -1481,7 +1502,7 @@ private:
         LatencyPaths latency;
         const auto effectLatency = [structural, spectralOnly](const RoutingNode& node) {
             if (spectralOnly && node.type != NodeType::spectralMorph) return 0;
-            return structural ? routingDeclaredLatency(node.type) : preparedLatency(node);
+            return structural ? routingDeclaredLatency(node) : preparedLatency(node);
         };
         for (size_t step = 0; step < g.nodes.size(); ++step) {
             const int i = order[step];

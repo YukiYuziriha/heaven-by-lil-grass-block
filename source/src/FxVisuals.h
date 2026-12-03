@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "LegacyMultiband.h"
 #include "Multiband.h"
 #include "VisualTheme.h"
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -11,6 +12,7 @@
 #include <utility>
 #include <map>
 #include <memory>
+#include <optional>
 #include <tuple>
 
 namespace vocalstack::toneui {
@@ -399,14 +401,15 @@ private:
 };
 
 inline constexpr std::array<const char*, 3> crossoverTransitionNames{"Wide", "Medium", "Narrow"};
+inline constexpr std::array<const char*, 3> crossoverSlopeNames{"24 dB/oct", "48 dB/oct", "96 dB/oct"};
 
 class CrossoverVisual final : public FxMonitorView, public juce::SettableTooltipClient {
 public:
     CrossoverVisual(Processor& owner, size_t slot) : FxMonitorView(owner, slot, true) {
         setName("Crossover response, pre-effects spectra and band RMS");
         setInterceptsMouseClicks(true, false);
-        setTooltip("Solid curves show the untrimmed linear-phase FIR response at the selected transition width. "
-                   "The split adds 512 samples of latency; summed, unprocessed bands null against dry delayed by 512 samples. "
+        setTooltip("Solid curves show the untrimmed response of the active crossover mode. "
+                   "Legacy IIR adds no latency but alters phase. Linear Phase FIR adds 512 samples; unprocessed bands sum to delayed dry. "
                    "Thin traces show actual crossover outputs before downstream effects (Hann FFT, stereo power, peak dBFS on the right). "
                    "Meters measure stereo RMS at the same tap. Crossover bypass shows one full-band output.");
     }
@@ -427,12 +430,16 @@ public:
         const int slopeChoice = int(std::clamp(visualParameter(monitorOwner, crossoverSlopeParameterId(monitorSlot)), 0.0f, 2.0f));
         const auto fullBandColour = juce::Colour(0xffa8b3bb);
         const auto colour = [&](int band) { return enabled ? crossoverColour(band) : fullBandColour; };
-        g.drawText(enabled ? juce::String(crossoverTransitionNames[size_t(slopeChoice)]) + " transition | Linear-phase FIR"
+        const bool linearPhase = monitorOwner.multibandLinearPhase(monitorSlot, true);
+        const auto& names = linearPhase ? crossoverTransitionNames : crossoverSlopeNames;
+        g.drawText(enabled ? juce::String(names[size_t(slopeChoice)]) + (linearPhase ? " | Linear-phase FIR" : " | Legacy IIR")
                            : juce::String("BYPASS | One full-band output"), bounds.removeFromTop(16), juce::Justification::centredLeft);
         auto axes = bounds.removeFromTop(14);
         g.drawText("Response dB", axes.removeFromLeft(100), juce::Justification::centredLeft);
         g.drawText(enabled ? "Band FFT dBFS" : "Full FFT dBFS", axes, juce::Justification::centredRight);
-        auto area = bounds.removeFromTop(106).toFloat().withTrimmedLeft(27).withTrimmedRight(30);
+        constexpr int meterSectionHeight = 17 + 16 + 3 * 20 + 16;
+        const int plotHeight = juce::jlimit(0, 106, bounds.getHeight() - meterSectionHeight);
+        auto area = bounds.removeFromTop(plotHeight).toFloat().withTrimmedLeft(27).withTrimmedRight(30);
         if (available) {
             juce::Graphics::ScopedSaveState clip(g);
             g.reduceClipRegion(area.toNearestInt());
@@ -452,7 +459,7 @@ public:
         }
         std::array<juce::Path, 3> curves;
         if (enabled) {
-            updateResponsePlot(rate, low, high, count, slopeChoice);
+            updateResponsePlot(rate, low, high, count, slopeChoice, linearPhase);
             for (size_t i = 0; i < responsePointCount; ++i) {
                 const auto& magnitudes = responsePlot[i];
                 const float x = area.getX() + area.getWidth() * float(i) / float(responsePlot.size() - 1);
@@ -500,22 +507,24 @@ public:
     }
 
 private:
-    void updateResponsePlot(double rate, double low, double high, int count, int slopeChoice) {
-        const auto key = std::tuple{rate, low, high, count, slopeChoice};
+    void updateResponsePlot(double rate, double low, double high, int count, int slopeChoice, bool linearPhase) {
+        const auto key = std::tuple{rate, low, high, count, slopeChoice, linearPhase};
         if (key == responsePlotKey) return;
 
-        Multiband::Response response(rate, low, high, count, slopeChoice);
+        std::optional<Multiband::Response> firResponse;
+        if (linearPhase) firResponse.emplace(rate, low, high, count, slopeChoice);
         responsePointCount = 0;
         for (size_t i = 0; i < responsePlot.size(); ++i) {
             const double hz = 20 * std::pow(1000.0, double(i) / double(responsePlot.size() - 1));
             if (hz > rate * 0.5) break;
-            responsePlot[i] = response.magnitudes(hz);
+            responsePlot[i] = firResponse ? firResponse->magnitudes(hz)
+                                          : LegacyMultiband::responseMagnitudes(hz, rate, low, high, count, slopeChoice);
             ++responsePointCount;
         }
         responsePlotKey = key;
     }
 
-    std::tuple<double, double, double, int, int> responsePlotKey{};
+    std::tuple<double, double, double, int, int, bool> responsePlotKey{};
     std::array<std::array<double, 3>, 300> responsePlot{};
     size_t responsePointCount = 0;
 };

@@ -103,9 +103,11 @@ void crossoverProvenance() {
         Graph g{{{1, NodeType::lead}, {100, NodeType::crossover},
                  {300, NodeType::splitter}, {13, NodeType::output}}, {}};
         g.nodes[1].bandCount = bands;
+        g.nodes[1].crossoverLinearPhase = true;
         if (beforeCrossover) {
             // Identical crossovers on splitter branches partition the same regions.
             g.nodes.push_back({101, NodeType::crossover}); g.nodes.back().bandCount = bands;
+            g.nodes.back().crossoverLinearPhase = true;
             g.links = {{1, 300, 0}, {300, 100, 0, 0}, {300, 101, 0, 1}};
             for (int p = 0; p < bands; ++p) {
                 g.links.push_back({100, 13, 0, p}); g.links.push_back({101, 13, 0, p});

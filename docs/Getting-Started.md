@@ -100,17 +100,20 @@ Switching the Stack/Routing view does not itself change sound.
 
 ### Multiband
 
-Choose two or three bands, then set the crossover frequencies and the
-transition width: **Wide**, **Medium**, or **Narrow**. Narrower transitions
-separate bands more sharply. The colored spectra show what each output carries
-before downstream effects; the solid curves show the filter response.
+Choose two or three bands and set the crossover frequencies in the Routing
+inspector. A Multiband node on the main bus is also editable in **FX Only**;
+use Routing for the branch connections. Colored spectra show actual output
+before downstream effects; solid curves show the filter response.
 
-The linear-phase crossover replaces the old minimum-phase crossover in all
-patches and adds **512 samples of latency per Multiband node on a serial path**
-(about 10.7 ms at 48 kHz). When all unprocessed bands are recombined, they match
-latency-aligned dry. Bypassing the node keeps its delay and sends full-band
-signal through port 0. Adding or removing Multiband may require the host to
-reactivate the plugin to update latency.
+- **Linear Phase off (default):** Use the original zero-latency crossover,
+  with 24, 48, or 96 dB/oct slopes. The untouched bands recombine to a flat
+  magnitude response, but do not null against dry.
+- **Linear Phase on:** Choose a Wide, Medium, or Narrow transition. The
+  untouched bands recombine to latency-aligned dry. Each serial node adds
+  512 samples (about 10.7 ms at 48 kHz). Turning Linear Phase off removes its
+  delay. The plugin requests host reactivation when the total delay changes;
+  the current mode stays active until the host applies it. The node's separate
+  On/bypass button does not change host latency.
 
 ### Vocal Glitch
 
