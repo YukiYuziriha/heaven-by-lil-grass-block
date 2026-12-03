@@ -31,6 +31,7 @@
 #include "SpectralMorphUiTests.h"
 #include "NodeGalleryTests.h"
 #include "TypographyMotionTests.h"
+#include "ShowcaseCapture.h"
 #if JUCE_WINDOWS
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -1031,6 +1032,15 @@ int main(int argc, char** argv) {
     if (argc == 2 && juce::String(argv[1]) == "--benchmark-routing") {
         try { benchmarkRoutingWork(); return 0; }
         catch (const std::exception& error) { std::cerr << "[FAIL] Native Routing cost probe: " << error.what() << '\n'; return 1; }
+    }
+    if (argc == 4 && juce::String(argv[1]) == "--render-readme-showcase") {
+        try {
+            const juce::String effect(argv[2]);
+            if (effect != "multiband" && effect != "granular") throw std::runtime_error("Expected multiband or granular");
+            const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(argv[3]);
+            vocalstack::showcaseCapture::run(effect == "multiband", directory);
+            return 0;
+        } catch (const std::exception& error) { std::cerr << "[FAIL] README showcase: " << error.what() << '\n'; return 1; }
     }
     if (argc == 2 && juce::String(argv[1]) == "--render-typography-motion") {
         try { vocalstack::typographyMotionTests::capture(); return 0; }

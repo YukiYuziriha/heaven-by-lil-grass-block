@@ -2,6 +2,13 @@
 
 [Product overview](../../README.md) · [Getting Started](../Getting-Started.md)
 
+## v1.16.11 — Multiband and Granular
+
+- [Multiband Routing](multiband-routing.gif) ([still](multiband-routing.png)): two LFOs animate the effective cutoff markers on the sliders. The inspector shows measured, pre-FX band spectra, while the three branches run through Compressor, Saturator and Stereo before recombining.
+- [Granular Routing](granular-routing.gif) ([still](granular-routing.png)): LFOs animate Grain length, Grain density and Lookback. Granular processes generated audio and feeds Reverb. The plot is a parameter guide, not a measured waveform or spectrum.
+
+Each loop is 1600 × 1060, four seconds, and 25 fps. The capture harness invokes **Fit** in the production editor and renders component snapshots with generated PCM: it isn’t a Bitwig screen recording or performance benchmark. See [`capture-readme-showcase.py`](../../source/tests/capture-readme-showcase.py).
+
 ## v1.15.1 — Routing and Grass Block
 
 - [Neon Routing](neon-routing.gif): Lead passes through Granular to Output. The cyan wet path adds Delay and Reverb between Granular’s **Wet Out** and **Wet Return**.

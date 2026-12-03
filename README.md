@@ -6,9 +6,29 @@
 
 HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn one take into **up to eight generated voices plus an independent Lead**, shape each branch, and bring it all back together in a modular effects graph. Stack, Routing and FX Only are three views of the same patch. The editor reopens in the last selected view. Each view remembers its own window size: Stack and FX Only resize vertically, and Routing can resize both ways without going smaller than Stack.
 
-[Download the latest release](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/latest) · [3D EQ](#3d-eq) · [Install](#download--install) · [First patch](#first-patch) · [Routing](#routing-in-neon) · [Grass Block](#grass-block-theme)
+[Download the latest release](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/latest) · [Included FX](#included-fx) · [Routing](#routing-in-neon) · [Install](#download--install) · [First patch](#first-patch)
 
-## 3D EQ
+## Included FX
+
+| Category | Effects |
+| --- | --- |
+| Tone & filters | [3D EQ](#3d-eq), EQ8, XP Filter, Synth Filter |
+| Dynamics & utility | Compressor, Gate, Auto Level, Gain, Stereo |
+| Color & motion | Waveshaper, Saturator, Bitcrusher, Chorale |
+| Space & time | Delay, Reverb, Convolution, [Granular](#granular), Vocal Glitch |
+| Spectral & multiband | Spectral Morph, [Multiband](#multiband) |
+
+### Multiband
+
+**Compress the low end, saturate the mids, and widen the highs—in one Multiband.** Split into two or three bands, then give each band its own FX chain. In **Stack** or **FX Only**, add Multiband with **+ FX** and switch between its **Low / Mid / High** tabs. The tabs edit the same effects and wiring you see in Routing. If a custom patch can’t be represented as serial band chains, edit it in Routing. Switching to two bands from the rack keeps the Mid chain for later.
+
+![Wide Routing view with LFOs modulating both crossover sliders and three live band spectra; the Low, Mid and High outputs feed a Compressor, Saturator and Stereo effect respectively](docs/showcase/multiband-routing.gif)
+
+- **Zero latency by default:** the Linkwitz–Riley crossover gives you **24, 48, or 96 dB/oct**. With no band FX, the bands sum to a flat magnitude response, but the phase differs from dry.
+- **Optional Linear Phase:** pick **Wide, Medium, or Narrow** transitions. It adds **512 samples** (about **10.7 ms at 48 kHz**); untouched bands recombine to dry after delay alignment. HEAVEN requests a latency update when switching modes; the host applies it.
+- **See and move the split:** orange and purple lines mark the cutoffs, with real-time spectra from each band before its FX. Drag **Shift both crossovers** to move both cutoffs by the same frequency ratio; the handle recenters without undoing the move.
+
+### 3D EQ
 
 **Frequency and gain are just the first two dimensions.** Give any of the eight bands its own **Depth**: leave a surgical cut at 0% for direct EQ only, then push a different band back for a spatial effect. The live input spectrum runs beneath the band curves, so you can see where your signal sits as you shape it.
 
@@ -16,7 +36,17 @@ HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn
 
 Drag the diamonds to shape your bands, middle-drag to orbit the plot, or switch to **Top** or **Front** when you want a flat view. Add **3D EQ** in the Main Bus FX rack, or drop it anywhere in your Routing patch and open the graph in a resizable window from the Routing inspector.
 
-*The curves show each band’s settled direct EQ response, not the spatial return or live dynamics. Windows x64 CLAP and VST3 builds for v1.16.8 are in [`Windows-x64`](Windows-x64/).*
+*The curves show each band’s settled direct EQ response, not the spatial return or live dynamics. The expanded Routing plot can briefly glitch while dragging the node ([issue #1](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/issues/1)).*
+
+### Granular
+
+**Turn the last phrase into a pitched stereo texture without losing the original take.** Granular continuously captures recent audio. Set **Lookback** to reach farther into the recording, tune **Pitch**, and play with **Grain length** and **Grain density** to go from distinct repeats to a continuous layer. **Stereo spread** and **Timing scatter** loosen the pattern. **Reverse** flips individual grains, while **Freeze** holds the captured audio and lets grains keep playing.
+
+![Granular selected in Routing while LFOs animate the grain-length, density and lookback guide as the plugin processes generated audio](docs/showcase/granular-routing.gif)
+
+Try routing **Granular Wet Out → Delay → Reverb → Granular Wet Return** to echo the grains without echoing the dry vocal. Use **Mix** to blend the whole wet path back in. The animated grain envelopes are a guide to the settings, not a live waveform.
+
+**Other highlights:** Auto Level targets sustained RMS without lookahead. Spectral Morph blends a **DONOR** into **MAIN** in Magnitude or Envelope mode, with donor Freeze and an optional raw host sidechain. Vocal Glitch fires MIDI-triggerable reverses and ratchets.
 
 ## Routing in Neon
 
@@ -24,9 +54,7 @@ Drag the diamonds to shape your bands, middle-drag to orbit the plot, or switch 
 
 *Neon Routing in v1.15.1, with visual motion set to 100%.*
 
-**Echo the grains, not the vocal.** A wet pocket lets you build an effects chain inside an effect without sending its dry signal through that chain. In v1.15.1, the pocket is visible right on the Routing canvas: patch **Granular Wet Out → Delay → Reverb → Granular Wet Return**. Granular’s ordinary output stays connected, and its **Mix** blends the entire wet chain with its untouched dry path.
-
-Wet paths can branch into parallel effects, too. Drop a disconnected node onto a highlighted cable to splice it in; one Undo restores the original cable and node position. [Patch your first wet path](docs/Getting-Started.md#shape-only-the-wet-signal).
+Build per-voice or main-bus chains, branch into parallel FX, or patch effects into a **wet pocket** without sending the dry signal through them. Drag a disconnected node over a cable: an accent outline means it can splice in; red means the drop won’t change the wiring. One Undo restores the cable and node position. Resize expanded cards from their bottom-right grip, and use **Fit** to bring the whole patch into view. [Patch your first wet path](docs/Getting-Started.md#shape-only-the-wet-signal).
 
 ## Grass Block theme
 
@@ -39,12 +67,8 @@ Grass Block gives Stack pixel lettering and blocky textures without changing how
 ## What you can make
 
 - **Doubles and layered harmonies.** Shape pitch, fine detune, formant, gain, pan, delay and motion per generated voice, with independent Lead edits. Start clean or pick from [30 factory presets](docs/Factory-Presets.md).
-- **Parallel and multiband effects.** Give voices their own FX, split signals into two or three bands, and recombine branches with Dry/Wet mixers. Main Bus FX tabs edit the same nodes as Routing.
-- **[3D EQ](#3d-eq).** Shape each band in frequency, gain, and depth over a live input spectrum.
-- **Auto Level.** Set a sustained RMS target for a vocal or bus, watch the gain correction, and blend it in with the shared Mix slider. No lookahead or added latency.
-- **Spectral crossbreeds.** Blend a donor’s spectrum into your vocal with Spectral Morph’s **MAIN** and **DONOR** inputs, Magnitude and Envelope modes, and donor Freeze. Feed it an internal branch or the raw mono/stereo host sidechain, independent of the Sidechain card.
 - **Recorded doubles.** [Blend a host sidechain into the Lead](docs/Getting-Started.md#blend-a-recorded-double-with-sidechain), raw or shaped independently with the Sidechain card.
-- **Glitch fills and evolving patches.** Grab a phrase and fire reverses or ratchets with MIDI-triggerable Vocal Glitch. Modulate supported controls with LFO or Random and save the whole patch as a preset.
+- **Evolving patches.** Use LFO or Random modulation on supported controls and save the whole patch as a preset.
 
 ## Download & install
 
