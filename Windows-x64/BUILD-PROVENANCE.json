@@ -1,13 +1,13 @@
 {
-  "base_commit_not_producing_revision": "8f9375d6167ed6b0b9bdef4b36ae3212be71bc82",
+  "base_commit_not_producing_revision": "a167afa443b7a39c7efb393c2f6a62a2f43e8024",
   "build_directory": "source/build",
   "build_exit_code": 0,
   "build_log": "C:/Projects/vibe-coded-shit/plug1-filter-keytrack/source/build/checkpoint-keytrack-build.log",
   "build_log_sha256": "59571f793909db54c4722f37c1d14f07ea64bdb18fa6147e18a211595508198c",
-  "observed_utc": "2026-12-04T16:34:46.757423+00:00",
+  "observed_utc": "2026-12-04T17:24:43.888246+00:00",
   "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "ce4420e560eaf78bd12056cf649c481f6c14c2973eb5c9142395ccc4998379fc",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "2bafe5fc62e7aa77cbe38cb65afb78150e146499690d258c375e169b0e01e732"
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "89d59b1296e20ec185a0d5ad20a1c3b0d5e9595f603988cf62101480d35d2b5d",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "18f9b017c10d229f725e7c3f2e2efd613c84edb742edc268c1081e9333a559e3"
   },
   "source_inputs_sha256": {
     "ThirdParty/CLAP-Helpers.txt": "da7cee3f00825d45db7cad8e0c65abf150faad60f4acb0ab46137887ba536abe",
@@ -113,8 +113,8 @@
     "source/src/SpectralMorphBridge.h": "04f82118810ff883bb8bbc3a9a52d3c914f8772304bacc8cc1bdd7c91c258506",
     "source/src/SpectralMorphVisual.h": "96841cf43fb378d7094549eddef33643d971cc6f57563ca5f25adbb9e1c8c2e6",
     "source/src/ToneEffectPanel.h": "6763d33038534bd39ea8c88aed3d64cc01797abf0a620ca46a5c88d7ddf67042",
-    "source/src/ToneEqGraph.h": "730f0282e86e636ccf0097b0a0532bdbadeb10d88f6c5c8ce692023fc66579cc",
-    "source/src/UtilityEffectPanel.h": "ab20a6560b3f9f86128cbbe8b92e648bcb6429dbc8f22a98e6eb78ad16f8d38b",
+    "source/src/ToneEqGraph.h": "a919f9692582ac0425c30bef325123fc0ff6b523f33e90c9236318791a04015d",
+    "source/src/UtilityEffectPanel.h": "f2a138d77e97e0bd36bba9619f2745928a14aa4902fa1a1a7e1ce8f5c8b2cfdc",
     "source/src/UtilityFilters.h": "ad3c5abc71d39789c6b49f014f9de23a738843d5e6c672424dac777081b790f9",
     "source/src/UtilityTelemetry.h": "4921e2baf1df831186bc97124fe029a25e16bbe240912bb3773f556cd9f70108",
     "source/src/VisualTheme.h": "8e9153761be687730c7cc8d5adeda26b5f1b59f152c38810e9fe08ff9d37af51",

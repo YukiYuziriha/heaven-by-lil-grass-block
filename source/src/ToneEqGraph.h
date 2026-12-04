@@ -158,11 +158,11 @@ public:
             g.reduceClipRegion(area.toNearestInt());
             g.setColour(bandColour(selected, *this, neon).withAlpha(0.65f));
             g.strokePath(bandPath, juce::PathStrokeType(1.1f));
-            g.setColour((device ? palette.accent : palette.secondary).withAlpha(settings.enabled ? 1.0f : 0.4f));
+            g.setColour((device ? palette.accent : palette.secondary).withAlpha(!settings.enabled ? 0.4f : motionPath.isEmpty() ? 1.f : .65f));
             g.strokePath(totalPath, juce::PathStrokeType(2.0f));
             if (!motionPath.isEmpty()) {
-                g.setColour(palette.text.withAlpha(.9f));
-                g.fillPath(motionPath);
+                g.setColour(palette.text);
+                g.strokePath(motionPath, juce::PathStrokeType(2.f));
             }
         }
         for (size_t b = 0; b < settings.bands.size(); ++b) {
@@ -190,7 +190,7 @@ public:
             : !settings.enabled ? "EQ dB | BYPASS | IN / OUT FFT"
             : isStreamStalled() ? "EQ dB | fading last FFT"
             : hasLiveFrame() ? "EQ dB | IN dim / OUT bright FFT" : "EQ dB | no live audio";
-        g.drawText(motionPath.isEmpty() ? status : "EQ dB | dashed: motion", title, juce::Justification::centredLeft);
+        g.drawText(motionPath.isEmpty() ? status : "EQ dB | Bright: tracked", title, juce::Justification::centredLeft);
     }
     void mouseMove(const juce::MouseEvent& e) override {
         const bool onBand = hit(e.position) >= 0;
@@ -506,17 +506,14 @@ private:
             hz = shifted;
         }
         if (!moved) return;
-        juce::Path trace;
         const int steps = juce::jlimit(64, 900, int(a.getWidth()));
         for (int i = 0; i <= steps; ++i) {
             const auto x = a.getX() + a.getWidth() * float(i) / float(steps);
             const auto hz = frequencyFor(x);
             if (hz > sampleRate * .5) break;
             const auto y = yFor(responseDb(hz, tracked));
-            if (i == 0) trace.startNewSubPath(x, y); else trace.lineTo(x, y);
+            if (i == 0) motionPath.startNewSubPath(x, y); else motionPath.lineTo(x, y);
         }
-        constexpr float dashes[]{4.f, 3.f};
-        juce::PathStrokeType(1.3f).createDashedStroke(motionPath, trace, dashes, 2);
     }
     void rebuildPaths() {
         rebuildMotionPath();

@@ -230,7 +230,7 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
                 ? "Input and final post-Mix output are measured stereo RMS in dBFS. Correction is the signed controller gain before Mix and Output Trim. The 4-second graph shows measured output/input RMS change including Mix and trim; gaps have no valid ratio. The graph clips at +/-24 dB, not in audio."
                 : panel.kind == UtilityKind::gain
                 ? "Measured stereo input and final output RMS. Utility Gain spans exact mute to +24 dB; global Output range is unchanged."
-                : "Filter: drag horizontally for cutoff, vertically for resonance. The solid curve uses effective modulation targets; the dashed curve applies the live Filter Motion offset. Neither shows per-sample DSP smoothing. PRE/POST FFT is stereo power, Hann-normalized peak dBFS; it is not the response curve. Synth curves are cached, finite-impulse small-signal estimates, not exact nonlinear transfer functions. Comb delay is frozen.");
+                : "Filter: drag horizontally for cutoff, vertically for resonance. The coloured curve is the untracked response; the bright solid curve and diamond show the live Filter Motion response and cutoff. Neither shows per-sample DSP smoothing. PRE/POST FFT is stereo power, Hann-normalized peak dBFS; it is not the response curve. Synth curves are cached, finite-impulse small-signal estimates, not exact nonlinear transfer functions. Comb delay is frozen.");
         }
         ~Visual() override {
             if (curveScheduler) {
@@ -308,9 +308,10 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
                 ? "Approximate / frozen small-signal model" : "Exact frozen, settled linear response", b.removeFromTop(15), juce::Justification::centredLeft);
             g.setColour(c.muted);
             g.drawText(!enabled ? "BYPASS | stored wet response (not audible)"
-                : trackedHz ? (motionUpdating ? (motionCached ? "Dashed: motion (updating)" : "Calculating motion response...")
-                                              : "Dashed: motion | wet response")
+                : trackedHz ? (motionUpdating ? (motionCached ? "Tracked response (updating...)" : "Calculating tracked response...")
+                                              : "Bright: tracked | colour: original")
                             : "Effective targets | wet response (before Mix)", b.removeFromTop(15), juce::Justification::centredLeft);
+            const bool showMotionResponse = trackedHz && (!synth || motionCached);
             const auto plot = plotBounds();
             for (float hz : {20.f, 100.f, 1000.f, 10000.f, 20000.f}) {
                 const float x = plot.getX() + plot.getWidth() * float(std::log(hz / 20) / std::log(1000.0));
@@ -341,23 +342,29 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
                     if (cached) responsePath = makeResponsePath(plot, rate, settings, synth ? &synthCurve : nullptr);
                     pathSettings = settings; pathRate = rate; pathBounds = plot; pathRevision = curveRevision;
                 }
-                g.setColour(c.accent.withAlpha(enabled ? 1.f : .45f)); g.strokePath(responsePath, juce::PathStrokeType(1.8f));
-                if (trackedHz && (!synth || motionCached)) {
+                g.setColour(c.accent.withAlpha(!enabled ? .45f : showMotionResponse ? .65f : 1.f));
+                g.strokePath(responsePath, juce::PathStrokeType(1.8f));
+                if (showMotionResponse) {
                     if ((!synth && motionPathTargets.values != motionTargets.values) || motionPathRate != rate
                         || motionPathBounds != plot || motionPathRevision != motionRevision) {
                         // For Synth, only a new render (not a new cutoff request) changes the trace.
                         const auto renderedTargets = synth ? motionCurve.request.targets : motionTargets;
-                        constexpr float dashes[]{4.f, 3.f};
-                        motionPath.clear();
-                        juce::PathStrokeType(1.3f).createDashedStroke(motionPath,
-                            makeResponsePath(plot, rate, renderedTargets, synth ? &motionCurve : nullptr), dashes, 2);
+                        motionPath = makeResponsePath(plot, rate, renderedTargets, synth ? &motionCurve : nullptr);
                         motionPathTargets = renderedTargets;
                         motionPathBounds = plot;
                         motionPathRate = rate;
                         motionPathRevision = motionRevision;
                     }
-                    g.setColour(c.text.withAlpha(.9f));
-                    g.fillPath(motionPath);
+                    g.setColour(c.text);
+                    g.strokePath(motionPath, juce::PathStrokeType(2.f));
+                    const float markerHz = motionPathTargets.values[panel.cutoffField()];
+                    const float markerX = plot.getX() + plot.getWidth() * float(std::log(markerHz / 20) / std::log(1000.0));
+                    constexpr float radius = 4.f;
+                    const float markerY = plot.getBottom() - radius;
+                    juce::Path marker;
+                    marker.addQuadrilateral(markerX, markerY - radius, markerX + radius, markerY,
+                                            markerX, markerY + radius, markerX - radius, markerY);
+                    g.fillPath(marker);
                 }
                 const float cutoff = settings.values[panel.cutoffField()];
                 const float x = plot.getX() + plot.getWidth() * float(std::log(cutoff / 20) / std::log(1000.0));
