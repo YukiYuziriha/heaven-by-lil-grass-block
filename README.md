@@ -12,7 +12,7 @@ HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn
 
 | Category | Effects |
 | --- | --- |
-| Tone & filters | [3D EQ](#3d-eq), EQ8, XP Filter, Synth Filter |
+| Tone & filters | [3D EQ](#3d-eq), EQ8, XP Filter, Synth Filter — all with [Keytrack & Envelope](#keytrack--envelope) |
 | Dynamics & utility | Compressor, Gate, Auto Level, Gain, Stereo |
 | Color & motion | Waveshaper, Saturator, Bitcrusher, Chorale |
 | Space & time | Delay, Reverb, Convolution, [Granular](#granular), Vocal Glitch |
@@ -37,6 +37,20 @@ HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn
 Drag the diamonds to shape your bands, middle-drag to orbit the plot, or switch to **Top** or **Front** when you want a flat view. Add **3D EQ** in the Main Bus FX rack, or drop it anywhere in your Routing patch and open the graph in a resizable window from the Routing inspector.
 
 *The curves show each band’s settled direct EQ response, not the spatial return or live dynamics. The expanded Routing plot can briefly glitch while dragging the node ([issue #1](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/issues/1)).*
+
+### Keytrack & Envelope
+
+**Play your filters and EQ shapes with MIDI notes.** In **Stack** or **FX Only**, select XP Filter, Synth Filter, EQ8, or 3D EQ and open **Keytrack / Envelope**. The tab changes the controls without hiding the effect graph. The original response stays visible; a second solid curve shows the tracked response when it differs. XP Filter and Synth Filter also mark the tracked cutoff with a diamond.
+
+![3D EQ with the eight band buttons beneath the plot, Keytrack below them, and a live envelope release to the right](docs/showcase/3d-eq-keytrack-envelope.png)
+
+*These controls are on `main`; the v1.16.11 installer predates them.*
+
+- **Keytrack:** MIDI is the default source. **Audio Pitch** can follow the incoming audio when no MIDI note is held. **Note Offset** transposes the tracked target by up to ±36 semitones, **Tracking** sets how far the shape follows the pitch, and **Manual Shift** moves it independently. At 100% and zero offset, the standalone filters follow the played fundamental; the EQs use MIDI note 48 as their neutral reference.
+- **EQ scope:** **Full** shifts all EQ bands together; **Per Band** lets each band have its own tracking settings. The envelope has its own **Global / Per Band** switch, independent of how pitch tracking is scoped.
+- **Envelope:** Use **Attack, Hold, Decay, Sustain, and Release** with a signed **Amount** to sweep the frequency up or down. The graph shows the live envelope stage and shift. The envelope is off by default.
+
+**Bitwig + Serum 2:** If HEAVEN shows **No MIDI received** after Serum 2, put **Note Transpose** at **0 semitones** before Serum 2 and a **Note Receiver** between Serum 2 and HEAVEN. Set the receiver’s **Note Source** to **Note Transpose**, not Serum 2, so it taps the original notes before the synth. An [alternative reported on Xfer’s forum](https://xferrecords.com/forums/general/serum-2-no-midi-thru-option) is to put Serum 2 in an **Instrument Layer** and leave HEAVEN immediately after the layer, outside it.
 
 ### Granular
 
