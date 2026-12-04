@@ -252,6 +252,32 @@ public:
         const int fixedHeight = isEq() ? (compact ? 445 : 485) : (compact ? 404 : 464);
         return juce::jmax(preferredHeight, fixedHeight + gridHeight + mixSpace);
     }
+    void useRackPages(juce::Component& pages, std::function<int(int)> height) {
+        jassert(isEq() || isSpatialEq());
+        rackPages = &pages;
+        rackPagesHeight = std::move(height);
+        content.addAndMakeVisible(pages);
+        content.addAndMakeVisible(rackParameters);
+        const auto children = content.getChildren();
+        for (auto* child : children) {
+            // Never reparent the plot, spectrum monitor or camera controls.
+            if (child == &pages || child == &rackParameters || child == &heading || child == &hint
+                || child == graph.get() || child == spatialView.get() || child == spatialMonitor.get()
+                || child == &expand || std::any_of(cameraButtons.begin(), cameraButtons.end(),
+                    [child](auto& button) { return child == &button; })) continue;
+            rackParameters.addChildComponent(child);
+        }
+        rackParameters.setInterceptsMouseClicks(false, true);
+        detail::passiveControl(rackParameters);
+    }
+    void setRackMotionPageVisible(bool motion) {
+        if (spatialView) spatialView->cancelBandEdit();
+        rackParameters.setVisible(!motion);
+        resized();
+    }
+    int preferredRackHeightForWidth(int width) {
+        return layoutRackContent(width, false);
+    }
     void setNeon(bool enabled) {
         neon = enabled;
         const auto selectedTheme = componentTheme(*this, neon);
@@ -312,6 +338,14 @@ public:
     void resized() override {
         const auto position = contentViewport.getViewPosition();
         contentViewport.setBounds(getLocalBounds());
+        if (rackPages) {
+            // A stable gutter keeps plot geometry independent of which page overflows.
+            content.setSize(rackContentWidth(getWidth()), juce::jmax(preferredRackHeightForWidth(getWidth()), getHeight()));
+            rackParameters.setBounds(content.getLocalBounds());
+            layoutRackContent(getWidth(), true);
+            contentViewport.setViewPosition(position);
+            return;
+        }
         int height = juce::jmax(preferredContentHeight(getWidth()), getHeight());
         const int scrollbar = height > getHeight() ? contentViewport.getScrollBarThickness() : 0;
         const int width = juce::jmax(1, getWidth() - scrollbar);
@@ -325,7 +359,7 @@ private:
     static constexpr int knobGap = fxui::gap;
     fxui::KnobCell knobCell() const noexcept {
         return fxui::knobCell(inspectorLayout && !isSpatialEq() ? fxui::Density::routing : fxui::Density::stack,
-            isWave() || isEq() ? fxui::KnobSize::large : fxui::KnobSize::small);
+            isWave() || isEq() || (isSpatialEq() && rackPages) ? fxui::KnobSize::large : fxui::KnobSize::small);
     }
     static juce::Colour spatialBackColour(Theme theme, const ThemePalette& p) {
         return theme == Theme::neon ? juce::Colour(0xff63dfff) : p.secondary;
@@ -352,11 +386,96 @@ private:
     }
     bool inspectorLayout = false;
     std::unique_ptr<toneui::Control> mix;
+    int rackContentWidth(int width) const noexcept {
+        return juce::jmax(1, width - contentViewport.getScrollBarThickness());
+    }
+    juce::Component& parameterContent() noexcept { return rackPages ? rackParameters : content; }
+    int layoutRackContent(int panelWidth, bool place) {
+        const int width = rackContentWidth(panelWidth);
+        const int inner = juce::jmax(1, width - 16);
+        const bool compact = width < compactWidth;
+        // Use the same row layout for measurement and placement, without resizing the GPU view to measure it.
+        auto area = juce::Rectangle<int>(8, 8, inner, std::numeric_limits<int>::max() / 2);
+        const auto bounds = [place](juce::Component& child, juce::Rectangle<int> r) {
+            if (place) child.setBounds(r);
+        };
+        bounds(heading, area.removeFromTop(23));
+        area.removeFromTop(5);
+        juce::Rectangle<int> side;
+        if (spatialView) {
+            constexpr auto aspect = SpatialEqView::preferredPlotAspectRatio();
+            constexpr int separation = 3 * knobGap;
+            // Budget for both tabs before allocating the plot; the same split serves both pages.
+            constexpr int minSideWidth = 270;
+            const bool atRight = inner >= juce::roundToInt(140 * aspect) + separation + minSideWidth;
+            const int plotWidth = juce::jmin(juce::roundToInt(300 * aspect),
+                inner - (atRight ? separation + minSideWidth : 0));
+            if (atRight) {
+                side = area;
+                side.removeFromLeft(plotWidth + separation);
+                area = area.withWidth(plotWidth);
+            }
+            auto cameraRow = area.removeFromTop(24).withWidth(plotWidth);
+            for (auto it = cameraButtons.rbegin(); it != cameraButtons.rend(); ++it) {
+                bounds(*it, cameraRow.removeFromRight(spatialCameraWidth));
+                cameraRow.removeFromRight(fxui::gap);
+            }
+            const auto plot = area.removeFromTop(juce::jmax(1, juce::roundToInt(plotWidth / aspect))).withWidth(plotWidth);
+            bounds(*spatialView, plot);
+            bounds(*spatialMonitor, plot);
+        } else if (graph) {
+            const bool wide = panelWidth >= 620;
+            const int originalInner = juce::jmax(1, panelWidth - 16);
+            const int mixSpace = mix ? fxui::mixHeight + 6 : 0;
+            const auto [knobWidth, knobHeight] = knobCell();
+            const int columns = juce::jmax(1, (originalInner + knobGap) / (knobWidth + knobGap));
+            const int gridHeight = ((int(bandControls.size() + controls.size()) + columns - 1) / columns)
+                * (knobHeight + knobGap);
+            // Use the untabbed inspector's graph height, not the current page height.
+            const int originalHeight = preferredContentHeight(panelWidth) - mixSpace;
+            const int plotHeight = wide ? juce::jlimit(200, 480, originalHeight - 80)
+                : panelWidth < compactWidth ? 200 : juce::jlimit(260, 480, originalHeight - gridHeight - 209);
+            bounds(*graph, area.removeFromTop(plotHeight));
+        }
+        const bool atRight = !side.isEmpty();
+        auto& page = atRight ? side : area;
+        page.removeFromTop(5);
+        bounds(*rackPages, page.removeFromTop(rackPagesHeight(page.getWidth())));
+        if (rackParameters.isVisible()) {
+            if (mix) {
+                bounds(*mix, page.removeFromTop(fxui::mixHeight));
+                page.removeFromTop(6);
+            }
+            if (atRight) {
+                auto bandGrid = side.withWidth(2 * knobCell().width + knobGap);
+                layoutKnobGrid(bandGrid, false, place);
+                // Match the untabbed layout: selectors and band actions span the row below the plot.
+                area = area.withWidth(inner);
+                area.removeFromTop(juce::jmax(0, bandGrid.getY() - area.getY()) + 5);
+                layoutBandChips(area, compact, place);
+                layoutBandActions(area, place);
+                layoutSpatialChoices(area, place);
+                layoutSpatialDynamics(area, place);
+            } else {
+                layoutBandChips(page, compact, place);
+                layoutBandActions(page, place);
+                if (isSpatialEq()) {
+                    layoutKnobGrid(page, false, place);
+                    layoutSpatialChoices(page, place);
+                    layoutSpatialDynamics(page, place);
+                } else {
+                    layoutEqControls(page, place);
+                }
+            }
+        }
+        area.removeFromTop(6);
+        bounds(hint, area.removeFromTop(34));
+        return juce::jmax(area.getY(), page.getY()) + 8;
+    }
     void layoutContent() {
         const bool wide = !isSpatialEq() && getWidth() >= 620;
         const bool compact = !wide && content.getWidth() < compactWidth;
         auto area = content.getLocalBounds().reduced(8);
-        const auto [knobWidth, knobHeight] = knobCell();
         auto top = area.removeFromTop(23);
         if (expand.isVisible()) expand.setBounds(top.removeFromRight(91));
         if (crossoverSlopeAttachment) {
@@ -374,26 +493,6 @@ private:
             plotArea = area.removeFromLeft(area.getWidth() * 44 / 100);
             area.removeFromLeft(6);
         }
-        const auto knobGrid = [&](bool dynamicsOnly = false) {
-            const int columns = juce::jmax(1, (area.getWidth() + knobGap) / (knobWidth + knobGap));
-            const int y = area.getY();
-            int index = 0;
-            const auto place = [&](auto& knobs) {
-                for (auto& control : knobs) {
-                    if (control->slider.getSliderStyle() == juce::Slider::LinearHorizontal) continue;
-                    control->setBounds(area.getX() + (index % columns) * (knobWidth + knobGap),
-                                       y + (index / columns) * (knobHeight + knobGap),
-                                       juce::jmin(knobWidth, area.getWidth()), knobHeight);
-                    ++index;
-                }
-            };
-            if (dynamicsOnly) place(dynamicControls);
-            else {
-                place(bandControls);
-                place(controls);
-            }
-            area.removeFromTop(((index + columns - 1) / columns) * (knobHeight + knobGap));
-        };
         if (isSpatialEq()) {
             const auto layout = spatialLayout(juce::jmax(1, area.getWidth()));
             auto cameraRow = area.removeFromTop(24).withWidth(layout.plot.x);
@@ -419,22 +518,12 @@ private:
             }
             area.removeFromTop(5);
             layoutBandChips(area, compact);
-            auto actions = area.removeFromTop(24);
-            bandOn.setBounds(actions.removeFromLeft(56));
-            actions.removeFromLeft(2);
-            remove.setBounds(actions.removeFromLeft(64));
-            area.removeFromTop(2);
-            if (!layout.knobsAtRight) knobGrid();
-            if (!layout.choicesAtRight) {
-                mode.setBounds(area.removeFromTop(spatialChoiceRow).withTrimmedBottom(2));
-                slope.setBounds(area.removeFromTop(spatialChoiceRow).withTrimmedBottom(2));
-            }
-            auto dynamicsRow = area.removeFromTop(29);
-            dynamicsLabel.setBounds(dynamicsRow.removeFromLeft(juce::jmin(128, dynamicsRow.getWidth() / 2)));
-            dynamicsMode.setBounds(dynamicsRow);
-            area.removeFromTop(4);
-            if (spatialDynamicsVisible) knobGrid(true);
+            layoutBandActions(area);
+            if (!layout.knobsAtRight) layoutKnobGrid(area);
+            if (!layout.choicesAtRight) layoutSpatialChoices(area, true);
+            layoutSpatialDynamics(area, true);
         } else if (graph) {
+            const auto [knobWidth, knobHeight] = knobCell();
             const int columns = juce::jmax(1, (area.getWidth() + knobGap) / (knobWidth + knobGap));
             const int gridHeight = ((int(bandControls.size() + controls.size()) + columns - 1) / columns)
                                    * (knobHeight + knobGap);
@@ -448,16 +537,8 @@ private:
                 area.removeFromTop(5);
             }
             layoutBandChips(area, compact);
-            auto actions = area.removeFromTop(24);
-            bandOn.setBounds(actions.removeFromLeft(56));
-            actions.removeFromLeft(2);
-            remove.setBounds(actions.removeFromLeft(64));
-            area.removeFromTop(2);
-            mode.setBounds(area.removeFromTop(29));
-            area.removeFromTop(2);
-            knobGrid();
-            adaptive.setButtonText("Adapt Q");
-            adaptive.setBounds(area.removeFromTop(25).withWidth(64));
+            layoutBandActions(area);
+            layoutEqControls(area);
         } else {
             if (mode.getNumItems() > 0) {
                 auto& lane = wide ? plotArea : area;
@@ -500,7 +581,7 @@ private:
                     area.removeFromTop(cutoffRowGap);
                 }
                 if (crossoverShift) crossoverShift->setBounds(area.removeFromTop(cutoffRowHeight));
-            } else knobGrid();
+            } else layoutKnobGrid(area);
 
         }
         area.removeFromTop(6);
@@ -538,11 +619,62 @@ private:
     bool isWave() const { return type == NodeType::waveshaper; }
     bool isEq() const { return type == NodeType::equalizer; }
     bool isSpatialEq() const { return type == NodeType::spatialEq; }
-    void layoutBandChips(juce::Rectangle<int>& area, bool compact) {
+    void layoutKnobGrid(juce::Rectangle<int>& area, bool dynamicsOnly = false, bool place = true) {
+        const auto [knobWidth, knobHeight] = knobCell();
+        const int columns = juce::jmax(1, (area.getWidth() + knobGap) / (knobWidth + knobGap));
+        int index = 0;
+        const auto layout = [&](auto& knobs) {
+            for (auto& control : knobs) {
+                if (control->slider.getSliderStyle() == juce::Slider::LinearHorizontal) continue;
+                if (place) control->setBounds(area.getX() + (index % columns) * (knobWidth + knobGap),
+                    area.getY() + (index / columns) * (knobHeight + knobGap),
+                    juce::jmin(knobWidth, area.getWidth()), knobHeight);
+                ++index;
+            }
+        };
+        if (dynamicsOnly) layout(dynamicControls);
+        else { layout(bandControls); layout(controls); }
+        area.removeFromTop(((index + columns - 1) / columns) * (knobHeight + knobGap));
+    }
+    void layoutBandActions(juce::Rectangle<int>& area, bool place = true) {
+        auto actions = area.removeFromTop(24);
+        if (place) {
+            bandOn.setBounds(actions.removeFromLeft(56));
+            actions.removeFromLeft(2);
+            remove.setBounds(actions.removeFromLeft(64));
+        }
+        area.removeFromTop(2);
+    }
+    void layoutEqControls(juce::Rectangle<int>& area, bool place = true) {
+        const auto choice = area.removeFromTop(29);
+        if (place) mode.setBounds(choice);
+        area.removeFromTop(2);
+        layoutKnobGrid(area, false, place);
+        const auto adapt = area.removeFromTop(25).withWidth(64);
+        if (place) {
+            adaptive.setButtonText("Adapt Q");
+            adaptive.setBounds(adapt);
+        }
+    }
+    void layoutSpatialChoices(juce::Rectangle<int>& area, bool place) {
+        const auto shape = area.removeFromTop(spatialChoiceRow).withTrimmedBottom(2);
+        const auto cutSlope = area.removeFromTop(spatialChoiceRow).withTrimmedBottom(2);
+        if (place) { mode.setBounds(shape); slope.setBounds(cutSlope); }
+    }
+    void layoutSpatialDynamics(juce::Rectangle<int>& area, bool place) {
+        auto dynamicsRow = area.removeFromTop(29);
+        if (place) {
+            dynamicsLabel.setBounds(dynamicsRow.removeFromLeft(juce::jmin(128, dynamicsRow.getWidth() / 2)));
+            dynamicsMode.setBounds(dynamicsRow);
+        }
+        area.removeFromTop(4);
+        if (spatialDynamicsVisible) layoutKnobGrid(area, true, place);
+    }
+    void layoutBandChips(juce::Rectangle<int>& area, bool compact, bool place = true) {
         const int columns = compact ? 4 : 8;
         for (int row = 0; row < 8 / columns; ++row) {
             auto chips = area.removeFromTop(24);
-            for (int col = 0; col < columns; ++col)
+            if (place) for (int col = 0; col < columns; ++col)
                 bandButtons[size_t(row * columns + col)].setBounds(
                     chips.removeFromLeft(chips.getWidth() / (columns - col)).reduced(1));
         }
@@ -558,7 +690,7 @@ private:
         mode.setComponentID(id);
         mode.setWantsKeyboardFocus(false);
         mode.setMouseClickGrabsKeyboardFocus(false);
-        content.addAndMakeVisible(mode);
+        parameterContent().addAndMakeVisible(mode);
         if (owner.parameters.getParameter(id)) {
             mode.setEnabled(true);
             modeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(owner.parameters, id, mode);
@@ -678,8 +810,8 @@ private:
     }
     using CameraView = SpatialEqView::CameraView;
     static constexpr double spatialLow = 20.0, spatialHigh = 20000.0;
-    static double spatialFrequencyAt(float position) {
-        return spatialLow * std::pow(spatialHigh / spatialLow, std::clamp(position, 0.0f, 1.0f));
+    static double spatialFrequencyAt(double position) {
+        return spatialLow * std::pow(spatialHigh / spatialLow, std::clamp(position, 0.0, 1.0));
     }
     float spatialFrequencyForEdit(float position) const {
         return float(std::min(spatialFrequencyAt(position), .475 * toneui::visualSampleRate(owner.getSampleRate())));
@@ -746,19 +878,27 @@ private:
         if (!spatialResponse || spatialResponseRate != rate) {
             spatialResponse.reset();
             spatialCurves = {};
+            spatialMotionCurves = {};
             spatialResponseRate = rate;
             spatialResponse = std::make_unique<SpatialEqResponse>(rate, spatialLow, spatialHigh,
                 [this](size_t band, SpatialEqResponse::Revision revision, const SpatialEqView::Samples& samples) {
-                    auto& curve = spatialCurves[band];
+                    const bool motion = band >= SpatialEqResponse::motionSlotStart;
+                    auto& curve = motion ? spatialMotionCurves[band - SpatialEqResponse::motionSlotStart] : spatialCurves[band];
                     if (curve.revision != revision) return;
                     curve.samples = samples;
                     curve.measuredPosition = curve.requestedPosition;
+                    if (motion) curve.revision = 0;
                     spatialCurvesDirty = true;
                 });
         }
         const auto parameter = [&](const juce::String& id, float fallback) {
             return toneui::visualParameter(owner, id, fallback, &spatialModulation);
         };
+        const auto offsets = owner.getFilterMotionOffsets(slot);
+        const bool effectEnabled = parameter(fxParameterId(slot, "On"), 1.f) >= .5f;
+        int validSamples = SpatialEqView::responseSize;
+        while (validSamples > 1 && spatialFrequencyAt(double(validSamples - 1) / (SpatialEqView::responseSize - 1)) > rate * .5)
+            --validSamples;
         std::vector<size_t> slots;
         std::vector<SpatialEqView::Band> bands;
         int selected = -1;
@@ -772,6 +912,7 @@ private:
             if (!band.enabled) {
                 if (curve.revision) spatialResponse->discard(b);
                 curve = {};
+                discardSpatialMotion(b);
                 continue;
             }
             band.slopeDbPerOctave = spatialEqSlopeFromIndex(parameter(spatialEqSlopeParameterId(slot, b), float(spatialEqDefaultSlopeIndex)));
@@ -793,12 +934,46 @@ private:
             if (curve.depth != band.depth) bandsChanged = true;
             curve.depth = band.depth;
             if (b == selectedBand) selected = int(bands.size());
-            bands.push_back({curve.samples, position, band.depth, {}, int(b), curve.measuredPosition});
+            auto& viewBand = bands.emplace_back(SpatialEqView::Band{curve.samples, position, band.depth, {}, int(b), curve.measuredPosition});
+            auto& motion = spatialMotionCurves[b];
+            const float shift = offsets[b];
+            const auto upper = std::min(spatialHigh, rate * .475);
+            const auto shifted = effectEnabled && std::isfinite(shift) && shift != 0.f
+                ? float(std::clamp(double(band.frequency) * std::exp2(double(shift) / 12.), spatialLow, upper))
+                : float(hz);
+            if (shifted == float(hz)) {
+                bandsChanged |= discardSpatialMotion(b);
+            } else {
+                auto motionKey = key;
+                std::get<1>(motionKey) = std::get<1>(motion.key);
+                if ((motion.revision || motion.measuredPosition) && motionKey != motion.key)
+                    bandsChanged |= discardSpatialMotion(b);
+                auto shiftedKey = key;
+                std::get<1>(shiftedKey) = shifted;
+                // Finish one measurement before starting the latest cutoff so fast envelopes
+                // cannot keep cancelling every in-flight response. Draw the last real sample.
+                if (!motion.revision && (!motion.measuredPosition || motion.key != shiftedKey)) {
+                    band.frequency = shifted;
+                    motion.key = shiftedKey;
+                    motion.requestedPosition = float(std::log(shifted / spatialLow) / std::log(spatialHigh / spatialLow));
+                    motion.revision = spatialResponse->request(b + SpatialEqResponse::motionSlotStart, band);
+                }
+                if (motion.measuredPosition && *motion.measuredPosition != position)
+                    viewBand.motion = SpatialEqView::Band::Motion{motion.samples, *motion.measuredPosition, validSamples};
+            }
             slots.push_back(b);
         }
         if (bandsChanged || slots != spatialSlots) spatialView->setBands(bands);
         spatialSlots = std::move(slots);
         spatialView->setSelectedBand(selected);
+    }
+    bool discardSpatialMotion(size_t b) {
+        auto& motion = spatialMotionCurves[b];
+        if (motion.revision || motion.measuredPosition)
+            spatialResponse->discard(b + SpatialEqResponse::motionSlotStart);
+        const bool wasVisible = motion.measuredPosition.has_value();
+        motion = {};
+        return wasVisible;
     }
     void refreshSpatialSpectrum() {
         SpatialEqView::Samples levels{};
@@ -920,7 +1095,7 @@ private:
         combo.onChange = nullptr;
         attachment.reset();
         combo.setComponentID(id);
-        content.addAndMakeVisible(combo);
+        parameterContent().addAndMakeVisible(combo);
         if (auto* parameter = owner.parameters.getParameter(id)) {
             attachment = std::make_unique<juce::ParameterAttachment>(*parameter, [this, &combo](float raw) {
                 combo.setSelectedId(int(std::lround(raw)) + 1, juce::dontSendNotification);
@@ -976,7 +1151,7 @@ private:
         const std::array<const char*, 3> units{"Hz", "dB", "Q"};
         const auto add = [&](const juce::String& id, const char* title, const char* unit) {
             auto c = std::make_unique<toneui::Control>(owner, id, title, unit);
-            content.addAndMakeVisible(*c);
+            parameterContent().addAndMakeVisible(*c);
             c->setNeon(neon);
             bandControls.push_back(std::move(c));
         };
@@ -991,7 +1166,7 @@ private:
                 const auto& d = processorRouting::spatialEqDynamicFields[field];
                 auto c = std::make_unique<toneui::Control>(owner, spatialEqDynamicParameterId(slot, band, field), d.label, d.unit);
                 c->slider.setTooltip(tips[field - processorRouting::dynamicThreshold]);
-                content.addChildComponent(*c);
+                parameterContent().addChildComponent(*c);
                 c->setNeon(neon);
                 dynamicControls.push_back(std::move(c));
             }
@@ -1094,7 +1269,9 @@ private:
     NodeType type;
     bool neon = false, expandedView = false, spatialDynamicsVisible = false;
     FluidBackground background;
-    juce::Component content;
+    juce::Component content, rackParameters;
+    juce::Component* rackPages = nullptr;
+    std::function<int(int)> rackPagesHeight;
     PassiveViewport contentViewport;
     juce::Label heading, hint, qualityLabel, dynamicsLabel, crossoverStatus;
     toneui::PassiveComboBox mode, quality, slope, dynamicsMode;
@@ -1113,7 +1290,7 @@ private:
         float depth = 0, requestedPosition = 0;
         std::optional<float> measuredPosition;
     };
-    std::array<SpatialCurve, SpatialEqSettings::bandCount> spatialCurves{};
+    std::array<SpatialCurve, SpatialEqSettings::bandCount> spatialCurves{}, spatialMotionCurves{};
     std::vector<size_t> spatialSlots;
     ModulationSnapshot spatialModulation;
     double spatialResponseRate = 0;

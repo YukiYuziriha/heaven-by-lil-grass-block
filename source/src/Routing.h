@@ -198,6 +198,7 @@ struct FxSettings {
     bool monoAudition = false;
     SpatialEqSettings spatialEq;
     int crossoverSlope = 0;
+    std::array<float, 8> frequencyRatios{}; // Zero means no added frequency shift.
 };
 
 // Stable processor automation identities. Unmapped standalone machines keep
@@ -1013,6 +1014,8 @@ private:
                 frame.dry = frame.wet = finiteDry();
                 settings.enabled = true;
                 frame.hasWet = true;
+                for (size_t i = 0; i < settings.bands.size(); ++i)
+                    if (const auto ratio = fx.frequencyRatios[i]; ratio > 0) settings.bands[i].frequency *= ratio;
                 machine.eq.process(frame.wet.left, frame.wet.right, settings);
             }
             return frame;
@@ -1021,7 +1024,9 @@ private:
             const bool waking = !machine.bypassInitialized || machine.bypassBlend == 0.;
             if (!machine.clockBypass(fx.enabled, fx.enabled ? 1. : 0., 1.e-8, true)
                 || (!fx.enabled && machine.bypassBlend == 0.)) return frame;
-            const auto& target = fx.spatialEq;
+            auto target = fx.spatialEq;
+            for (size_t i = 0; i < target.bands.size(); ++i)
+                if (const auto ratio = fx.frequencyRatios[i]; ratio > 0) target.bands[i].frequency *= ratio;
             const auto sameBand = [](const auto& a, const auto& b) {
                 return a.active == b.active && a.enabled == b.enabled && a.shape == b.shape
                     && a.frequency == b.frequency && a.gainDb == b.gainDb && a.q == b.q && a.depth == b.depth
@@ -1110,8 +1115,15 @@ private:
             const bool snap = utility || !fx.enabled || type == NodeType::convolution || type == NodeType::saturator;
             frame.mix = updateWetMix(step, fx.enabled ? unit(fx.mix, utility ? 1.f : .25f) : 0.f, snap);
             if (!fx.enabled && frame.mix == 0.) return frame;
-            const auto wet = utility ? machine.utility.process(dry.left, dry.right, fx.utility)
-                : machine.creative.process(dry.left, dry.right, fx.creative, controls.tempoBpm);
+            const auto wet = [&] {
+                if (!utility) return machine.creative.process(dry.left, dry.right, fx.creative, controls.tempoBpm);
+                if (fx.frequencyRatios[0] > 0 && (type == NodeType::xpFilter || type == NodeType::synthFilter)) {
+                    auto settings = fx.utility;
+                    settings[type == NodeType::xpFilter ? UtilityParameter::xpCutoff : UtilityParameter::synthCutoff] *= fx.frequencyRatios[0];
+                    return machine.utility.process(dry.left, dry.right, settings);
+                }
+                return machine.utility.process(dry.left, dry.right, fx.utility);
+            }();
             frame.wet = {wet[0], wet[1]};
             frame.hasWet = true;
             return frame;

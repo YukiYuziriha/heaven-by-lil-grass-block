@@ -104,7 +104,13 @@ public:
         changed |= nextRate != sampleRate;
         settings = next;
         sampleRate = nextRate;
+        auto offsets = owner.getFilterMotionOffsets(slot);
+        for (size_t b = 0; b < offsets.size(); ++b)
+            if (!settings.enabled || !settings.bands[b].enabled || !std::isfinite(offsets[b])) offsets[b] = 0;
+        const bool motionChanged = offsets != motionOffsets;
+        motionOffsets = offsets;
         if (changed || force) rebuildPaths();
+        else if (motionChanged) rebuildMotionPath();
         // The panel's UI timer owns feedback reads; paint never requests audio state.
         auto snapshot = owner.getModulationSnapshot();
         if (snapshot.consistent) {
@@ -113,7 +119,7 @@ public:
             const auto assigning = owner.modulationAssignmentId();
             feedbackSource = assigning ? assigning : modulationui::selectedModulator(owner);
             repaint();
-        } else if (changed || force) repaint();
+        } else if (changed || motionChanged || force) repaint();
     }
     void paint(juce::Graphics& g) override {
         const auto bounds = getLocalBounds().toFloat();
@@ -154,6 +160,10 @@ public:
             g.strokePath(bandPath, juce::PathStrokeType(1.1f));
             g.setColour((device ? palette.accent : palette.secondary).withAlpha(settings.enabled ? 1.0f : 0.4f));
             g.strokePath(totalPath, juce::PathStrokeType(2.0f));
+            if (!motionPath.isEmpty()) {
+                g.setColour(palette.text.withAlpha(.9f));
+                g.fillPath(motionPath);
+            }
         }
         for (size_t b = 0; b < settings.bands.size(); ++b) {
             if (!settings.bands[b].enabled) continue;
@@ -180,7 +190,7 @@ public:
             : !settings.enabled ? "EQ dB | BYPASS | IN / OUT FFT"
             : isStreamStalled() ? "EQ dB | fading last FFT"
             : hasLiveFrame() ? "EQ dB | IN dim / OUT bright FFT" : "EQ dB | no live audio";
-        g.drawText(status, title, juce::Justification::centredLeft);
+        g.drawText(motionPath.isEmpty() ? status : "EQ dB | dashed: motion", title, juce::Justification::centredLeft);
     }
     void mouseMove(const juce::MouseEvent& e) override {
         const bool onBand = hit(e.position) >= 0;
@@ -476,7 +486,40 @@ private:
         const auto magnitude = Equalizer::frequencyResponse(frequency, sampleRate, s);
         return float(20.0 * std::log10(juce::jmax(1.0e-12, magnitude)));
     }
+    void rebuildMotionPath() {
+        motionPath.clear();
+        const auto a = plot();
+        if (a.getWidth() < 1 || a.getHeight() < 1) return;
+        auto tracked = settings;
+        bool moved = false;
+        for (size_t b = 0; b < tracked.bands.size(); ++b) {
+            if (motionOffsets[b] == 0.f) continue;
+            auto& hz = tracked.bands[b].frequency;
+            // EqShift remains in the response model; the snapshot is Filter Motion only.
+            const auto shifted = float(std::clamp(double(hz) * std::exp2(double(motionOffsets[b]) / 12.0),
+                                                  10.0, sampleRate * .45));
+            const auto eqShift = std::exp2(double(settings.shiftSemitones) / 12.0);
+            const auto effective = [&](double f) {
+                return std::clamp(std::clamp(f, 10.0, sampleRate * .45) * eqShift, 10.0, sampleRate * .45);
+            };
+            moved |= effective(shifted) != effective(hz);
+            hz = shifted;
+        }
+        if (!moved) return;
+        juce::Path trace;
+        const int steps = juce::jlimit(64, 900, int(a.getWidth()));
+        for (int i = 0; i <= steps; ++i) {
+            const auto x = a.getX() + a.getWidth() * float(i) / float(steps);
+            const auto hz = frequencyFor(x);
+            if (hz > sampleRate * .5) break;
+            const auto y = yFor(responseDb(hz, tracked));
+            if (i == 0) trace.startNewSubPath(x, y); else trace.lineTo(x, y);
+        }
+        constexpr float dashes[]{4.f, 3.f};
+        juce::PathStrokeType(1.3f).createDashedStroke(motionPath, trace, dashes, 2);
+    }
     void rebuildPaths() {
+        rebuildMotionPath();
         totalPath.clear(); bandPath.clear();
         const auto a = plot();
         if (a.getWidth() < 1 || a.getHeight() < 1) return;
@@ -508,7 +551,8 @@ private:
     int dragBand = -1, pendingMode = -1;
     std::vector<juce::RangedAudioParameter*> gestures;
     juce::String hoverHint;
-    juce::Path totalPath, bandPath;
+    std::array<float, 8> motionOffsets{};
+    juce::Path totalPath, bandPath, motionPath;
 };
 } // namespace toneui
 } // namespace vocalstack

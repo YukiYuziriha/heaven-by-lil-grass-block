@@ -7,6 +7,7 @@
 #include <pluginterfaces/vst/ivstaudioprocessor.h>
 #include <pluginterfaces/vst/ivsthostapplication.h>
 #include <pluginterfaces/vst/ivsteditcontroller.h>
+#include <pluginterfaces/vst/ivstevents.h>
 #include <pluginterfaces/vst/ivstparameterchanges.h>
 #include <pluginterfaces/vst/ivstmessage.h>
 #include <algorithm>
@@ -21,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "KeytrackHostFixture.h"
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 namespace {
@@ -218,12 +220,12 @@ struct LatencyHost final : IComponentHandler {
     }
 
     LatencyHost(IPluginFactory& factory, const TUID cid, double rate, int channels, bool morph,
-                const Stream* preset = nullptr) {
-        try { initialize(factory, cid, rate, channels, morph, preset); }
+                const Stream* preset = nullptr, bool useNoteInput = false) {
+        try { initialize(factory, cid, rate, channels, morph, preset, useNoteInput); }
         catch (...) { shutdown(); throw; }
     }
     void initialize(IPluginFactory& factory, const TUID cid, double rate, int channels, bool morph,
-                    const Stream* preset) {
+                    const Stream* preset, bool useNoteInput) {
         check(factory.createInstance(cid, IComponent_iid, reinterpret_cast<void**>(&component)) == kResultOk && component,
               "callback host component creation failed");
         check(component->initialize(&application) == kResultOk, "callback host component initialization failed");
@@ -248,6 +250,15 @@ struct LatencyHost final : IComponentHandler {
         check(component->activateBus(kAudio, kInput, 0, true) == kResultOk
             && component->activateBus(kAudio, kInput, 1, true) == kResultOk
             && component->activateBus(kAudio, kOutput, 0, true) == kResultOk, "callback host bus activation failed");
+        if (useNoteInput) {
+            BusInfo noteInput{};
+            check(component->getBusCount(kEvent, kInput) == 1
+                && component->getBusInfo(kEvent, kInput, 0, noteInput) == kResultOk
+                && noteInput.busType == kMain && noteInput.channelCount > 0,
+                  "VST3 main note input bus missing");
+            check(component->activateBus(kEvent, kInput, 0, true) == kResultOk,
+                  "VST3 note input bus activation failed");
+        }
         // Disabled Morph with zero Mix gives an exact dry oracle even when on.
         // The canonical graph contains the real Sidechain Blend node.
         auto initial = preset != nullptr ? *preset : state(morph ? 0 : 3);
@@ -312,11 +323,11 @@ struct LatencyHost final : IComponentHandler {
         }
         throw std::runtime_error(std::string("callback host parameter missing: ") + title);
     }
-    void process(int samples, IParameterChanges* changes = nullptr) {
-        data.numSamples = samples; data.inputParameterChanges = changes;
+    void process(int samples, IParameterChanges* changes = nullptr, IEventList* events = nullptr) {
+        data.numSamples = samples; data.inputParameterChanges = changes; data.inputEvents = events;
         inProcess = true;
         const auto result = processor->process(data);
-        inProcess = false; data.inputParameterChanges = nullptr;
+        inProcess = false; data.inputParameterChanges = nullptr; data.inputEvents = nullptr;
         check(result == kResultOk, "callback host audio processing failed");
         for (int c = 0; c < outputs.numChannels; ++c) for (int i = 0; i < samples; ++i)
             check(std::isfinite(output[size_t(c)][size_t(i)]), "callback host nonfinite output");
@@ -417,6 +428,54 @@ struct LatencyHost final : IComponentHandler {
               "latency transition did not have exactly one callback-driven activation");
     }
 };
+
+struct NoteEventList final : IEventList {
+    Event note{};
+    uint32 refs = 1;
+    tresult PLUGIN_API queryInterface(const TUID iid, void** out) override {
+        *out = nullptr;
+        if (equal(iid, IEventList_iid) || equal(iid, FUnknown_iid)) {
+            *out = static_cast<IEventList*>(this); addRef(); return kResultOk;
+        }
+        return kNoInterface;
+    }
+    uint32 PLUGIN_API addRef() override { return ++refs; }
+    uint32 PLUGIN_API release() override { return --refs; }
+    int32 PLUGIN_API getEventCount() override { return 1; }
+    tresult PLUGIN_API getEvent(int32 index, Event& event) override {
+        if (index != 0) return kInvalidArgument;
+        event = note; return kResultOk;
+    }
+    tresult PLUGIN_API addEvent(Event&) override { return kNotImplemented; }
+};
+
+void midiKeytrack(IPluginFactory& factory, const TUID cid) {
+    using namespace keytrackHost;
+    verify("VST3 event bus", [&](bool envelope, int key) {
+        const auto state = xmlState(preset(envelope));
+        LatencyHost host(factory, cid, rate, 2, false, &state, true);
+        return measure(key, [&](int start, int pitch, bool on) -> const auto& {
+            fill(host.main, start);
+            NoteEventList events;
+            if (pitch != noNote) {
+                auto& note = events.note;
+                note.busIndex = 0; note.sampleOffset = eventOffset;
+                if (on) {
+                    note.type = Event::kNoteOnEvent;
+                    note.noteOn.channel = 0; note.noteOn.pitch = int16(pitch);
+                    note.noteOn.velocity = .8f; note.noteOn.noteId = 1;
+                } else {
+                    note.type = Event::kNoteOffEvent;
+                    note.noteOff.channel = 0; note.noteOff.pitch = int16(pitch);
+                    note.noteOff.velocity = 0.f; note.noteOff.noteId = 1;
+                }
+            }
+            host.process(frames, nullptr, pitch != noNote ? &events : nullptr);
+            return host.output[0];
+        });
+    });
+    std::cout << "VST3 notes: keytracking and envelope audio checks passed\n";
+}
 
 void spatialEqOffsets(IPluginFactory& factory, const TUID cid) {
     constexpr int blockSize = 512, continuation = 389, first = 73, second = 297;
@@ -761,8 +820,9 @@ void render(IPluginFactory& factory, const TUID cid, double rate, int mainChanne
 }
 int main(int argc,char** argv) {
     const bool offsetsOnly = argc == 3 && std::string_view(argv[2]) == "--spatial-eq-offsets";
-    if (argc != 2 && !offsetsOnly) {
-        std::cerr << "usage: vocalstack_vst3_sidechain_smoke <module> [--spatial-eq-offsets]\n";
+    const bool keytrackOnly = argc == 3 && std::string_view(argv[2]) == "--midi-keytrack";
+    if (argc != 2 && !offsetsOnly && !keytrackOnly) {
+        std::cerr << "usage: vocalstack_vst3_sidechain_smoke <module> [--spatial-eq-offsets | --midi-keytrack]\n";
         return 2;
     }
     try {
@@ -780,9 +840,10 @@ int main(int argc,char** argv) {
             if(factory->getClassInfo(i,&info)==kResultOk && std::strcmp(info.category,kVstAudioEffectClass)==0) { found=true; break; }
         }
         check(found,"VST3 audio component missing");
-        spatialEqOffsets(*factory, info.cid);
+        if (!offsetsOnly) midiKeytrack(*factory, info.cid);
+        if (!keytrackOnly) spatialEqOffsets(*factory, info.cid);
         int cases=0;
-        if (!offsetsOnly) {
+        if (!offsetsOnly && !keytrackOnly) {
             automaticLatencyTransitions(*factory, info.cid);
             for(double rate : {44100.,48000.,96000.}) for(int layout=0;layout<4;++layout)
                 for(int aux=0;aux<3;++aux) for(int variant=0;variant<3;++variant) {
@@ -792,7 +853,7 @@ int main(int argc,char** argv) {
         factory->release();
         const auto exit=reinterpret_cast<Entry>(GetProcAddress(module,"ExitDll")); if(exit) exit();
         FreeLibrary(module);
-        if (!offsetsOnly)
+        if (!offsetsOnly && !keytrackOnly)
             std::cout << "VST3 native component host: " << cases << " bus/rate/Morph/dry/bypass cases passed\n";
         return 0;
     } catch(const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

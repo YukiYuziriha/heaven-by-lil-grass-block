@@ -10,6 +10,7 @@
 // Silent measurement on a private filter instance. Request and delivery are message-thread only.
 class SpatialEqResponse final : private juce::Thread, private juce::AsyncUpdater {
 public:
+    static constexpr auto motionSlotStart = vocalstack::SpatialEqSettings::bandCount;
     using Revision = std::uint64_t;
     using Delivery = std::function<void(std::size_t, Revision, const SpatialEqView::Samples&)>;
 
@@ -35,7 +36,8 @@ private:
     const Delivery deliver;
     Revision nextRevision = 0;
     std::mutex mutex;
-    std::array<Revision, vocalstack::SpatialEqSettings::bandCount> latest{};
-    std::array<std::optional<Request>, vocalstack::SpatialEqSettings::bandCount> pending;
-    std::array<std::optional<Result>, vocalstack::SpatialEqSettings::bandCount> ready;
+    // A second lane per band keeps motion measurements independent of authored edits.
+    std::array<Revision, 2 * motionSlotStart> latest{};
+    std::array<std::optional<Request>, 2 * motionSlotStart> pending;
+    std::array<std::optional<Result>, 2 * motionSlotStart> ready;
 };
