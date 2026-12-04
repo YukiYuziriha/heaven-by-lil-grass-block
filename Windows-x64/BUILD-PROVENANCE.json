@@ -1,13 +1,13 @@
 {
-  "base_commit_not_producing_revision": "a167afa443b7a39c7efb393c2f6a62a2f43e8024",
+  "base_commit_not_producing_revision": "9aa71071625a685bf9da8e922595d567b2c21a9a",
   "build_directory": "source/build",
   "build_exit_code": 0,
-  "build_log": "C:/Projects/vibe-coded-shit/plug1-filter-keytrack/source/build/checkpoint-keytrack-build.log",
-  "build_log_sha256": "59571f793909db54c4722f37c1d14f07ea64bdb18fa6147e18a211595508198c",
-  "observed_utc": "2026-12-04T17:24:43.888246+00:00",
+  "build_log": "source/build/release-build.log",
+  "build_log_sha256": "3156a75c0ce76cc38f175d9a10ebe5bb7a684c016e3e7bfe2444ac93fd7e7bea",
+  "observed_utc": "2026-12-04T20:30:05.493853+00:00",
   "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "89d59b1296e20ec185a0d5ad20a1c3b0d5e9595f603988cf62101480d35d2b5d",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "18f9b017c10d229f725e7c3f2e2efd613c84edb742edc268c1081e9333a559e3"
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "8d5d7d9078523fc535532bc55e124e02d578f1b5a91bbf7b1d644948d56632ee",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "f029444259bd8bcf086be7bc7e623b2f07ae2d44ed9755ed9259cff52e1781f5"
   },
   "source_inputs_sha256": {
     "ThirdParty/CLAP-Helpers.txt": "da7cee3f00825d45db7cad8e0c65abf150faad60f4acb0ab46137887ba536abe",
@@ -51,7 +51,7 @@
     "ThirdParty/Vital/src/synthesis/framework/utils.h": "03ab20657db95414fe8f4710413921cd0af6bf9cc06dc081d9ec054c4c5ebd74",
     "ThirdParty/Vital/src/synthesis/lookups/lookup_table.h": "f9a517b8a4443722f3b48557ac2178a204cec1f4f910525e7e313d956e882de4",
     "ThirdParty/Vital/src/synthesis/lookups/memory.h": "a74ac243b4b1a6c2b114c203ef247eb018b9bef61eec7d30d28eaf4343935b97",
-    "source/CMakeLists.txt": "4a845e2357e5d1a9b47b4cf1ce00b6bb812addbb817ca45a6332094795cf1c1a",
+    "source/CMakeLists.txt": "7b49fac70caed412c051fd1d96d65369e8605378101d66baa7ad2a0533be9dc5",
     "source/assets/OxaniumMedium.ttf": "d0676de4894cd22591b4bb538dae5b8e06c44e0fb943300a7cff3945fe643689",
     "source/assets/OxaniumSemiBold.ttf": "e2d77ec4ee67b0152166adf5d6393360550a012c2066e0d4589053e14a733cdc",
     "source/assets/PixelifySans.ttf": "9ba86cd010a4de309d263ceff8e8044092c9db7efda869620cb9ff1c4389e8a5",
@@ -131,5 +131,5 @@
     "source/src/WetPinConnections.h": "3bec2e7ba70a73d3ac3da1d5b32e72c7bc2229f0956a05b38042e5c6b035cfe4"
   },
   "source_mode": "uncommitted-working-tree",
-  "version": "1.16.11"
+  "version": "1.17.0"
 }

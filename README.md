@@ -44,7 +44,7 @@ Drag the diamonds to shape your bands, middle-drag to orbit the plot, or switch 
 
 ![3D EQ with the eight band buttons beneath the plot, Keytrack below them, and a live envelope release to the right](docs/showcase/3d-eq-keytrack-envelope.png)
 
-*These controls are on `main`; the v1.16.11 installer predates them.*
+Available in [HEAVEN v1.17.0](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/tag/v1.17.0) and later.
 
 - **Keytrack:** MIDI is the default source. **Audio Pitch** can follow the incoming audio when no MIDI note is held. **Note Offset** transposes the tracked target by up to ±36 semitones, **Tracking** sets how far the shape follows the pitch, and **Manual Shift** moves it independently. At 100% and zero offset, the standalone filters follow the played fundamental; the EQs use MIDI note 48 as their neutral reference.
 - **EQ scope:** **Full** shifts all EQ bands together; **Per Band** lets each band have its own tracking settings. The envelope has its own **Global / Per Band** switch, independent of how pitch tracking is scoped.

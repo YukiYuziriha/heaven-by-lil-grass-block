@@ -66,8 +66,14 @@
   Parallel agents must use the same wrapper (the same restricted CPU subset).
   This limits eligible logical processors, not instantaneous Task Manager CPU.
   If it refuses the machine topology, stop and report rather than run unrestricted.
-- Tooling/docs-only changes require relevant lightweight validation, not plugin
-  rebuilds, version bumps, packaging, or installation. Commit and push them too.
+- Every branch merge to `main` triggers a public release from the resulting
+  `main`, without a separate approval step. Validate and publish the Windows x64
+  installer, portable CLAP/VST3 ZIP, corresponding source, installer source, and
+  checksums. If a release gate fails, report the blocker rather than silently
+  leaving the merge unreleased.
+- Tooling/docs-only changes outside that merge-to-release workflow require
+  relevant lightweight validation, not a plugin rebuild, version bump,
+  packaging, or installation. Commit and push them too.
 - After changes affecting plugin binaries, always rebuild the affected binaries, run relevant tests, and
   commit and push the completed work to the existing GitHub repository.
   Do not leave source changes on GitHub with stale packaged binaries.
