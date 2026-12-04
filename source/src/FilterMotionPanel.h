@@ -363,12 +363,16 @@ private:
             if (!isTimerRunning()) startTimerHz(60);
         } else {
             stopTimer();
+            graphScaleUpdatedMs = 0.0;
             resetActivity();
         }
     }
     void timerCallback() override {
         if (isShowing()) refreshEnvelope(true);
-        else resetActivity();
+        else {
+            graphScaleUpdatedMs = 0.0;
+            resetActivity();
+        }
     }
     void resetActivity() {
         observingEnvelope = false;
@@ -379,6 +383,7 @@ private:
                                                 : FilterMotionEnvelopeSnapshot{};
         const double now = juce::Time::getMillisecondCounterHiRes();
         if (!showing) resetActivity();
+        const bool scaleChanged = updateGraphScale(next, now, showing);
         const auto note = owner.getFilterMotionMidiNote();
         if (note != midiNote) { midiNote = note; repaint(keyHeading); }
         if (showing && observingEnvelope && next.trigger != 0 && next.trigger != snapshot.trigger)
@@ -386,7 +391,7 @@ private:
         observingEnvelope = showing && graphSettings.enabled;
         const bool animate = pulseUntilMs > 0.0;
         if (pulseUntilMs <= now) pulseUntilMs = 0.0;
-        if (snapshot != next || animate) repaint(graphBounds);
+        if (snapshot != next || animate || scaleChanged) repaint(graphBounds);
         snapshot = next;
     }
 
@@ -539,6 +544,34 @@ private:
         return 10.f * decade;
     }
 
+    bool updateGraphScale(const FilterMotionEnvelopeSnapshot& next, double now, bool showing) noexcept {
+        const bool live = next.stage != Stage::idle;
+        const float decayEnd = graphSettings.attack + graphSettings.hold + graphSettings.decay;
+        const float releaseMs = graphSettings.release;
+        const float nowMs = live ? juce::jmax(0.f, next.noteElapsedMs) : 0.f;
+        const float endMs = !live ? juce::jmax(decayEnd + releaseMs, decayEnd * 1.05f)
+            : (next.stage == Stage::release ? juce::jlimit(0.f, nowMs, next.releaseStartMs) + releaseMs : decayEnd);
+        const float targetMs = 4.f * tickMsFor(juce::jmax(endMs, nowMs * 1.05f));
+        const float targetSt = juce::jmax(1.f, std::abs(graphSettings.amount));
+        const float beforeMs = graphViewMs, beforeSt = graphViewSt;
+        if (!showing || graphScaleUpdatedMs == 0.0) {
+            graphViewMs = targetMs;
+            graphViewSt = targetSt;
+        } else {
+            // Zoom out sooner than we zoom back in, so repeated notes don't make the axes pump.
+            const float dt = float(juce::jlimit(0.0, 100.0, now - graphScaleUpdatedMs));
+            const auto ease = [dt](float current, float target) {
+                if (std::abs(target - current) <= target * .001f) return target;
+                const float tau = target > current ? 120.f : 360.f;
+                return current + (target - current) * -std::expm1(-dt / tau);
+            };
+            graphViewMs = ease(graphViewMs, targetMs);
+            graphViewSt = ease(graphViewSt, targetSt);
+        }
+        graphScaleUpdatedMs = showing ? now : 0.0;
+        return graphViewMs != beforeMs || graphViewSt != beforeSt;
+    }
+
     void paintGraph(juce::Graphics& g, const ThemePalette& p) const {
         if (graphBounds.getWidth() < 90) return;
         const auto stage = snapshot.stage;
@@ -553,12 +586,7 @@ private:
         const float noteOffMs = juce::jlimit(0.f, nowMs, snapshot.releaseStartMs);
         const float stageStartMs = stage == Stage::release ? noteOffMs
             : juce::jlimit(0.f, nowMs, nowMs - snapshot.stageElapsedMs);
-        const float endMs = !live ? juce::jmax(decayEnd + releaseMs, decayEnd * 1.05f)
-            : (stage == Stage::release ? noteOffMs + releaseMs : decayEnd);
         const int divisions = graphBounds.getWidth() >= 240 ? 4 : 2;
-        // Keep a little headroom for the marker; grow the viewport by whole nice ticks.
-        const float tickMs = tickMsFor(juce::jmax(endMs, nowMs * 1.05f));
-        const float viewMs = 4.f * tickMs;
 
         g.setColour(p.inset); g.fillRect(graphBounds);
         g.setColour(p.border); g.drawRect(graphBounds);
@@ -586,19 +614,19 @@ private:
         area.reduce(5, 9);
         if (area.isEmpty()) return;
         const auto plot = area.toFloat();
-        const float extent = juce::jmax(1.f, std::abs(amountSt));
         const float zeroY = amountSt < 0.f ? plot.getY() : plot.getBottom();
         const float extremeY = amountSt < 0.f ? plot.getBottom() : plot.getY();
-        const auto xAt = [&](float ms) { return plot.getX() + plot.getWidth() * (ms / viewMs); };
-        const auto yAt = [&](float level) { return zeroY - plot.getHeight() * (level * amountSt / extent); };
+        const auto xAt = [&](float ms) { return plot.getX() + plot.getWidth() * (ms / graphViewMs); };
+        const auto yAt = [&](float level) { return zeroY - plot.getHeight() * (level * amountSt / graphViewSt); };
         const auto levelLabel = [&](float y, const juce::String& text) {
             caption(g, p.secondary, {levelLabels.getX(), juce::roundToInt(y) - 8, levelLabels.getWidth(), 16},
                     text, juce::Justification::centredRight);
         };
-        levelLabel(extremeY, juce::String(amountSt < 0.f ? -extent : extent, extent == std::floor(extent) ? 0 : 1) + " st");
+        levelLabel(extremeY, juce::String(amountSt < 0.f ? -graphViewSt : graphViewSt,
+                                          graphViewSt == std::floor(graphViewSt) ? 0 : 1) + " st");
         levelLabel(zeroY, "0 st");
         for (int i = 0; i <= divisions; ++i) {
-            const float ms = viewMs * float(i) / float(divisions);
+            const float ms = graphViewMs * float(i) / float(divisions);
             const int x = juce::roundToInt(xAt(ms));
             g.setColour(p.border);
             g.drawVerticalLine(x, plot.getY(), plot.getBottom());
@@ -615,6 +643,8 @@ private:
         g.setColour(p.border);
         g.drawHorizontalLine(juce::roundToInt(zeroY), plot.getX(), plot.getRight());
 
+        juce::Graphics::ScopedSaveState clip(g);
+        g.reduceClipRegion(plot.expanded(3.f).getSmallestIntegerContainer());
         juce::Path trace;
         trace.startNewSubPath(xAt(0.f), yAt(live ? snapshot.attackStartLevel : 0.f));
         const auto to = [&](float ms, float level) { trace.lineTo(xAt(ms), yAt(level)); };
@@ -663,7 +693,8 @@ private:
                     break;
             }
             to(nowMs, snapshot.level);
-            const float startX = xAt(stageStartMs), nowX = xAt(nowMs);
+            const float startX = juce::jmin(plot.getRight(), xAt(stageStartMs));
+            const float nowX = juce::jmin(plot.getRight(), xAt(nowMs));
             g.setColour(p.accent.withAlpha(.10f));
             g.fillRect(startX, plot.getY(), nowX - startX, plot.getHeight());
             g.setColour(p.accent.withAlpha(.45f));
@@ -676,7 +707,8 @@ private:
                 const float x = xAt(noteOffMs), y = yAt(snapshot.releaseStartLevel);
                 g.drawEllipse(x - 2.5f, y - 2.5f, 5.f, 5.f, 1.f);
             }
-            const float x = xAt(nowMs), y = yAt(snapshot.level);
+            const float x = juce::jmin(plot.getRight(), xAt(nowMs));
+            const float y = juce::jlimit(plot.getY(), plot.getBottom(), yAt(snapshot.level));
             g.fillEllipse(x - 3.5f, y - 3.5f, 7.f, 7.f);
         }
     }
@@ -701,7 +733,8 @@ private:
     FilterMotionEnvelope graphSettings{};
     FilterMotionEnvelopeSnapshot snapshot{};
     size_t envelopeLane = 0;
-    double pulseUntilMs = 0.0;
+    double pulseUntilMs = 0.0, graphScaleUpdatedMs = 0.0;
+    float graphViewMs = 4.f, graphViewSt = 1.f;
     bool observingEnvelope = false;
     int midiNote = -1;
 };

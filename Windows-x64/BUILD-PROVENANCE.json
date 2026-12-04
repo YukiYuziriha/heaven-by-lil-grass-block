@@ -1,13 +1,13 @@
 {
-  "base_commit_not_producing_revision": "9aa71071625a685bf9da8e922595d567b2c21a9a",
+  "base_commit_not_producing_revision": "59fac752447f2011ed89c911be967d8506d278b5",
   "build_directory": "source/build",
   "build_exit_code": 0,
-  "build_log": "source/build/release-build.log",
-  "build_log_sha256": "3156a75c0ce76cc38f175d9a10ebe5bb7a684c016e3e7bfe2444ac93fd7e7bea",
-  "observed_utc": "2026-12-04T20:30:05.493853+00:00",
+  "build_log": "source/build/envelope-scale-build.log",
+  "build_log_sha256": "8d76d8cd2d12211c84d65955768d43702aabc1dcbb72bda303cac46818364659",
+  "observed_utc": "2026-12-04T20:47:43.540082+00:00",
   "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "8d5d7d9078523fc535532bc55e124e02d578f1b5a91bbf7b1d644948d56632ee",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "f029444259bd8bcf086be7bc7e623b2f07ae2d44ed9755ed9259cff52e1781f5"
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "821301e0ac0b8e398134208425e4dcd7c666280d1052cb822d737680367c8b1b",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "b3c9e139a111bdcc3270e7b8e085b21f271b293b61020088c7e5aeeb786e1772"
   },
   "source_inputs_sha256": {
     "ThirdParty/CLAP-Helpers.txt": "da7cee3f00825d45db7cad8e0c65abf150faad60f4acb0ab46137887ba536abe",
@@ -75,7 +75,7 @@
     "source/src/ExpandedFactoryPresets.h": "c9c555345859631aeab7328393557623b55da6ad6c538e6f1ea9a743331c96b8",
     "source/src/FactoryConvolution.h": "e0dfae2d1a3343afb4852234704ea7199634493c785662663c0f060d611bc878",
     "source/src/FilterMotion.h": "b5fd381292e461e20817a50fb1e807b52ed02eafa61e2c7a45841b7b47acf13e",
-    "source/src/FilterMotionPanel.h": "669d4c6ebd8b1b31f4e5e2f55b1f8e306b00d1964be2ba10d704f8b48f297e19",
+    "source/src/FilterMotionPanel.h": "2d44699b673ffbf3e5caaf62d19f702f6e68cbcde3802cb9a6c7485b15cd4c78",
     "source/src/FilterMotionState.h": "08025c5a44a04d991b3f23d7551abcb9b72127c5cd1d5e047d00145788c6d995",
     "source/src/FluidBackground.h": "ddaa63477439a62d154c64c53c9a7543b5307534520ad1cbb6be315531b942f5",
     "source/src/FxMonitor.h": "aaaf4f5ca28d49f8aec3b9d11fba930307bb9b486adafe803c0782311e59c3a2",
