@@ -506,19 +506,33 @@ private:
             motionTab.onClick = [this] { selectPage(true); };
             parameterPages.addAndMakeVisible(effectTab);
             parameterPages.addAndMakeVisible(motionTab);
+            parameterPages.setInterceptsMouseClicks(false, true);
             detail::passiveControl(parameterPages);
             const auto height = [this](int width) {
                 return pageTabsHeight + (showMotion ? motionPanel->preferredHeightForWidth(width) : matchHeight());
             };
-            if (auto* tone = dynamic_cast<ToneEffectPanel*>(fullPanel.get())) tone->useRackPages(parameterPages, height);
-            else static_cast<UtilityEffectPanel&>(*fullPanel).useRackPages(parameterPages, height);
+            if (auto* tone = dynamic_cast<ToneEffectPanel*>(fullPanel.get())) {
+                tone->useRackPages(parameterPages, [this, height](int width, ToneEffectPanel::RackPageColumns columns, bool place) {
+                    const int keyTop = juce::jmax(0, columns.keytrackTop - pageTabsHeight);
+                    if (place && (columns.splitX != motionColumnX || keyTop != motionKeyTop)) {
+                        motionColumnX = columns.splitX;
+                        motionKeyTop = keyTop;
+                        layoutPages(parameterPages.getLocalBounds());
+                    }
+                    return showMotion && columns.splitX > 0
+                        ? pageTabsHeight + motionPanel->preferredHeightForWidth(width, columns.splitX, keyTop) : height(width);
+                });
+                if (model.type == NodeType::spatialEq)
+                    tone->onRackSpatialBandSelected([this](size_t band) { motionPanel->setSelectedBand(band); });
+            } else static_cast<UtilityEffectPanel&>(*fullPanel).useRackPages(parameterPages, height);
         }
         void layoutPages(juce::Rectangle<int> area) {
             auto tabs = area.removeFromTop(pageTabsHeight).reduced(0, 2);
+            tabs.removeFromLeft(motionColumnX);
             effectTab.setBounds(tabs.removeFromLeft(juce::jmin(84, tabs.getWidth() / 3)));
             tabs.removeFromLeft(tabGap);
             motionTab.setBounds(tabs.removeFromLeft(182));
-            if (showMotion) motionPanel->setBounds(area);
+            if (showMotion) motionPanel->setPageBounds(area, motionColumnX, motionKeyTop);
             else if (volumeMatch) volumeMatch->setBounds(area.withWidth(juce::jmin(320, area.getWidth())));
         }
         void selectPage(bool motion) {
@@ -607,6 +621,7 @@ private:
             Card& card;
         } parameterPages{*this};
         std::unique_ptr<juce::Component> fullPanel;
+        int motionColumnX = 0, motionKeyTop = 0;
         bool showMotion = false;
         int selectedBand = 0;
         std::array<juce::TextButton, 3> bandButtons;

@@ -14,7 +14,8 @@ namespace vocalstack {
 class FilterMotionPanel final : public juce::Component, private juce::Timer {
     static constexpr int inset = 8, rowHeight = 28, sectionGap = 8, graphHeight = 148;
     static constexpr double pulseDurationMs = 240.0;
-    static constexpr auto knobCell = fxui::knobCell(fxui::Density::stack, fxui::KnobSize::small);
+    static constexpr auto smallCell = fxui::knobCell(fxui::Density::stack, fxui::KnobSize::small);
+    static constexpr auto mediumCell = fxui::knobCell(fxui::Density::stack, fxui::KnobSize::medium);
 
     class Rotary final : public juce::Component {
         class Slider final : public juce::Slider {
@@ -46,7 +47,7 @@ class FilterMotionPanel final : public juce::Component, private juce::Timer {
             slider.getProperties().set("vocalstackCellRotary", true);
             slider.setLookAndFeel(&style);
             slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-            slider.setTextBoxStyle(juce::Slider::TextBoxAbove, false, knobCell.width, 22);
+            slider.setTextBoxStyle(juce::Slider::TextBoxAbove, false, smallCell.width, 22);
             slider.setScrollWheelEnabled(false);
             slider.setRange(min, max, step);
             slider.setMouseDragSensitivity(480);
@@ -66,6 +67,8 @@ class FilterMotionPanel final : public juce::Component, private juce::Timer {
             auto area = getLocalBounds();
             caption.setBounds(area.removeFromBottom(22));
             caption.setFont(typography::fit(themeFont(caption, typography::caption), caption.getText(), caption.getLocalBounds()));
+            if (slider.getTextBoxWidth() != area.getWidth())
+                slider.setTextBoxStyle(juce::Slider::TextBoxAbove, false, area.getWidth(), 22);
             slider.setBounds(area);
         }
         void refresh(float value) { slider.setValue(value, juce::dontSendNotification); }
@@ -182,7 +185,9 @@ public:
     }
 
     FilterMotionPanel(Processor& processor, size_t fxSlot, NodeType type)
-        : owner(processor), slot(fxSlot), eq(type == NodeType::equalizer || type == NodeType::spatialEq) {
+        : owner(processor), slot(fxSlot), eq(type == NodeType::equalizer || type == NodeType::spatialEq),
+                  spatial(type == NodeType::spatialEq) {
+                setInterceptsMouseClicks(false, true);
         setName("Keytrack / Envelope inspector");
         setComponentID("mainBusFxFilterMotion");
         addSwitch(keytrack, "Keytrack", "Enable pitch tracking for this FX.", [this] {
@@ -225,10 +230,12 @@ public:
             addButton(envBand, "Per Band", "Use one envelope per EQ band, independent of tracking scope.", [this] {
                 cancelEntries(); edit([](auto& s) { s.envelopePerBand = true; });
             });
+        }
+        if (eq && !spatial) {
             for (size_t i = 0; i < bands.size(); ++i) {
                 const auto n = juce::String(int(i + 1));
                 addButton(bands[i], n, "Edit motion settings for EQ band " + n, [this, i] {
-                    if (band != i) { cancelEntries(); band = i; sync(); }
+                    setSelectedBand(i);
                 });
                 bands[i].setTitle("Motion band " + n);
                 bands[i].setComponentID("filterMotionBand" + n);
@@ -280,7 +287,7 @@ public:
         const auto s = owner.getFilterMotion(slot);
         const auto& t = track(s);
         const auto& e = envelope(s);
-        const bool showBands = eq && (s.keytrackPerBand || s.envelopePerBand);
+        const bool showBands = eq && !spatial && (s.keytrackPerBand || s.envelopePerBand);
         const bool perBandTrack = eq && s.keytrackPerBand;
         setOn(keytrack, s.keytrack && (perBandTrack || t.enabled));
         setOn(pitchSource.midi, !s.audioPitch); setOn(pitchSource.audio, s.audioPitch);
@@ -315,8 +322,24 @@ public:
         }
     }
 
-    int preferredHeightForWidth(int width) { return layout(width, false); }
-    void resized() override { layout(getWidth(), true); }
+    void setSelectedBand(size_t index) {
+        if (band == index || index >= bands.size()) return;
+        cancelEntries();
+        band = index;
+        sync();
+    }
+    int preferredHeightForWidth(int width, int sideX = 0, int keyTop = 0) {
+        return layout(width, sideX, keyTop, false);
+    }
+    void setPageBounds(juce::Rectangle<int> area, int sideX, int keyTop) {
+        const bool columnsChanged = sideX != columnX || keyTop != keytrackTop;
+        columnX = sideX;
+        keytrackTop = keyTop;
+        if (getBounds() != area) setBounds(area);
+        else if (columnsChanged) resized();
+    }
+    juce::Rectangle<int> envelopeGraphBounds() const noexcept { return graphBounds; }
+    void resized() override { layout(getWidth(), columnX, keytrackTop, true); }
     void paint(juce::Graphics& g) override {
         const auto p = themePalette(*this, neon);
         auto keyRow = keyHeading;
@@ -403,16 +426,17 @@ private:
             rotary->cancelEntry();
     }
 
-    int layout(int width, bool place) {
+    int layout(int width, int sideX, int keyTop, bool place) {
+        const auto knobCell = spatial ? mediumCell : smallCell;
         const int available = juce::jmax(1, width - 2 * inset);
-        int y = inset;
+        int y = inset, controlX = inset;
         int controlWidth = available;
         auto buttonRow = [&](std::initializer_list<juce::Component*> buttons) {
             int x = 0;
             for (auto* button : buttons) {
                 const int w = juce::jmin(controlWidth, int(button->getProperties()["filterMotionButtonWidth"]));
                 if (x != 0 && x + w > controlWidth) { x = 0; y += rowHeight; }
-                if (place) button->setBounds(inset + x, y, w, rowHeight - fxui::gap);
+                if (place) button->setBounds(controlX + x, y, w, rowHeight - fxui::gap);
                 x += w + fxui::gap;
             }
             y += rowHeight;
@@ -422,13 +446,13 @@ private:
             for (auto* knob : row) {
                 const int w = juce::jmin(controlWidth, knobCell.width);
                 if (x != 0 && x + w > controlWidth) { x = 0; y += knobCell.height; }
-                if (place) knob->setBounds(inset + x, y, w, knobCell.height);
+                if (place) knob->setBounds(controlX + x, y, w, knobCell.height);
                 x += w + fxui::gap;
             }
             y += knobCell.height;
         };
         auto heading = [&](juce::Rectangle<int>& bounds) {
-            if (place) bounds = {inset, y, controlWidth, 20};
+            if (place) bounds = {controlX, y, controlWidth, 20};
             y += 20;
         };
         if (bandRowVisible) {
@@ -436,19 +460,45 @@ private:
             buttonRow({&bands[0], &bands[1], &bands[2], &bands[3], &bands[4], &bands[5], &bands[6], &bands[7]});
             y += sectionGap;
         }
-        constexpr int envelopeKnobWidth = 6 * knobCell.width + 5 * fxui::gap;
+        const auto keyControls = [&] {
+            heading(keyHeading);
+            if (eq) buttonRow({&keytrack, &pitchSource, &trackFull, &trackBand, &trackOn});
+            else buttonRow({&keytrack, &pitchSource});
+            knobs({&offset, &tracking, &manual});
+        };
+        const auto envelopeControls = [&] {
+            heading(envHeading);
+            if (eq) buttonRow({&envOn, &envGlobal, &envBand});
+            else buttonRow({&envOn});
+            knobs({&amount, &attack, &hold, &decay, &sustain, &release});
+        };
+        if (spatial) {
+            if (sideX > 0) {
+                y = keyTop + inset;
+                controlWidth = sideX - 2 * inset;
+            }
+            keyControls();
+            const int keyBottom = y;
+            if (sideX > 0) {
+                y = inset;
+                controlX = sideX;
+                controlWidth = width - sideX - inset;
+            } else {
+                y += sectionGap;
+            }
+            const int height = sideX > 0 ? juce::jlimit(graphHeight, 280, keyTop - rowHeight) : graphHeight;
+            if (place) graphBounds = {controlX, y, controlWidth, height};
+            y += height + sectionGap;
+            envelopeControls();
+            return juce::jmax(y, keyBottom) + inset;
+        }
+        const int envelopeKnobWidth = 6 * knobCell.width + 5 * fxui::gap;
         const bool sideBySide = available >= envelopeKnobWidth + sectionGap + 320;
         const int controlsTop = y;
         if (sideBySide) controlWidth = envelopeKnobWidth;
-        heading(keyHeading);
-        if (eq) buttonRow({&keytrack, &pitchSource, &trackFull, &trackBand, &trackOn});
-        else buttonRow({&keytrack, &pitchSource});
-        knobs({&offset, &tracking, &manual});
+        keyControls();
         y += sectionGap;
-        heading(envHeading);
-        if (eq) buttonRow({&envOn, &envGlobal, &envBand});
-        else buttonRow({&envOn});
-        knobs({&amount, &attack, &hold, &decay, &sustain, &release});
+        envelopeControls();
         if (sideBySide) {
             if (place) graphBounds = {inset + controlWidth + sectionGap, controlsTop,
                                       available - controlWidth - sectionGap, y - controlsTop};
@@ -633,7 +683,8 @@ private:
 
     Processor& owner;
     const size_t slot;
-    const bool eq;
+    const bool eq, spatial;
+    int columnX = 0, keytrackTop = 0;
     size_t band = 0;
     bool neon = false, bandRowVisible = false;
     OnOffSwitch keytrack, trackOn, envOn;

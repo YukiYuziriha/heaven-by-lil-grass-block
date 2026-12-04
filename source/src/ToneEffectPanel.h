@@ -252,26 +252,40 @@ public:
         const int fixedHeight = isEq() ? (compact ? 445 : 485) : (compact ? 404 : 464);
         return juce::jmax(preferredHeight, fixedHeight + gridHeight + mixSpace);
     }
-    void useRackPages(juce::Component& pages, std::function<int(int)> height) {
+    struct RackPageColumns { int splitX = 0, keytrackTop = 0; };
+    void useRackPages(juce::Component& pages, std::function<int(int, RackPageColumns, bool)> height) {
         jassert(isEq() || isSpatialEq());
         rackPages = &pages;
         rackPagesHeight = std::move(height);
         content.addAndMakeVisible(pages);
         content.addAndMakeVisible(rackParameters);
+        if (isSpatialEq())
+            for (size_t i = 0; i < bandButtons.size(); ++i)
+                bandButtons[i].setComponentID("spatialRackBand" + juce::String(int(i + 1)));
         const auto children = content.getChildren();
         for (auto* child : children) {
             // Never reparent the plot, spectrum monitor or camera controls.
             if (child == &pages || child == &rackParameters || child == &heading || child == &hint
                 || child == graph.get() || child == spatialView.get() || child == spatialMonitor.get()
-                || child == &expand || std::any_of(cameraButtons.begin(), cameraButtons.end(),
+                || child == &expand || (isSpatialEq() && std::any_of(bandButtons.begin(), bandButtons.end(),
+                    [child](auto& button) { return child == &button; }))
+                || std::any_of(cameraButtons.begin(), cameraButtons.end(),
                     [child](auto& button) { return child == &button; })) continue;
             rackParameters.addChildComponent(child);
         }
         rackParameters.setInterceptsMouseClicks(false, true);
         detail::passiveControl(rackParameters);
     }
+    void onRackSpatialBandSelected(std::function<void(size_t)> callback) {
+        jassert(isSpatialEq());
+        rackSpatialBandSelected = std::move(callback);
+        rackSpatialBandSelected(selectedBand);
+    }
     void setRackMotionPageVisible(bool motion) {
-        if (spatialView) spatialView->cancelBandEdit();
+        if (spatialView) {
+            spatialView->cancelBandEdit();
+            hint.setVisible(!motion);
+        }
         rackParameters.setVisible(!motion);
         resized();
     }
@@ -408,7 +422,8 @@ private:
             // Budget for both tabs before allocating the plot; the same split serves both pages.
             constexpr int minSideWidth = 270;
             const bool atRight = inner >= juce::roundToInt(140 * aspect) + separation + minSideWidth;
-            const int plotWidth = juce::jmin(juce::roundToInt(300 * aspect),
+            const int maxPlotHeight = 300 + juce::jlimit(0, 100, juce::roundToInt((panelWidth - 904) * .45f));
+            const int plotWidth = juce::jmin(juce::roundToInt(maxPlotHeight * aspect),
                 inner - (atRight ? separation + minSideWidth : 0));
             if (atRight) {
                 side = area;
@@ -440,7 +455,17 @@ private:
         const bool atRight = !side.isEmpty();
         auto& page = atRight ? side : area;
         page.removeFromTop(5);
-        bounds(*rackPages, page.removeFromTop(rackPagesHeight(page.getWidth())));
+        if (isSpatialEq() && !rackParameters.isVisible()) {
+            if (atRight) area.removeFromTop(5);
+            layoutBandChips(area, false, place);
+            if (!atRight) area.removeFromTop(5);
+            auto motion = page.withX(area.getX()).withWidth(inner);
+            const RackPageColumns columns = atRight
+                ? RackPageColumns{side.getX() - area.getX(), area.getY() - motion.getY()} : RackPageColumns{};
+            bounds(*rackPages, motion.removeFromTop(rackPagesHeight(inner, columns, place)));
+            return motion.getY() + 8;
+        }
+        bounds(*rackPages, page.removeFromTop(rackPagesHeight(page.getWidth(), {}, place)));
         if (rackParameters.isVisible()) {
             if (mix) {
                 bounds(*mix, page.removeFromTop(fxui::mixHeight));
@@ -1178,6 +1203,7 @@ private:
         if (spatialView) refreshSpatialView();
         updateBandButtons();
         detail::passiveControl(*this);
+        if (rackSpatialBandSelected) rackSpatialBandSelected(band);
         resized();
     }
     void updateBandButtons() {
@@ -1271,7 +1297,8 @@ private:
     FluidBackground background;
     juce::Component content, rackParameters;
     juce::Component* rackPages = nullptr;
-    std::function<int(int)> rackPagesHeight;
+    std::function<int(int, RackPageColumns, bool)> rackPagesHeight;
+    std::function<void(size_t)> rackSpatialBandSelected;
     PassiveViewport contentViewport;
     juce::Label heading, hint, qualityLabel, dynamicsLabel, crossoverStatus;
     toneui::PassiveComboBox mode, quality, slope, dynamicsMode;

@@ -1,13 +1,13 @@
 {
-  "base_commit_not_producing_revision": "de2392a7cb03921061311905373d1f794f0b37e8",
+  "base_commit_not_producing_revision": "8f9375d6167ed6b0b9bdef4b36ae3212be71bc82",
   "build_directory": "source/build",
   "build_exit_code": 0,
   "build_log": "C:/Projects/vibe-coded-shit/plug1-filter-keytrack/source/build/checkpoint-keytrack-build.log",
   "build_log_sha256": "59571f793909db54c4722f37c1d14f07ea64bdb18fa6147e18a211595508198c",
-  "observed_utc": "2026-12-04T15:11:06.082533+00:00",
+  "observed_utc": "2026-12-04T16:34:46.757423+00:00",
   "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "b83aa4221169559316f43947ad2ee3490634168ad973c7401eb802b4545c3412",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "d79db35f4797d406fb0a787eb13be1fadafeb28f48d0c9fb0bd5e4c0b362591a"
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "ce4420e560eaf78bd12056cf649c481f6c14c2973eb5c9142395ccc4998379fc",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "2bafe5fc62e7aa77cbe38cb65afb78150e146499690d258c375e169b0e01e732"
   },
   "source_inputs_sha256": {
     "ThirdParty/CLAP-Helpers.txt": "da7cee3f00825d45db7cad8e0c65abf150faad60f4acb0ab46137887ba536abe",
@@ -75,7 +75,7 @@
     "source/src/ExpandedFactoryPresets.h": "c9c555345859631aeab7328393557623b55da6ad6c538e6f1ea9a743331c96b8",
     "source/src/FactoryConvolution.h": "e0dfae2d1a3343afb4852234704ea7199634493c785662663c0f060d611bc878",
     "source/src/FilterMotion.h": "b5fd381292e461e20817a50fb1e807b52ed02eafa61e2c7a45841b7b47acf13e",
-    "source/src/FilterMotionPanel.h": "c4d262d41850f5f58b24dc17683bd6462c3959a7c1f703bf32bc6052d678287c",
+    "source/src/FilterMotionPanel.h": "669d4c6ebd8b1b31f4e5e2f55b1f8e306b00d1964be2ba10d704f8b48f297e19",
     "source/src/FilterMotionState.h": "08025c5a44a04d991b3f23d7551abcb9b72127c5cd1d5e047d00145788c6d995",
     "source/src/FluidBackground.h": "ddaa63477439a62d154c64c53c9a7543b5307534520ad1cbb6be315531b942f5",
     "source/src/FxMonitor.h": "aaaf4f5ca28d49f8aec3b9d11fba930307bb9b486adafe803c0782311e59c3a2",
@@ -83,7 +83,7 @@
     "source/src/HarmonyShifter.h": "f7bedfa5ce31ddedb6e4b4587f79f0d77dac826d69a4b2f27238ee76adb9c47e",
     "source/src/LegacyMultiband.h": "3f31bc8c29f88e272c2d17ae5c6b2f2ede4ccf3a446e3acb8846959f2e75396c",
     "source/src/MainBusFxRack.h": "67c972abee6016b6eacc04303199eccbf0e116cac7a76a84fe0613ba6af763a3",
-    "source/src/MainBusFxRackPanel.h": "658d93dc1f1a5c70d903ee6e2699b7994571c1d430f5e359316603598a1ca592",
+    "source/src/MainBusFxRackPanel.h": "b49ba3aaa6b59740b484d4e2c229af85bc5dd4065883459f5924140023a986d3",
     "source/src/MeterBridge.h": "53f3075109d98bc894c2305a949192b762eabc9292d2606e071bacc900b73547",
     "source/src/MeterPanel.cpp": "b3d66775055995868a1ac5e45fe49a32e4ad5f8d03ea1119b06e2f3bb1c3f06a",
     "source/src/MeterPanel.h": "721b7b1111d7a2ffd10805e4735201b48aadef7546eabce1229ccfc848da3db8",
@@ -112,7 +112,7 @@
     "source/src/SpectralMorph.h": "38c7aba399d853fb429b0b35703c7b4e8eb0314f8323e119dbb22825b4da0bf7",
     "source/src/SpectralMorphBridge.h": "04f82118810ff883bb8bbc3a9a52d3c914f8772304bacc8cc1bdd7c91c258506",
     "source/src/SpectralMorphVisual.h": "96841cf43fb378d7094549eddef33643d971cc6f57563ca5f25adbb9e1c8c2e6",
-    "source/src/ToneEffectPanel.h": "e2b0aeccda5abaa459e98ce8cd0bcba851021b968e1d3421a50f7dcfdd8bb8d4",
+    "source/src/ToneEffectPanel.h": "6763d33038534bd39ea8c88aed3d64cc01797abf0a620ca46a5c88d7ddf67042",
     "source/src/ToneEqGraph.h": "730f0282e86e636ccf0097b0a0532bdbadeb10d88f6c5c8ce692023fc66579cc",
     "source/src/UtilityEffectPanel.h": "ab20a6560b3f9f86128cbbe8b92e648bcb6429dbc8f22a98e6eb78ad16f8d38b",
     "source/src/UtilityFilters.h": "ad3c5abc71d39789c6b49f014f9de23a738843d5e6c672424dac777081b790f9",

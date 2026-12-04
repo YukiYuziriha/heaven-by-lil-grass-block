@@ -940,6 +940,13 @@ void filterMotionScreenshots(const juce::File& output) {
         s.bandTracks[1] = {true, 7.f, 120.f};
         s.bandEnvelopes[1] = {true, -9.f, 120.f, 55.f, 240.f, 40.f, 420.f};
         owner.setFilterMotion(fixture.slot, s);
+        if (fixture.type == NodeType::spatialEq) {
+            using namespace processorRouting;
+            set(owner, spatialEqBandParameterId(fixture.slot, 1, spatialOn), 1.f);
+            set(owner, spatialEqBandParameterId(fixture.slot, 1, spatialFrequency), 650.f);
+            set(owner, spatialEqBandParameterId(fixture.slot, 1, spatialGain), 7.f);
+            set(owner, spatialEqBandParameterId(fixture.slot, 1, spatialDepth), 65.f);
+        }
     }
     RoutingPanel routing(owner);
     MainBusFxRackPanel rack(owner);
@@ -1020,8 +1027,14 @@ void filterMotionScreenshots(const juce::File& output) {
             expect(!band1 && !band2, "standalone filter has no EQ band selector");
             continue;
         }
-        expect(band1 && band2 && !band1->isVisible() && !band2->isVisible(),
-               "full keytrack and global envelope hide band selectors");
+        const bool sharedBands = fixture.type == NodeType::spatialEq;
+        if (sharedBands) {
+            expect(!band1 && !band2, "3D EQ does not create a second band selector");
+            band1 = dynamic_cast<juce::TextButton*>(find(*effect, "spatialRackBand1"));
+            band2 = dynamic_cast<juce::TextButton*>(find(*effect, "spatialRackBand2"));
+        }
+        expect(band1 && band2 && band1->isVisible() == sharedBands && band2->isVisible() == sharedBands,
+               "only 3D EQ always shows its original band row on the motion page");
         const auto button = [&](const char* text, int occurrence = 0) -> juce::TextButton& {
             for (auto* child : motion->getChildren())
                 if (auto* b = dynamic_cast<juce::TextButton*>(child); b && b->getButtonText() == text && occurrence-- == 0)
@@ -1066,8 +1079,9 @@ void filterMotionScreenshots(const juce::File& output) {
                "per-band envelope alone keeps band selectors and its own readback");
         click(globalEnv); fixture.state.envelopePerBand = false;
         checkState(fixture, "global envelope preserves full keytrack and dormant band settings");
-        expect(globalEnv.getToggleState() && !band1->isVisible() && !band2->isVisible() && attack->getValue() == 45.0,
-               "global envelope restores its readback and hides unneeded band selectors");
+        expect(globalEnv.getToggleState() && band1->isVisible() == sharedBands && band2->isVisible() == sharedBands
+                   && attack->getValue() == 45.0,
+               "global envelope restores its readback without hiding the shared 3D EQ row");
 
         // Capture contrasting real configurations: EQ8 with both scopes per-band,
         // 3D EQ with full keytrack and per-band envelope.
@@ -1114,7 +1128,7 @@ void filterMotionScreenshots(const juce::File& output) {
         }
     };
     const std::array<const char*, 4> skins{"device", "neon", "spectral", "grass"};
-    for (const int width : {400, 620, 904}) {
+    for (const int width : {400, 620, 904, 1040}) {
         rack.removeFromDesktop();
         int height = 0;
         for (const auto& fixture : fixtures) {
@@ -1152,9 +1166,24 @@ void filterMotionScreenshots(const juce::File& output) {
                 if (fixture.type == NodeType::equalizer)
                     expect(plotBounds.getX() == 8 && plotBounds.getRight() == content.getWidth() - 8,
                            "EQ8 response graph spans the full padded content width");
-                if (spatialSide)
-                    expect(motionBounds.getX() > plotBounds.getRight() && motionBounds.getY() < plotBounds.getBottom(),
-                           "3D EQ motion panel starts next to the plot in the right column");
+                const auto envelopeBounds = content.getLocalArea(motion, motion->envelopeGraphBounds());
+                int bandsBottom = plotBounds.getBottom();
+                if (spatial) {
+                    juce::Rectangle<int> previous;
+                    for (int band = 1; band <= 8; ++band) {
+                        auto* button = dynamic_cast<juce::TextButton*>(find(*effect, "spatialRackBand" + juce::String(band)));
+                        expect(button && button->isShowing(), "motion shows the original numbered 3D EQ chip");
+                        const auto b = content.getLocalArea(button, button->getLocalBounds());
+                        expect(b.getY() == plotBounds.getBottom() + 6 && b.getX() >= previous.getRight(),
+                               "3D EQ band chips remain in one row immediately below the 3D plot");
+                        checkButtonText(*button, *body);
+                        previous = b;
+                    }
+                    bandsBottom = previous.getBottom();
+                    if (spatialSide)
+                        expect(envelopeBounds.getX() > plotBounds.getRight() && envelopeBounds.getY() < plotBounds.getBottom(),
+                               "3D EQ shows its envelope next to, not on top of, the response plot");
+                }
                 const auto checkVisiblePlot = [&] {
                     const auto centre = rack.getLocalPoint(plot, plot->getLocalBounds().getCentre());
                     expect(plot->isShowing() && responseGraph(*effect, fixture.type) == plot
@@ -1164,8 +1193,8 @@ void filterMotionScreenshots(const juce::File& output) {
                            "the same unclipped response graph is visible and interactive on both pages");
                 };
                 checkVisiblePlot();
-                expect(content.getLocalBounds().contains(motionBounds)
-                           && motion->getHeight() == motion->preferredHeightForWidth(motion->getWidth()),
+                expect(content.getLocalBounds().contains(motionBounds) && motionBounds.contains(envelopeBounds)
+                           && (spatialSide || motion->getHeight() == motion->preferredHeightForWidth(motion->getWidth())),
                        "scrollable inspector fits the complete filter motion page");
                 std::vector<juce::Rectangle<int>> bounds{plotBounds, motionBounds};
                 auto* effectTab = dynamic_cast<juce::TextButton*>(find(card, "mainBusFxEffectTab"));
@@ -1176,12 +1205,12 @@ void filterMotionScreenshots(const juce::File& output) {
                     expect(body->getViewArea().contains(tabBounds) && tabBounds.getBottom() <= motionBounds.getY(),
                            "tabs are visible above the switched controls");
                     if (spatialSide)
-                        expect(tabBounds.getX() >= motionBounds.getX() && tabBounds.getRight() <= motionBounds.getRight()
+                        expect(tabBounds.getX() >= envelopeBounds.getX() && tabBounds.getRight() <= motionBounds.getRight()
                                    && tabBounds.getY() < plotBounds.getBottom(),
                                "3D EQ tabs sit in the right column beside the plot");
                     else
-                        expect(tabBounds.getY() >= plotBounds.getBottom() && tabBounds.getY() - plotBounds.getBottom() <= 8,
-                               "stacked tabs sit immediately under the response graph");
+                        expect(tabBounds.getY() >= bandsBottom && tabBounds.getY() - bandsBottom <= 12,
+                               "stacked tabs sit immediately under the plot and any shared band row");
                     checkButtonText(*tab, *body);
                     bounds.push_back(tabBounds);
                 }
@@ -1203,7 +1232,23 @@ void filterMotionScreenshots(const juce::File& output) {
                             checkText(label->getText(), style.getLabelFont(*label),
                                       style.getLabelBorderSize(*label).subtractedFrom(label->getLocalBounds()));
                         }
-                        if (dynamic_cast<juce::Slider*>(child)) ++rotaryCount;
+                        if (auto* slider = dynamic_cast<juce::Slider*>(child)) {
+                            ++rotaryCount;
+                            if (spatial) {
+                                constexpr auto token = fxui::knobCell(fxui::Density::stack, fxui::KnobSize::medium);
+                                const auto cell = content.getLocalArea(&parent, parent.getLocalBounds());
+                                expect(cell.getWidth() == token.width && cell.getHeight() == token.height,
+                                       "3D EQ motion uses the shared medium knob size");
+                                const bool tracking = slider->getName() == "Note Offset" || slider->getName() == "Tracking"
+                                    || slider->getName() == "Manual Shift";
+                                if (tracking) {
+                                    expect(cell.getY() >= bandsBottom && (!spatialSide || cell.getRight() <= envelopeBounds.getX()),
+                                           "keytrack knobs sit below the band row, clear of the envelope graph");
+                                } else {
+                                    expect(cell.getY() >= envelopeBounds.getBottom(), "envelope knobs sit below their graph");
+                                }
+                            }
+                        }
                         self(self, *child);
                     }
                 };
@@ -1229,11 +1274,12 @@ void filterMotionScreenshots(const juce::File& output) {
                     expect(countOffsets(countOffsets, *effect) == 1 && offset->isShowing()
                                && body->getViewPositionY() == 0 && body->getViewArea().contains(cellBounds)
                                && (hit == offset || (hit && offset->isParentOf(hit)))
-                               && cellBounds.getX() > plotBounds.getRight() && cellBounds.getY() == manualBounds.getY(),
+                               && cellBounds.getRight() <= envelopeBounds.getX() && cellBounds.getY() == manualBounds.getY(),
                            "one Note Offset rotary, including its caption, is visible and interactive on the first row without scrolling");
                 };
                 if (spatialSide) checkNoteOffset();
-                const bool capture = width == 904 || (width == 400 && skin == 1);
+                const bool capture = width == 904 || (width == 400 && skin == 1)
+                    || (spatial && width == 1040 && skin == 1);
                 const auto snapshot = [&](const char* page) {
                     if (!capture) return;
                     pump();
@@ -1251,17 +1297,18 @@ void filterMotionScreenshots(const juce::File& output) {
                 };
                 snapshot("motion");
                 if (spatial && width == 904 && skin == 0) {
-                    // A shorter FX Only view clips the bottom of Motion, not its tabs or first row.
+                    // A shorter FX Only view can scroll the knobs without clipping either graph.
                     rack.setSize(width, 460);
                     expect(content.getHeight() > body->getViewHeight(), "short wide FX rack has motion overflow");
                     checkVisiblePlot();
-                    checkNoteOffset();
+                    expect(body->getViewArea().contains(envelopeBounds), "short FX rack still shows both complete graphs");
                     for (auto* tab : {effectTab, motionTab})
                         expect(body->getViewArea().contains(content.getLocalArea(tab, tab->getLocalBounds())),
                                "both 3D EQ tabs are visible in the short wide rack");
                     snapshot("motion-short");
                     rack.setSize(width, height);
                 }
+                if (spatial) click(*dynamic_cast<juce::TextButton*>(find(*effect, "spatialRackBand1")));
                 click(*effectTab);
                 expect(!motion->isShowing(), "Effect page hides the motion controls");
                 checkVisiblePlot();
@@ -1276,7 +1323,7 @@ void filterMotionScreenshots(const juce::File& output) {
                         expect(body->getViewArea().contains(b) && b.getWidth() == token.width && b.getHeight() == token.height,
                                "3D EQ and EQ8 band knobs are visible at the same large rack cell size");
                         if (spatialSide)
-                            expect(b.getX() >= motionBounds.getX() && b.getRight() <= motionBounds.getRight(),
+                            expect(b.getX() >= envelopeBounds.getX() && b.getRight() <= motionBounds.getRight(),
                                    "3D EQ Effect knobs occupy the same right column as motion controls");
                         else
                             expect(b.getY() >= plotBounds.getBottom(), "stacked Effect knobs are below the plot");
@@ -1310,7 +1357,7 @@ void filterMotionScreenshots(const juce::File& output) {
                                             "3D EQ band buttons form one full-width row");
                                 previousBand = chip;
                             }
-                            expect(firstBand.getX() < motionBounds.getX() && firstBand.getY() >= plotBounds.getBottom()
+                            expect(firstBand.getX() == plotBounds.getX() + 1 && firstBand.getY() >= plotBounds.getBottom()
                                        && firstBand.getY() >= c.getBottom() && previousBand.getRight() > plotBounds.getRight(),
                                    "3D EQ's band row sits underneath the plot and knobs, not in the right column");
                         }
@@ -1319,6 +1366,7 @@ void filterMotionScreenshots(const juce::File& output) {
                     }
                 }
                 snapshot("effect");
+                if (spatial) click(*dynamic_cast<juce::TextButton*>(find(*effect, "spatialRackBand2")));
                 click(*motionTab);
             }
         }
