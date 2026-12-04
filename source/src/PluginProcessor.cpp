@@ -514,6 +514,8 @@ bool Processor::isBusesLayoutSupported(const BusesLayout& layout) const {
 void Processor::prepareToPlay(double sampleRate, int) {
     const std::lock_guard<std::recursive_mutex> lock(controlMutex);
     processingSampleRate = sampleRate;
+    filterMotionInput.prepare(sampleRate);
+    resetFilterMotionRuntime();
     sidechainChannels.store(getChannelCountOfBus(true, 1), std::memory_order_relaxed);
     modulationSnapshotSequence.fetch_add(1);
     modulation.prepare(sampleRate);
@@ -562,6 +564,7 @@ void Processor::reset() {
         for (auto& target : snapshotTargeted) target.store(false);
         modulationSnapshotSequence.fetch_add(1);
         engine.reset(settings());
+        resetFilterMotionRuntime();
         transportPlaying = glitchHadPpq = glitchHadSamplePosition = false;
         glitchRequests.store(0, std::memory_order_relaxed);
         grainBridge.publish(engine.grainSnapshot());
@@ -602,6 +605,52 @@ ScopedVst3SpatialEqAutomation::ScopedVst3SpatialEqAutomation(juce::AudioProcesso
 
 ScopedVst3SpatialEqAutomation::~ScopedVst3SpatialEqAutomation() {
     if (processor != nullptr) processor->vst3SpatialAutomation = nullptr;
+}
+
+FilterMotionSettings Processor::getFilterMotion(size_t slot) const {
+    const std::lock_guard<std::recursive_mutex> lock(controlMutex);
+    return slot < filterMotionState.size() ? filterMotionState[slot] : FilterMotionSettings{};
+}
+
+void Processor::writeFilterMotion(size_t slot, const FilterMotionSettings& settings) {
+    const auto packed = packFilterMotion(settings);
+    filterMotionState[slot] = unpackFilterMotion(packed);
+    filterMotionMailbox[slot].publish(packFilterMotion(filterMotionState[slot]));
+}
+
+void Processor::setFilterMotion(size_t slot, const FilterMotionSettings& settings) {
+    if (slot == 0 || slot >= filterMotionState.size()) return;
+    {
+        const std::lock_guard<std::recursive_mutex> lock(controlMutex);
+        writeFilterMotion(slot, settings);
+    }
+    updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
+}
+
+std::array<float, 8> Processor::getFilterMotionOffsets(size_t slot) const noexcept {
+    std::array<float, 8> result{};
+    if (slot < filterMotionOffsets.size())
+        for (size_t i = 0; i < result.size(); ++i)
+            result[i] = filterMotionOffsets[slot][i].load(std::memory_order_relaxed);
+    return result;
+}
+
+FilterMotionEnvelopeSnapshot Processor::getFilterMotionEnvelope(size_t slot, size_t lane) const noexcept {
+    if (slot < filterMotionEnvelopes.size() && lane < filterMotionEnvelopes[slot].size())
+        return filterMotionEnvelopes[slot][lane].read();
+    return {};
+}
+
+void Processor::resetFilterMotionRuntime() noexcept {
+    filterMotionInput.reset();
+    filterMotionMidiNote.store(-1, std::memory_order_relaxed);
+    filterMotionWasDetecting = false;
+    smoothedFilterMotion = {};
+    for (auto& voice : filterMotionVoices) voice.reset();
+    for (auto& slot : filterMotionOffsets)
+        for (auto& offset : slot) offset.store(0, std::memory_order_relaxed);
+    for (auto& slot : filterMotionEnvelopes)
+        for (auto& envelope : slot) envelope.publish({});
 }
 
 void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, bool hostBypass) {
@@ -650,11 +699,38 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
     sidechainChannels.store(auxiliaryChannels, std::memory_order_relaxed);
     const bool modulationIdle = modulation.isIdle();
     const auto blockBaseSettings = settings();
+    std::array<NodeType, 16> motionTypes{};
+    std::array<bool, 16> motionSlots{};
+    bool motionActive = false, detectPitch = false;
+    for (size_t slot = 1; slot < motionSlots.size(); ++slot) {
+        filterMotionMailbox[slot].read(audioFilterMotion[slot], filterMotionRevisions[slot]);
+        const auto type = motionTypes[slot] = filterMotionTypes[slot].load(std::memory_order_relaxed);
+        const bool eq = type == NodeType::equalizer || type == NodeType::spatialEq;
+        if (!eq && type != NodeType::xpFilter && type != NodeType::synthFilter) {
+            for (auto& shown : filterMotionOffsets[slot]) shown.store(0, std::memory_order_relaxed);
+            smoothedFilterMotion[slot] = {};
+            filterMotionVoices[slot].reset();
+            continue;
+        }
+        const auto& m = audioFilterMotion[slot];
+        const auto envelope = eq && m.envelopePerBand
+            ? std::any_of(m.bandEnvelopes.begin(), m.bandEnvelopes.end(), [](const auto& e) { return e.enabled; })
+            : m.envelope.enabled;
+        const auto moving = std::any_of(smoothedFilterMotion[slot].begin(), smoothedFilterMotion[slot].end(),
+            [](float shift) { return shift != 0; });
+        motionSlots[slot] = m.keytrack || envelope || m.offset != 0 || moving;
+        motionActive |= motionSlots[slot];
+        detectPitch |= m.audioPitch && (m.keytrack || envelope);
+        if (!motionSlots[slot]) filterMotionVoices[slot].reset();
+    }
+    if (filterMotionWasDetecting && !detectPitch) filterMotionInput.resetPitch();
+    filterMotionWasDetecting = detectPitch;
     auto event = midi.begin();
     for (int offset = 0; offset < samples;) {
         uint32_t triggers = offset == 0 ? uiTriggers : 0;
         while (event != midi.end() && (*event).samplePosition <= offset) {
             const auto metadata = *event;
+            if (metadata.numBytes >= 3) filterMotionInput.midi(metadata.data[0], metadata.data[1], metadata.data[2]);
             if (metadata.numBytes >= 3 && (metadata.data[0] & 0xf0) == 0x90 && metadata.data[2] != 0) {
                 if (!modulationIdle) modulation.retrigger(ModulationRetrigger::note);
                 const int note = int(metadata.data[1]) - 36;
@@ -665,17 +741,58 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
         if (!modulationIdle && modulation.samplesUntilTick() <= 0) updateModulationValues();
         int count = modulationIdle ? samples - offset : std::min(modulation.samplesUntilTick(), samples - offset);
         if (event != midi.end()) count = std::min(count, std::max(1, (*event).samplePosition - offset));
+        if (motionActive) count = std::min(count, 32);
         const float* input[2] = {mainInput.getReadPointer(0, offset), mainInput.getReadPointer(std::min(1, mainInput.getNumChannels() - 1), offset)};
         const float* donor[2] = {auxiliaryChannels > 0 ? auxiliary.getReadPointer(0, offset) : nullptr,
             auxiliaryChannels > 0 ? auxiliary.getReadPointer(std::min(1, auxiliaryChannels - 1), offset) : nullptr};
         float* output[2] = {mainOutput.getWritePointer(0, offset), mainOutput.getWritePointer(std::min(1, mainOutput.getNumChannels() - 1), offset)};
         engine.setGlitchSpan(ppq + offset * beatPerSample, bpm, playing, offset == 0 && discontinuity, triggers);
-        engine.process(input, output, count, modulationIdle || modulation.targets().empty()
-            ? blockBaseSettings : settingsFromValues(effectiveValues), hostBypass, donor, auxiliaryChannels,
-            vst3SpatialAutomation, offset);
+        const auto renderSpan = [&](const Settings& base) {
+            if (!motionActive) {
+                engine.process(input, output, count, base, hostBypass, donor, auxiliaryChannels, vst3SpatialAutomation, offset);
+                return;
+            }
+            auto effective = base;
+            const float smooth = float(-std::expm1(-count / (processingSampleRate * .003)));
+            for (size_t slot = 1; slot < motionSlots.size(); ++slot) {
+                if (!motionSlots[slot]) continue;
+                auto& fx = effective.fxSettings[slot];
+                const bool xp = motionTypes[slot] == NodeType::xpFilter;
+                const bool standalone = xp || motionTypes[slot] == NodeType::synthFilter;
+                const auto cutoff = standalone ? fx.utility[xp ? UtilityParameter::xpCutoff : UtilityParameter::synthCutoff] : 0.f;
+                const size_t bands = standalone ? 1 : motionTypes[slot] == NodeType::spatialEq ? fx.spatialEq.bands.size() : fx.eq.bands.size();
+                const auto shifts = filterMotionVoices[slot].offsets(audioFilterMotion[slot], filterMotionInput,
+                    processingSampleRate, count, standalone, bands, cutoff);
+                for (size_t band = 0; band < shifts.size(); ++band) {
+                    const float target = std::clamp(shifts[band], -216.f, 216.f);
+                    auto& shift = smoothedFilterMotion[slot][band];
+                    shift += (target - shift) * smooth;
+                    if (std::abs(target - shift) < .001f) shift = target;
+                    if (shift != 0) fx.frequencyRatios[band] = std::exp2(shift / 12.f);
+                    filterMotionOffsets[slot][band].store(shift, std::memory_order_relaxed);
+                }
+            }
+            // Analysis reads the unmodified input, and only affects later spans.
+            if (detectPitch)
+                for (int i = 0; i < count; ++i) filterMotionInput.feed(.5f * (input[0][i] + input[1][i]));
+            engine.process(input, output, count, effective, hostBypass, donor, auxiliaryChannels, vst3SpatialAutomation, offset);
+        };
+        if (modulationIdle || modulation.targets().empty()) renderSpan(blockBaseSettings);
+        else renderSpan(settingsFromValues(effectiveValues));
         if (!modulationIdle) modulation.advance(count);
         processedSamples += uint64_t(count);
         offset += count;
+    }
+    filterMotionMidiNote.store(filterMotionInput.mostRecentNote(), std::memory_order_relaxed);
+    for (size_t slot = 1; slot < filterMotionEnvelopes.size(); ++slot) {
+        const auto type = motionTypes[slot];
+        const bool eq = type == NodeType::equalizer || type == NodeType::spatialEq;
+        const bool perBand = eq && audioFilterMotion[slot].envelopePerBand;
+        for (size_t lane = 0; lane < filterMotionEnvelopes[slot].size(); ++lane) {
+            const bool active = motionSlots[slot] && (lane != 0) == perBand;
+            filterMotionEnvelopes[slot][lane].publish(active ? filterMotionVoices[slot].envelopeSnapshot(lane)
+                                                            : FilterMotionEnvelopeSnapshot{});
+        }
     }
     grainBridge.publish(engine.grainSnapshot());
         spectralBridge.publish(engine.spectralSnapshots());
@@ -830,6 +947,20 @@ juce::ValueTree Processor::copyState() {
         mods.addChild(node, -1, nullptr);
     }
     state.addChild(mods, -1, nullptr);
+    juce::ValueTree motion("FilterMotion");
+    motion.setProperty("version", 1, nullptr);
+    const auto defaults = packFilterMotion({});
+    for (size_t slot = 1; slot < filterMotionState.size(); ++slot) {
+        const auto packed = packFilterMotion(filterMotionState[slot]);
+        if (packed == defaults) continue;
+        juce::StringArray fields;
+        for (float field : packed) fields.add(juce::String(field, 9));
+        juce::ValueTree saved("Slot");
+        saved.setProperty("index", int(slot), nullptr);
+        saved.setProperty("values", fields.joinIntoString(","), nullptr);
+        motion.addChild(saved, -1, nullptr);
+    }
+    if (motion.getNumChildren() != 0) state.addChild(motion, -1, nullptr);
     return state;
 }
 
@@ -843,6 +974,20 @@ bool Processor::restoreState(const juce::XmlElement& xml) {
         return false;
     std::unique_lock<std::recursive_mutex> lock(controlMutex);
     auto restored = juce::ValueTree::fromXml(xml);
+    std::array<FilterMotionSettings, 16> savedMotion{};
+    const auto motionTree = restored.getChildWithName("FilterMotion");
+    if (motionTree.isValid() && int(motionTree.getProperty("version", 0)) == 1) {
+        for (const auto& entry : motionTree) {
+            const auto index = int(entry.getProperty("index", 0));
+            if (!entry.hasType("Slot") || index <= 0 || size_t(index) >= savedMotion.size()) continue;
+            const auto fields = juce::StringArray::fromTokens(entry.getProperty("values").toString(), ",", {});
+            FilterMotionFields packed{};
+            if (fields.size() != int(packed.size())) continue;
+            for (size_t i = 0; i < packed.size(); ++i) packed[i] = fields[int(i)].getFloatValue();
+            savedMotion[size_t(index)] = unpackFilterMotion(packed);
+        }
+    }
+    if (motionTree.isValid()) restored.removeChild(motionTree, nullptr);
     ModulationState savedModulation;
     const auto mods = restored.getChildWithName("Modulation");
     if (mods.getNumChildren() > int(ModulationBackend::maxModulators + ModulationBackend::maxAssignments)) return false;
@@ -1177,6 +1322,7 @@ bool Processor::restoreState(const juce::XmlElement& xml) {
     for (size_t slot = 0; slot < fxMatches.size(); ++slot)
         fxMatches[slot].send(loadTrim(juce::String(fxVolumeMatchParameterId(slot)) + "TrimDb"));
     parameters.replaceState(restored);
+    for (size_t slot = 1; slot < savedMotion.size(); ++slot) writeFilterMotion(slot, savedMotion[slot]);
     advancedInitialized.store(initialized, std::memory_order_relaxed);
     // Pre-blend patches (including generated factory graphs) opt into a safe
     // insertion. A new save with the node deliberately removed stays as saved.
@@ -1288,6 +1434,7 @@ void Processor::resetParameters() {
         }
         masterMatch.send(volume_match::clear);
         for (auto& match : fxMatches) match.send(volume_match::clear);
+        for (size_t slot = 1; slot < filterMotionState.size(); ++slot) writeFilterMotion(slot, {});
         routingLayout = juce::ValueTree("RoutingLayout");
         juce::String error;
         setModulationState({}, error);
@@ -1422,7 +1569,13 @@ bool Processor::latencyDiffers(const ProcessingRequirements& request) const noex
 
 RoutingValidation Processor::applyProcessingGraph(const Graph& graph, const ProcessingRequirements& requirements) {
     const auto result = engine.requestGraph(graph, requirements.connectedVoices, requirements.independentVoices);
-    if (result) activeRequirements = requirements;
+    if (result) {
+        activeRequirements = requirements;
+        std::array<NodeType, 16> types{};
+        for (const auto& node : graph.nodes)
+            if (const int slot = routingFxSlot(node.id); slot > 0) types[size_t(slot)] = node.type;
+        for (size_t slot = 1; slot < types.size(); ++slot) filterMotionTypes[slot].store(types[slot], std::memory_order_relaxed);
+    }
     return result;
 }
 
@@ -1622,6 +1775,9 @@ bool Processor::setRoutingGraphLocked(const Graph& graph, juce::String& error, b
         juce::String ignored;
         setModulationState(retainedModulation, ignored);
     }
+    for (size_t slot = 1; slot < proposedOwners.size(); ++slot)
+        if (!proposedOwners[slot].identity.isEmpty() && proposedOwners[slot].identity != fxSlotOwners[slot].identity)
+            writeFilterMotion(slot, {});
     fxSlotOwners = std::move(proposedOwners);
     routingDraft = candidate;
     restartPending = defer;

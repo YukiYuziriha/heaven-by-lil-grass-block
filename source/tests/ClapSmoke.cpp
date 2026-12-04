@@ -1,4 +1,5 @@
 #include <clap/clap.h>
+#include "KeytrackHostFixture.h"
 
 #if defined(_WIN32)
  #define WIN32_LEAN_AND_MEAN
@@ -570,6 +571,88 @@ void loadXml(Instance& instance, const std::string& xml) {
            "CLAP fixture state load failed");
 }
 
+void checkMidiKeytrack(const clap_plugin_factory_t& factory) {
+    using namespace keytrackHost;
+    Instance probe(factory);
+    const auto& notes = probe.get<clap_plugin_note_ports_t>(CLAP_EXT_NOTE_PORTS);
+    clap_note_port_info_t port{};
+    expect(notes.count(probe.plugin, true) == 1 && notes.get(probe.plugin, 0, true, &port),
+           "CLAP note input port missing");
+    expect((port.supported_dialects & CLAP_NOTE_DIALECT_MIDI) != 0, "CLAP raw MIDI dialect not advertised");
+
+    for (const auto dialect : {CLAP_NOTE_DIALECT_MIDI, CLAP_NOTE_DIALECT_CLAP}) {
+        const bool native = dialect == CLAP_NOTE_DIALECT_CLAP;
+        if ((port.supported_dialects & dialect) == 0) {
+            std::cout << "CLAP native note events not advertised; testing the raw MIDI host contract only\n";
+            continue;
+        }
+        const char* label = native ? "CLAP native notes" : "CLAP raw MIDI";
+        verify(label, [&](bool envelope, int key) {
+            Instance instance(factory);
+            const auto* plug = instance.plugin;
+            expect(instance.get<clap_plugin_audio_ports_config_t>(CLAP_EXT_AUDIO_PORTS_CONFIG).select(plug, 0),
+                   "CLAP keytrack stereo/no-sidechain layout rejected");
+            loadXml(instance, preset(envelope));
+            std::array<std::array<float, frames>, 2> input{}, output{};
+            std::array<float*, 2> ip{input[0].data(), input[1].data()}, op{output[0].data(), output[1].data()};
+            clap_audio_buffer_t in{ip.data(), nullptr, 2, 0, 0}, out{op.data(), nullptr, 2, 0, 0};
+            const clap_event_header_t* event = nullptr;
+            const clap_input_events_t events{
+                &event,
+                [](const clap_input_events_t* self) -> uint32_t {
+                    return *static_cast<const clap_event_header_t**>(self->ctx) ? 1u : 0u;
+                },
+                [](const clap_input_events_t* self, uint32_t index) -> const clap_event_header_t* {
+                    return index == 0 ? *static_cast<const clap_event_header_t**>(self->ctx) : nullptr;
+                }};
+            Events unusedOutput;
+            clap_process_t process{};
+            process.audio_inputs = &in; process.audio_outputs = &out;
+            process.audio_inputs_count = process.audio_outputs_count = 1;
+            process.in_events = &events; process.out_events = &unusedOutput.output;
+            process.frames_count = frames;
+            std::array<double, 3> result{};
+            AudioThread audio(instance);
+            expect(plug->activate(plug, rate, 1, frames), "CLAP keytrack activation failed");
+            try {
+                audio.run([&] {
+                    expect(plug->start_processing(plug), "CLAP keytrack processing start failed");
+                    try {
+                        result = measure(key, [&](int start, int pitch, bool on) -> const auto& {
+                            fill(input, start);
+                            process.steady_time = start;
+                            clap_event_note_t note{};
+                            clap_event_midi_t midi{};
+                            event = nullptr;
+                            if (pitch != noNote && native) {
+                                note.header = {sizeof(note), eventOffset, CLAP_CORE_EVENT_SPACE_ID,
+                                               uint16_t(on ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF), 0};
+                                note.note_id = 1; note.port_index = 0; note.channel = 0;
+                                note.key = int16_t(pitch); note.velocity = on ? .8 : 0.;
+                                event = &note.header;
+                            } else if (pitch != noNote) {
+                                midi.header = {sizeof(midi), eventOffset, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, 0};
+                                midi.port_index = 0;
+                                midi.data[0] = uint8_t(on ? 0x90 : 0x80);
+                                midi.data[1] = uint8_t(pitch); midi.data[2] = uint8_t(on ? 100 : 0);
+                                event = &midi.header;
+                            }
+                            const auto status = plug->process(plug, &process);
+                            event = nullptr;
+                            expect(status != CLAP_PROCESS_ERROR, "CLAP keytrack process failed");
+                            return output[0];
+                        });
+                    } catch (...) { plug->stop_processing(plug); throw; }
+                    plug->stop_processing(plug);
+                });
+            } catch (...) { plug->deactivate(plug); throw; }
+            plug->deactivate(plug);
+            return result;
+        });
+        std::cout << label << ": keytracking and envelope audio checks passed\n";
+    }
+}
+
 void checkSpatialEqOffsets(const clap_plugin_factory_t& factory) {
     constexpr uint32_t block = 512, followup = 1024;
     constexpr uint32_t preroll = 4097; // Put the final sample's event on a DSP control tick.
@@ -899,8 +982,9 @@ int main(int argc, char** argv) {
     const bool restartOnly = argc == 3 && std::string_view(argv[2]) == "--restart-only";
     const bool offsetsOnly = argc == 3 && std::string_view(argv[2]) == "--spatial-eq-offsets";
     const bool controlsOnly = argc == 3 && std::string_view(argv[2]) == "--host-controls";
-    if (argc != 2 && !restartOnly && !offsetsOnly && !controlsOnly) {
-        std::cerr << "Usage: vocalstack_clap_smoke <plugin.clap> [--restart-only | --spatial-eq-offsets | --host-controls]\n";
+    const bool keytrackOnly = argc == 3 && std::string_view(argv[2]) == "--midi-keytrack";
+    if (argc != 2 && !restartOnly && !offsetsOnly && !controlsOnly && !keytrackOnly) {
+        std::cerr << "Usage: vocalstack_clap_smoke <plugin.clap> [--restart-only | --spatial-eq-offsets | --host-controls | --midi-keytrack]\n";
         return 2;
     }
     try {
@@ -914,6 +998,8 @@ int main(int argc, char** argv) {
                "CLAP descriptor version does not match the source release");
         std::cout << "CLAP version " << descriptor->version << " verified\n";
         if (controlsOnly) { checkHostControls(*factory); checkState(*factory); return 0; }
+        if (!restartOnly && !offsetsOnly) checkMidiKeytrack(*factory);
+        if (keytrackOnly) return 0;
         if (!restartOnly) checkSpatialEqOffsets(*factory);
         if (offsetsOnly) return 0;
         if (!restartOnly) {

@@ -30,6 +30,13 @@ public:
         juce::Colour colour;
         int slot = -1; // Optional stable automation identity; -1 uses display order.
         std::optional<float> measuredPosition{}; // Translate cached samples during a frequency edit.
+        struct Motion {
+            Samples responseDb{};
+            float position = 0.5f;
+            int validSamples = responseSize; // Do not extend the trace past Nyquist.
+            bool operator==(const Motion&) const = default;
+        };
+        std::optional<Motion> motion{}; // Measured separately; never used for editing or spectrum.
     };
 
     SpatialEqView();

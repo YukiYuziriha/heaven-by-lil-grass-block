@@ -1,9 +1,6 @@
 # HEAVEN: licenses, corresponding source and build provenance
 
-This notice covers the **HEAVEN by lil grass block 1.16.11** Multiband branch build.
-See [Getting Started](../docs/Getting-Started.md#multiband) for the complementary
-linear-phase crossover, live band spectra, and the 512-sample latency. `BUILD-PROVENANCE.json` records the build and exact binary and
-source-input hashes.
+This notice covers the **HEAVEN by lil grass block** filter keytracking and envelope branch preview. The binaries retain the base project version, **1.16.11**; they are not the published 1.16.11 release. `BUILD-PROVENANCE.json` records the build and exact binary and source-input hashes.
 
 These CLAP/VST3 binaries combine GPLv3-covered Vocal Stack/Vital code with JUCE
 8.0.12 under **AGPLv3**, using the combination permission in section 13 of both

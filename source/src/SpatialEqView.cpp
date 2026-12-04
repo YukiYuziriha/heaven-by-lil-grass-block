@@ -486,6 +486,7 @@ public:
         auto next = std::make_shared<std::vector<Band>>(bands);
         bool visualsChanged = next->size() != old.size();
         bool targetsChanged = visualsChanged;
+        bool motionChanged = visualsChanged;
         for (std::size_t i = 0; i < next->size(); ++i)
         {
             auto& band = (*next)[i];
@@ -495,6 +496,13 @@ public:
             if (band.measuredPosition) band.measuredPosition = unit(*band.measuredPosition, band.position);
             for (auto& db : band.responseDb)
                 db = finiteOr(db);
+            if (band.motion)
+            {
+                band.motion->position = unit(band.motion->position, band.position);
+                band.motion->validSamples = std::clamp(band.motion->validSamples, 0, columns);
+                for (auto& db : band.motion->responseDb)
+                    db = finiteOr(db);
+            }
 
             if (i < old.size())
             {
@@ -502,11 +510,12 @@ public:
                                   || band.responseDb != old[i].responseDb || band.slot != old[i].slot
                                   || band.measuredPosition != old[i].measuredPosition;
                 targetsChanged |= band.depth != old[i].depth || band.slot != old[i].slot;
+                motionChanged |= band.motion != old[i].motion;
             }
         }
 
 
-        if (!visualsChanged && !targetsChanged)
+        if (!visualsChanged && !targetsChanged && !motionChanged)
             return;
 
         std::vector<float> depths(next->size());
@@ -525,11 +534,9 @@ public:
         ui.bands = std::move(next);
 
 
-        if (visualsChanged)
-        {
-            ++ui.bandVersion;
-            requestFrame();
-        }
+        if (visualsChanged) ++ui.bandVersion;
+        if (motionChanged) ++ui.motionVersion;
+        if (visualsChanged || motionChanged) requestFrame();
         if (targetsChanged)
             updateDepthMotion();
     }
@@ -882,7 +889,7 @@ private:
         int selectedBand = -1;
         float spectrumSliceSpacing = defaultSpectrumSliceSpacing, displayScale = 1.0f;
         bool referenceStyle = false;
-        std::uint64_t bandVersion = 1, spectrumVersion = 1, paletteVersion = 1;
+        std::uint64_t bandVersion = 1, spectrumVersion = 1, paletteVersion = 1, motionVersion = 1;
 
         juce::Colour bandColour(std::size_t index) const
         {
@@ -1088,6 +1095,7 @@ private:
 
         grid.create(static_cast<GLuint>(pos), static_cast<GLuint>(colour));
         outlines.create(static_cast<GLuint>(pos), static_cast<GLuint>(colour));
+        motionOutlines.create(static_cast<GLuint>(pos), static_cast<GLuint>(colour));
         markers.create(static_cast<GLuint>(pos), static_cast<GLuint>(colour));
         relief.create(static_cast<GLuint>(pos), static_cast<GLuint>(colour));
         spectrum.create(static_cast<GLuint>(pos), static_cast<GLuint>(colour));
@@ -1097,7 +1105,7 @@ private:
         spectrumDeltaCrests.create(static_cast<GLuint>(pos), static_cast<GLuint>(colour));
         frontSpectrumDelta.create(static_cast<GLuint>(pos), static_cast<GLuint>(colour));
         glBindBuffer(GL_ARRAY_BUFFER, 0);
-        seenBand = seenSpectrum = seenPalette = 0;
+        seenBand = seenSpectrum = seenPalette = seenMotion = 0;
         seenReferenceStyle = false;
         seenOutlineSize = {};
     }
@@ -1106,6 +1114,7 @@ private:
     {
         grid.release();
         outlines.release();
+        motionOutlines.release();
         markers.release();
         spectrum.release();
         spectrumFront.release();
@@ -1145,8 +1154,10 @@ private:
             buildGrid();
         const juce::Point<float> screen{float(viewport[2]) / frame.displayScale, float(viewport[3]) / frame.displayScale};
         const auto matrix = frame.camera.matrix(screen);
-        if (bandsChanged || paletteChanged || seenSelectedBand != frame.selectedBand
-            || matrix != seenOutlineMatrix || screen != seenOutlineSize)
+        const bool projectionChanged = matrix != seenOutlineMatrix || screen != seenOutlineSize;
+        if (bandsChanged || paletteChanged || seenMotion != frame.motionVersion || projectionChanged)
+            buildMotionOutlines({screen, matrix});
+        if (bandsChanged || paletteChanged || seenSelectedBand != frame.selectedBand || projectionChanged)
         {
             buildOutlines({screen, matrix});
             seenOutlineMatrix = matrix;
@@ -1166,6 +1177,7 @@ private:
         seenView = frame.camera.view;
         seenReferenceStyle = frame.referenceStyle;
         seenBand = frame.bandVersion;
+        seenMotion = frame.motionVersion;
         seenSelectedBand = frame.selectedBand;
         seenSpectrum = frame.spectrumVersion;
         seenPalette = frame.paletteVersion;
@@ -1235,6 +1247,12 @@ private:
             drawDeltaFill(frontSpectrumDelta);
             drawScreenMesh(outlines);
             spectrumFront.draw(GL_LINE_STRIP);
+        }
+        if (motionOutlines.count != 0)
+        {
+            // Read-only traces must remain visible over the translucent relief.
+            glClear(GL_DEPTH_BUFFER_BIT);
+            drawScreenMesh(motionOutlines);
         }
         // Markers are UI handles: ignore scene depth but preserve depth between handles.
         if (markers.count != 0)
@@ -1315,6 +1333,46 @@ private:
         }
         line({ -halfWidth, 0.0f, halfDepth }, { halfWidth, 0.0f, halfDepth }, border);
         grid.upload(scratch, GL_STATIC_DRAW);
+    }
+
+    void buildMotionOutlines(const PlotProjection& projection)
+    {
+        scratch.clear();
+        const bool top = frame.camera.view == CameraView::top;
+        const auto white = Vec3{1.0f, 1.0f, 1.0f};
+        for (std::size_t b = 0; b < frame.bands->size(); ++b)
+        {
+            const auto& motion = (*frame.bands)[b].motion;
+            if (!motion || motion->validSamples < 2) continue;
+            const auto z = worldZ(frame.depths[b]);
+            const auto ink = mix(rgb(frame.bandColour(b)), white, .65f);
+            const auto projected = [&](float position, float db) -> Vec3 {
+                const Vec3 point{worldX(position), responseY(db), z};
+                const auto xy = projection.project(point);
+                return {xy.x, xy.y, projection.depth(point)};
+            };
+            if (top)
+            {
+                // Top looks down the gain axis: show the measured centre, not a second flat line.
+                const auto index = std::clamp(motion->position * (columns - 1), 0.f, float(motion->validSamples - 1));
+                const auto i = std::min(static_cast<int>(index), motion->validSamples - 2);
+                const auto centre = projected(motion->position, std::lerp(motion->responseDb[i], motion->responseDb[i + 1], index - i));
+                constexpr float radius = 3.f;
+                appendQuad(scratch, centre + Vec3{0, -radius, 0}, centre + Vec3{radius, 0, 0},
+                           centre + Vec3{0, radius, 0}, centre + Vec3{-radius, 0, 0}, ink);
+            }
+            else
+            {
+                appendResponseTrace(scratch, [&](int i) { return projected(sampleX(i), motion->responseDb[i]); },
+                                    motion->validSamples, ink, [](int) { return 1.0f; }, .60f);
+            }
+        }
+        for (auto& vertex : scratch)
+        {
+            vertex.point.x = 2.0f * vertex.point.x / projection.size.x - 1.0f;
+            vertex.point.y = 1.0f - 2.0f * vertex.point.y / projection.size.y;
+        }
+        motionOutlines.upload(scratch);
     }
 
     void buildOutlines(const PlotProjection& projection)
@@ -1816,7 +1874,8 @@ private:
     juce::Point<float> seenOutlineSize;
     std::vector<GLuint> deltaIndices;
     Mesh grid, outlines, spectrum, spectrumFront, spectrumDeltas, spectrumDeltaCrests, relief, markers;
-    Mesh frontSpectrumDelta;
+    Mesh frontSpectrumDelta, motionOutlines;
+    std::uint64_t seenMotion = 0;
     std::vector<Vertex> markerVertices, deltaCrestVertices, deltaCrestRun;
     std::vector<std::size_t> reliefOrder;
     std::vector<float> reliefSamples;
