@@ -94,18 +94,17 @@ class FilterMotionPanel final : public juce::Component, private juce::Timer {
             g.setFont(typography::fit(themeFont(*this, typography::caption), getButtonText(), label));
             g.drawText(getButtonText(), label, Justification::centredLeft);
 
-            constexpr float radius = 4.f;
             g.setColour(p.inset);
-            g.fillRoundedRectangle(track, radius);
+            g.fillRect(track);
             g.setColour(hover && isEnabled() ? p.secondary : p.border);
-            g.drawRoundedRectangle(track.reduced(.5f), radius, 1.f);
+            g.drawRect(track.toNearestInt());
             auto off = track.reduced(2.f);
             auto on = off.removeFromRight(off.getWidth() * .5f);
             const bool enabled = getToggleState();
             auto fill = enabled ? p.accent : p.border;
             if (down && isEnabled()) fill = fill.brighter(.16f);
             g.setColour(fill);
-            g.fillRoundedRectangle(enabled ? on : off, radius - 1.f);
+            g.fillRect(enabled ? on : off);
             const auto drawState = [&](Rectangle<float> side, const char* text, bool active) {
                 const auto bounds = side.toNearestInt();
                 g.setColour(active ? fill.contrasting() : p.muted);
@@ -130,7 +129,7 @@ class FilterMotionPanel final : public juce::Component, private juce::Timer {
                 const auto fill = down ? palette.accent.brighter(.16f) : palette.accent;
                 if (selected || hover) {
                     g.setColour(selected ? fill : palette.border.withAlpha(.5f));
-                    g.fillRoundedRectangle(area.reduced(1).toFloat(), 3.f);
+                    g.fillRect(area.reduced(1));
                 }
                 const auto label = area.reduced(4, 1);
                 g.setColour(selected ? fill.contrasting() : palette.text);
@@ -158,11 +157,11 @@ class FilterMotionPanel final : public juce::Component, private juce::Timer {
             audio.setBounds(area);
         }
         void paint(juce::Graphics& g) override {
-            const auto frame = getLocalBounds().toFloat().reduced(.5f);
+            const auto frame = getLocalBounds();
             g.setColour(palette.inset);
-            g.fillRoundedRectangle(frame, 4.f);
+            g.fillRect(frame);
             g.setColour(palette.border);
-            g.drawRoundedRectangle(frame, 4.f, 1.f);
+            g.drawRect(frame);
         }
         Segment midi, audio;
     private:
