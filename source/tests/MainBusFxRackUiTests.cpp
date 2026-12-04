@@ -1374,6 +1374,71 @@ void filterMotionScreenshots(const juce::File& output) {
     parameters.check();
     expect(processorRouting::encode(owner.getRoutingGraph(), "Graph").toXmlString() == routingBefore,
            "filter motion interactions do not publish routing topology");
+    // Prove the editor follows incoming MIDI, not a moving envelope, spectrum, or audio pitch detector.
+    rack.removeFromDesktop();
+    rack.setSize(904, 792);
+    rack.getProperties().set(vocalstackThemeProperty, int(Theme::neon));
+    owner.setSkin(int(Theme::neon));
+    rack.setNeon(true);
+    guiTestDisplay::attach(rack);
+    for (const auto& fixture : fixtures) {
+        FilterMotionSettings midiOnly;
+        midiOnly.keytrack = midiOnly.track.enabled = true;
+        owner.setFilterMotion(fixture.slot, midiOnly);
+        if (fixture.type == NodeType::equalizer) {
+            set(owner, "fx" + juce::String(int(fixture.slot)) + "EqBand1On", 1.f);
+            set(owner, "fx" + juce::String(int(fixture.slot)) + "EqBand1Frequency", 650.f);
+            set(owner, "fx" + juce::String(int(fixture.slot)) + "EqBand1Gain", 12.f);
+        }
+        auto& card = *selectRackNode(rack, fixture.id);
+        auto* effect = find(card, "mainBusFxFullPanel");
+        auto* plot = effect ? responseGraph(*effect, fixture.type) : nullptr;
+        expect(plot && plot->isShowing(), "MIDI curve proof shows the original plot");
+        auto* body = viewportIn(card);
+        expect(body != nullptr, "MIDI curve proof has a scrollable rack body");
+        body->setViewPosition(0, 0);
+        const auto plotArea = rack.getLocalArea(plot, plot->getLocalBounds());
+        juce::Image first;
+        float firstShift = 0.f;
+        for (const int note : {48, 72}) {
+            midi.clear();
+            midi.addEvent(juce::MidiMessage::allNotesOff(1), 0);
+            midi.addEvent(juce::MidiMessage::noteOn(1, note, juce::uint8(100)), 1);
+            for (int block = 0; block < 30; ++block) {
+                audio.clear();
+                owner.processBlock(audio, midi);
+                midi.clear();
+                pump();
+            }
+            expect(owner.getFilterMotionMidiNote() == note, "the plug-in read the incoming MIDI note number");
+            const float shift = owner.getFilterMotionOffsets(fixture.slot)[fixture.type == NodeType::spatialEq ? 1 : 0];
+            if (note == 48) firstShift = shift;
+            else expect(std::abs(shift - firstShift - 24.f) < .02f, "at 100% keytrack, two MIDI octaves move the target by 24 semitones");
+           #if JUCE_WINDOWS
+            auto* tone = fixture.type == NodeType::spatialEq ? dynamic_cast<ToneEffectPanel*>(effect) : nullptr;
+            if (tone) tone->setRoutingDragPreview(true);
+           #endif
+            const auto response = rack.createComponentSnapshot(plotArea);
+            writeSnapshot(rack, output, "midi-" + juce::String(fixture.name) + "-" + juce::String(note));
+           #if JUCE_WINDOWS
+            if (tone) tone->setRoutingDragPreview(false);
+           #endif
+            expect(response.isValid(), "capture the displayed response");
+            if (note == 48) first = response;
+            else {
+                int changed = 0;
+                for (int y = 0; y < response.getHeight(); ++y)
+                    for (int x = 0; x < response.getWidth(); ++x) {
+                        const auto a = first.getPixelAt(x, y), b = response.getPixelAt(x, y);
+                        if (std::abs(a.getRed() - b.getRed()) + std::abs(a.getGreen() - b.getGreen())
+                                + std::abs(a.getBlue() - b.getBlue()) > 60) ++changed;
+                    }
+                expect(changed > 100, (juce::String(fixture.name) + " response pixels follow the MIDI pitch").toRawUTF8());
+                std::cout << "MIDI " << fixture.name << ": note 48 to 72 shifted +24 st; "
+                          << changed << " response pixels changed\n";
+            }
+        }
+    }
     std::cout << "Filter motion rack UI passed; PNGs: " << output.getFullPathName() << '\n';
 }
 
