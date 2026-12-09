@@ -2,6 +2,10 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
+#include <functional>
+#include <type_traits>
+#include <memory>
+#include <vector>
 #include <cmath>
 #include "VisualTheme.h"
 #include "AlignSession.h"
@@ -109,15 +113,197 @@ public:
         mix.setValue(double(session->getMix()) * 100.0, juce::dontSendNotification);
         ab.setToggleState(session->getUseAligned(), juce::dontSendNotification);
         ab.setButtonText(session->getUseAligned() ? "A/B Aligned" : "A/B Original");
-        import.setEnabled(false);
-        exportWav.setEnabled(false);
-        reset.setEnabled(false);
-        for (auto& k : knobs) { k.setEnabled(false); k.setTooltip("Not in the first version: the engine runs the original VoxSync default preset"); }
-        import.setTooltip("Not in the first version");
-        exportWav.setTooltip("Not in the first version");
-        reset.setTooltip("Not in the first version");
+        for (auto* b : {&import, &exportWav}) b->setVisible(false);
+        for (auto& k : knobs) k.setVisible(false);
+        reset.setButtonText("Reset");
+        reset.setTooltip("Back to the Default Tightest Timing preset");
+        reset.onClick = [this] { session->setSettings(heaven::align::Settings{}); loadControls(); };
+        buildSettingsControls();
         startTimerHz(10);
         refresh();
+    }
+
+    // ---- real settings controls (same fields as the original's Time / Pitch / Level / Detection tabs) ----
+    using AS = heaven::align::Settings;
+    struct KnobCtl { int tab = 0; const char* name = ""; std::function<double(const AS&)> get; std::function<void(AS&, double)> set; juce::Slider s; };
+    struct ToggleCtl { int tab = 0; bool AS::* field = nullptr; juce::ToggleButton b; };
+    struct RangeCtl { const char* name = ""; heaven::align::PitchRange AS::* field = nullptr; juce::ComboBox box; };
+
+    void buildSettingsControls() {
+        const auto keyOff = [](auto& c) { c.setWantsKeyboardFocus(false); c.setMouseClickGrabsKeyboardFocus(false); };
+        const auto addKnob = [&](int tab, const char* name, auto field, double lo, double hi, double step, double scale, const char* unit, const char* tip) {
+            auto k = std::make_unique<KnobCtl>();
+            k->tab = tab;
+            k->name = name;
+            k->get = [field, scale](const AS& a) { return double(a.*field) * scale; };
+            k->set = [field, scale](AS& a, double v) { using T = std::decay_t<decltype(a.*field)>; a.*field = T(v / scale); };
+            auto& sl = k->s;
+            sl.setName(name);
+            sl.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+            sl.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 86, 22);
+            sl.setRange(lo, hi, step);
+            sl.setScrollWheelEnabled(false);
+            sl.setTooltip(tip);
+            keyOff(sl);
+            const juce::String u(unit);
+            const int dec = step < 0.5 ? 1 : 0;
+            sl.textFromValueFunction = [u, dec](double v) { return juce::String(v, dec) + u; };
+            sl.setDoubleClickReturnValue(true, k->get(AS{}));
+            auto* raw = k.get();
+            sl.onValueChange = [this, raw] {
+                if (loading) return;
+                auto cfg = session->settings();
+                raw->set(cfg, raw->s.getValue());
+                session->setSettings(cfg);
+                syncPreset();
+            };
+            addAndMakeVisible(sl);
+            sl.updateText();
+            ctlKnobs.push_back(std::move(k));
+        };
+        const auto addToggle = [&](int tab, const char* name, bool AS::* f, const char* tip) {
+            auto t = std::make_unique<ToggleCtl>();
+            t->tab = tab;
+            t->field = f;
+            t->b.setButtonText(name);
+            t->b.setTooltip(tip);
+            keyOff(t->b);
+            auto* raw = t.get();
+            t->b.onClick = [this, raw] {
+                if (loading) return;
+                auto cfg = session->settings();
+                cfg.*(raw->field) = raw->b.getToggleState();
+                session->setSettings(cfg);
+                syncPreset();
+            };
+            addAndMakeVisible(t->b);
+            ctlToggles.push_back(std::move(t));
+        };
+        // Time
+        addToggle(0, "Align timing", &AS::timeAlign, "Turn timing alignment on or off");
+        addKnob(0, "Tightness", &AS::tightnessAlignment, 0, 100, 1, 1, "", "0 = tightest match to the guide; higher = looser, more natural timing");
+        addKnob(0, "Max shift", &AS::maxTimeShiftSeconds, 0.1, 10, 0.1, 1, " s", "Largest distance a word may move");
+        addKnob(0, "Transient sens", &AS::sensitivityTransients, 0, 100, 1, 1, "", "Higher finds more attacks (used by Protect transients)");
+        addToggle(0, "Gap Absorb", &AS::smartAlign, "Lets gaps absorb timing changes instead of stretching sung words");
+        addToggle(0, "Fewer edits", &AS::fewerEdits, "Smoother result with fewer small timing corrections");
+        addToggle(0, "Protect transients", &AS::protectTransients, "Keep the start of consonants and attacks un-stretched");
+        addToggle(0, "Use pitch in alignment", &AS::usePitchInAlignment, "Also match the sung pitch when finding the timing");
+        // Pitch
+        addToggle(1, "Match pitch", &AS::pitchEdit, "Move the dub's notes towards the guide's notes");
+        addKnob(1, "Strength", &AS::strengthPitch, 0, 100, 1, 1, " %", "How far the dub moves towards the guide's pitch");
+        addKnob(1, "Tightness", &AS::tightnessPitch, 0, 10, 0.1, 1, "", "Higher follows the guide's pitch more quickly");
+        addKnob(1, "Variation", &AS::variation, 0, 100, 1, 1, " %", "How much of the guide's vibrato and slides to copy");
+        addKnob(1, "Offset", &AS::offsetPitch, -1200, 1200, 1, 1, " ct", "Shift the target pitch (100 cents = 1 semitone)");
+        addKnob(1, "Formant shift", &AS::formantShift, -12, 12, 0.1, 1, " st", "Make the voice sound bigger (-) or smaller (+)");
+        addToggle(1, "Keep formants", &AS::formantsEditing, "Keep the voice's character when its pitch changes");
+        // Level
+        addToggle(2, "Match level", &AS::levelEdit, "Make the dub get louder and softer along with the guide");
+        addKnob(2, "Strength", &AS::strengthLevel, 0, 100, 1, 1, " %", "How closely the dub's loudness follows the guide");
+        addKnob(2, "Smoothing", &AS::tightnessLevel, 0, 100, 1, 1, "", "Higher ignores small loudness changes");
+        addKnob(2, "Gain offset", &AS::levelGainOffset, -24, 24, 0.1, 1, " dB", "Extra gain on the result");
+        addKnob(2, "Attack", &AS::attackLevel, 1, 200, 1, 1000, " ms", "How fast loudness rises are followed");
+        addKnob(2, "Release", &AS::decayLevel, 1, 500, 1, 1000, " ms", "How fast loudness drops are followed");
+        addToggle(2, "Keep dub's average level", &AS::useDubForAverageLevel, "Keep the dub's overall loudness instead of the guide's");
+        addToggle(2, "Soft limiter", &AS::softLimiting, "Gently limit peaks above 0.9");
+        // Detect
+        addKnob(3, "Render quality", &AS::renderQuality, 1, 20, 1, 1, "", "Higher searches more candidates when joining audio");
+        for (auto [name, field] : {std::pair<const char*, heaven::align::PitchRange AS::*>{"Dub voice", &AS::dubRange}, {"Guide voice", &AS::guideRange}}) {
+            auto rc = std::make_unique<RangeCtl>();
+            rc->name = name;
+            rc->field = field;
+            for (int i = 0; i < 3; ++i) {
+                const auto hz = heaven::align::rangeHz(heaven::align::PitchRange(i));
+                rc->box.addItem(juce::String(i == 0 ? "Normal voice" : i == 1 ? "High voice" : "Low voice") + "  ("
+                    + juce::String(int(hz.first)) + "-" + juce::String(int(hz.second)) + " Hz)", i + 1);
+            }
+            keyOff(rc->box);
+            rc->box.setTooltip("Pitch range used to track this voice");
+            auto* raw = rc.get();
+            rc->box.onChange = [this, raw] {
+                if (loading) return;
+                auto cfg = session->settings();
+                cfg.*(raw->field) = heaven::align::PitchRange(raw->box.getSelectedId() - 1);
+                session->setSettings(cfg);
+                syncPreset();
+            };
+            addAndMakeVisible(rc->box);
+            ctlRanges.push_back(std::move(rc));
+        }
+        // presets + tabs
+        presets = heaven::align::factoryPresets();
+        for (size_t i = 0; i < presets.size(); ++i)
+            presetBox.addItem((juce::String(presets[i].folder).isEmpty() ? juce::String() : juce::String(presets[i].folder) + " / ") + presets[i].name, int(i) + 1);
+        presetBox.addItem("Custom", 1000);
+        keyOff(presetBox);
+        presetBox.setTooltip("Factory presets from the original");
+        presetBox.onChange = [this] {
+            const int id = presetBox.getSelectedId();
+            if (id >= 1 && size_t(id) <= presets.size()) { session->setSettings(presets[size_t(id) - 1].settings); loadControls(); }
+        };
+        addAndMakeVisible(presetBox);
+        const std::array<const char*, 4> tabNames{"Time", "Pitch", "Level", "Detect"};
+        for (size_t i = 0; i < tabBtn.size(); ++i) {
+            auto& b = tabBtn[i];
+            b.setButtonText(tabNames[i]);
+            b.setClickingTogglesState(true);
+            b.setRadioGroupId(4242);
+            keyOff(b);
+            b.onClick = [this, i] { for (size_t q = 0; q < tabBtn.size(); ++q) tabBtn[q].setToggleState(q == i, juce::dontSendNotification); settingsTab = int(i); layoutSession(); repaint(); };
+            addAndMakeVisible(b);
+        }
+        tabBtn[0].setToggleState(true, juce::dontSendNotification);
+        loadControls();
+    }
+
+    void loadControls() {
+        const juce::ScopedValueSetter<bool> guard(loading, true);
+        const auto cfg = session->settings();
+        for (auto& k : ctlKnobs) { k->s.setValue(k->get(cfg), juce::dontSendNotification); k->s.updateText(); }
+        for (auto& t : ctlToggles) t->b.setToggleState(cfg.*(t->field), juce::dontSendNotification);
+        for (auto& r : ctlRanges) r->box.setSelectedId(int(cfg.*(r->field)) + 1, juce::dontSendNotification);
+        lastSettings = cfg;
+        syncPreset();
+    }
+
+    void syncPreset() {
+        const auto cfg = session->settings();
+        int id = 1000;
+        for (size_t i = 0; i < presets.size(); ++i) if (presets[i].settings == cfg) { id = int(i) + 1; break; }
+        presetBox.setSelectedId(id, juce::dontSendNotification);
+    }
+
+    void layoutSession() {
+        if (!session) return;
+        const auto& c = controlsR;
+        const int x0 = c.getX() + 14, w = c.getWidth() - 28;
+        mix.setBounds(x0, c.getY() + 32, w, 24);
+        presetBox.setBounds(x0, c.getY() + 64, w, 24);
+        const int tw = w / 4;
+        for (size_t i = 0; i < tabBtn.size(); ++i) tabBtn[i].setBounds(x0 + int(i) * tw, c.getY() + 96, tw - 4, 26);
+        int row = 0, col = 0;
+        const int top = c.getY() + 150;
+        for (auto& k : ctlKnobs) {
+            const bool on = k->tab == settingsTab;
+            k->s.setVisible(on);
+            if (!on) continue;
+            k->s.setBounds(x0 + col * ((w - 90) / 2), top + row * 124, 90, 100);
+            if (++col == 3) { col = 0; ++row; }
+        }
+        int y = top + (col == 0 ? row : row + 1) * 124;
+        for (auto& t : ctlToggles) {
+            const bool on = t->tab == settingsTab;
+            t->b.setVisible(on);
+            if (on) { t->b.setBounds(x0, y, w, 26); y += 28; }
+        }
+        int ry = c.getY() + 150 + 14;
+        for (auto& r : ctlRanges) {
+            r->box.setVisible(settingsTab == 3);
+            if (settingsTab == 3) { r->box.setBounds(x0, ry + 140, w, 26); ry += 56; }
+        }
+        for (auto& k : knobs) k.setVisible(false);
+        rerun.setBounds(x0, c.getBottom() - 38, 100, 28);
+        reset.setBounds(x0 + 108, c.getBottom() - 38, 100, 28);
+        exportWav.setVisible(false);
     }
 
     void refresh() {
@@ -146,6 +332,7 @@ public:
             stats = {{{"Mean shift", "-"}, {"Max shift", "-"}, {"Voiced frames", "-"}, {"Latency added", "0 samples"}}};
             warp.clear();
         }
+        if (!(session->settings() == lastSettings)) loadControls();
         hint = st == S::State::armed ? "Press play: capture starts with the transport." :
                st == S::State::capturing ? "Capturing... stop the transport or press Stop." :
                st == S::State::empty ? "Route the guide to this plugin's sidechain, arm Capture, then play the section." :
@@ -288,6 +475,7 @@ public:
                 place(exportWav, controlsR.getX() + 106, controlsR.getBottom() - 38, 88, 28);
                 place(reset, controlsR.getX() + 198, controlsR.getBottom() - 38, 88, 28);
             }
+            layoutSession();
             return;
         }
         hideAll();
@@ -343,6 +531,13 @@ private:
     void drawKnobNames(juce::Graphics& g, const ThemePalette& p, int) const {
         g.setColour(p.text);
         g.setFont(themeFont(*this, 12.f, juce::Font::bold));
+        for (const auto& k : ctlKnobs)
+            if (k->s.isVisible()) g.drawText(k->name, k->s.getX() - 6, k->s.getY() - 18, k->s.getWidth() + 12, 16,
+                                             juce::Justification::centred, false);
+        g.setFont(themeFont(*this, 11.f));
+        for (const auto& r : ctlRanges)
+            if (r->box.isVisible()) g.drawText(r->name, r->box.getX(), r->box.getY() - 17, r->box.getWidth(), 16,
+                                               juce::Justification::centredLeft, false);
         for (const auto& k : knobs)
             if (k.isVisible()) g.drawText(k.getName(), k.getX() - 6, k.getY() - 20, k.getWidth() + 12, 18,
                                           juce::Justification::centred, false);
@@ -429,6 +624,15 @@ private:
 
     Layout layout;
     heaven::align::Session* session = nullptr;
+    std::vector<std::unique_ptr<KnobCtl>> ctlKnobs;
+    std::vector<std::unique_ptr<ToggleCtl>> ctlToggles;
+    std::vector<std::unique_ptr<RangeCtl>> ctlRanges;
+    std::vector<heaven::align::Preset> presets;
+    juce::ComboBox presetBox;
+    std::array<juce::TextButton, 4> tabBtn;
+    int settingsTab = 0;
+    bool loading = false;
+    heaven::align::Settings lastSettings;
     juce::String takeText = "no take", statusText = "EMPTY", hint;
     std::array<std::pair<juce::String, juce::String>, 4> stats{{{"Mean shift", "-"}, {"Max shift", "-"}, {"Voiced frames", "-"}, {"Latency added", "0 samples"}}};
     std::vector<float> warp;

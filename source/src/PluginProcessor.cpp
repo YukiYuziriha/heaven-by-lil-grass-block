@@ -900,12 +900,49 @@ bool Processor::remoteControlsPageFill(uint32_t index, juce::String& section, ui
     return true;
 }
 
-juce::ValueTree Processor::copyState() {
+namespace {
+// Align takes are saved raw (gzip + base64) so a reloaded project re-aligns to exactly the same output.
+juce::String encodeAlignSamples(const std::vector<float>& samples) {
+    juce::MemoryOutputStream raw;
+    {
+        juce::GZIPCompressorOutputStream gz(raw, 6);
+        gz.write(samples.data(), samples.size() * sizeof(float));
+    }
+    return juce::Base64::toBase64(raw.getData(), raw.getDataSize());
+}
+bool decodeAlignSamples(const juce::String& text, std::vector<float>& out) {
+    juce::MemoryOutputStream bytes;
+    if (!juce::Base64::convertFromBase64(bytes, text)) return false;
+    juce::MemoryInputStream in(bytes.getData(), bytes.getDataSize(), false);
+    juce::GZIPDecompressorInputStream gz(&in, false);
+    juce::MemoryBlock block;
+    gz.readIntoMemoryBlock(block);
+    out.resize(block.getSize() / sizeof(float));
+    std::memcpy(out.data(), block.getData(), out.size() * sizeof(float));
+    return !out.empty();
+}
+} // namespace
+
+juce::ValueTree Processor::copyState(bool withAlignTake) {
     const std::lock_guard<std::recursive_mutex> lock(controlMutex);
     auto state = parameters.copyState();
     state.setProperty("skin", getSkin(), nullptr);
     state.setProperty("alignMix", align.getMix(), nullptr);
     state.setProperty("alignAligned", align.getUseAligned(), nullptr);
+    state.setProperty("alignSettings", juce::String(heaven::align::settingsToSpec(align.settings())), nullptr);
+    {
+        std::vector<float> dub, guide;
+        int64_t start = 0;
+        unsigned rate = 0;
+        if (withAlignTake && align.exportCapture(dub, guide, start, rate)) {
+            juce::ValueTree take("AlignTake");
+            take.setProperty("start", juce::String(start), nullptr);
+            take.setProperty("rate", int(rate), nullptr);
+            take.setProperty("dub", encodeAlignSamples(dub), nullptr);
+            take.setProperty("guide", encodeAlignSamples(guide), nullptr);
+            state.addChild(take, -1, nullptr);
+        }
+    }
     state.setProperty("motionPercent", getMotionPercent(), nullptr);
     state.setProperty(themeProperty, isFlash(), nullptr);
     state.setProperty("advancedVisible", isAdvancedVisible(), nullptr);
@@ -1324,6 +1361,16 @@ bool Processor::restoreState(const juce::XmlElement& xml) {
         static_cast<bool>(restored.getProperty(themeProperty, false)) ? 1 : 0)), 0, 3), std::memory_order_relaxed);
     align.setMix(std::clamp(float(double(restored.getProperty("alignMix", 1.0))), 0.f, 1.f));
     align.setUseAligned(bool(restored.getProperty("alignAligned", true)));
+    align.setSettings(heaven::align::settingsFromSpec(restored.getProperty("alignSettings", {}).toString().toStdString()));
+    {
+        const auto take = restored.getChildWithName("AlignTake");
+        if (take.isValid()) {
+            std::vector<float> dub, guide;
+            if (decodeAlignSamples(take.getProperty("dub").toString(), dub) && decodeAlignSamples(take.getProperty("guide").toString(), guide))
+                align.restoreCapture(dub, guide, take.getProperty("start").toString().getLargeIntValue(), unsigned(int(take.getProperty("rate", 48000))));
+            restored.removeChild(take, nullptr);
+        }
+    }
     const double motion = double(restored.getProperty("motionPercent", defaultMotionPercent));
     motionPercent.store(std::isfinite(motion) ? std::clamp(motion, 0.0, 100.0) : defaultMotionPercent, std::memory_order_relaxed);
     advancedVisible.store(static_cast<bool>(restored.getProperty("advancedVisible", false)), std::memory_order_relaxed);
@@ -1372,7 +1419,7 @@ void Processor::setStateInformation(const void* data, int size) {
 }
 
 juce::String Processor::settingsText() {
-    return copyState().createXml()->toString();
+    return copyState(false).createXml()->toString();
 }
 
 bool Processor::pasteSettings(const juce::String& text) {

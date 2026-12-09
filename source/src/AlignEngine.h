@@ -10,7 +10,10 @@
 #include <complex>
 #include <cstdint>
 #include <limits>
+#include <cstdio>
 #include <cstring>
+#include <sstream>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -51,7 +54,7 @@ struct Settings
     bool useDubForAverageLevel = false;
     unsigned renderQuality = 10;
     bool softLimiting = true;
-    bool operator==(const Settings& o) const { return std::memcmp(this, &o, sizeof(Settings)) == 0; }
+    bool operator==(const Settings& o) const;
 };
 
 struct Analysis
@@ -679,5 +682,79 @@ inline bool process(const std::vector<float>& guide, const std::vector<float>& d
                 v = std::copysign(1.0f, v) * (0.9f + 0.1f * std::tanh((a - 0.9f) / 0.1f));
         }
     return true;
+}
+// ---- settings text form (project state) and the factory presets ----
+inline std::string settingsToSpec(const Settings& s)
+{
+    char b[1024];
+    std::snprintf(b, sizeof b,
+        "time_align=%d tight_align=%.9g smart=%d fewer=%d pitch_in_align=%d protect=%d sens=%.9g maxshift=%.9g dub_range=%d guide_range=%d "
+        "pitch_edit=%d tight_pitch=%.9g strength_pitch=%.9g offset_pitch=%.9g variation=%.9g filter=%u formants=%d formant_shift=%.9g "
+        "level_edit=%d tight_level=%.9g gain_offset=%.9g attack=%.9g decay=%.9g strength_level=%.9g dub_avg=%d quality=%u limiter=%d",
+        s.timeAlign, s.tightnessAlignment, s.smartAlign, s.fewerEdits, s.usePitchInAlignment, s.protectTransients,
+        s.sensitivityTransients, s.maxTimeShiftSeconds, (int) s.dubRange, (int) s.guideRange, s.pitchEdit, s.tightnessPitch,
+        s.strengthPitch, s.offsetPitch, s.variation, s.filterLength, s.formantsEditing, s.formantShift, s.levelEdit,
+        s.tightnessLevel, s.levelGainOffset, s.attackLevel, s.decayLevel, s.strengthLevel, s.useDubForAverageLevel,
+        s.renderQuality, s.softLimiting);
+    return b;
+}
+
+inline Settings settingsFromSpec(const std::string& spec)
+{
+    Settings s;
+    auto rng = [](float v) { return v == 1 ? PitchRange::high : v == 2 ? PitchRange::low : PitchRange::normal; };
+    std::istringstream in(spec);
+    std::string kv;
+    while (in >> kv)
+    {
+        const auto eq = kv.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string k = kv.substr(0, eq);
+        float f = 0.0f;
+        try { f = std::stof(kv.substr(eq + 1)); } catch (...) { continue; }
+        const bool b = f != 0.0f;
+        if (k == "time_align") s.timeAlign = b; else if (k == "tight_align") s.tightnessAlignment = f;
+        else if (k == "smart") s.smartAlign = b; else if (k == "fewer") s.fewerEdits = b;
+        else if (k == "pitch_in_align") s.usePitchInAlignment = b; else if (k == "protect") s.protectTransients = b;
+        else if (k == "sens") s.sensitivityTransients = f; else if (k == "maxshift") s.maxTimeShiftSeconds = f;
+        else if (k == "dub_range") s.dubRange = rng(f); else if (k == "guide_range") s.guideRange = rng(f);
+        else if (k == "pitch_edit") s.pitchEdit = b; else if (k == "tight_pitch") s.tightnessPitch = f;
+        else if (k == "strength_pitch") s.strengthPitch = f; else if (k == "offset_pitch") s.offsetPitch = f;
+        else if (k == "variation") s.variation = f; else if (k == "filter") s.filterLength = (unsigned) f;
+        else if (k == "formants") s.formantsEditing = b; else if (k == "formant_shift") s.formantShift = f;
+        else if (k == "level_edit") s.levelEdit = b; else if (k == "tight_level") s.tightnessLevel = f;
+        else if (k == "gain_offset") s.levelGainOffset = f; else if (k == "attack") s.attackLevel = f;
+        else if (k == "decay") s.decayLevel = f; else if (k == "strength_level") s.strengthLevel = f;
+        else if (k == "dub_avg") s.useDubForAverageLevel = b; else if (k == "quality") s.renderQuality = (unsigned) f;
+        else if (k == "limiter") s.softLimiting = b;
+    }
+    return s;
+}
+
+inline bool Settings::operator==(const Settings& o) const { return settingsToSpec(*this) == settingsToSpec(o); }
+
+struct Preset { const char* folder; const char* name; Settings settings; };
+
+inline std::vector<Preset> factoryPresets()
+{
+    auto mk = [](float tight, bool fewer, bool smart, PitchRange r) {
+        Settings s;
+        s.tightnessAlignment = tight; s.fewerEdits = fewer; s.smartAlign = smart; s.dubRange = r;
+        return s;
+    };
+    const float loose = 33.333336f;
+    std::vector<Preset> v{
+        {"", "Default Tightest Timing", mk(0.0f, false, true, PitchRange::normal)},
+        {"", "Tightest Timing", mk(0.0f, false, true, PitchRange::normal)},
+        {"", "Tightest Timing - Fewer Edits", mk(0.0f, true, true, PitchRange::normal)},
+        {"", "Slightly Loose Timing", mk(loose, false, true, PitchRange::normal)},
+        {"", "Dub With Gaps - Slightly Loose - No Gap Absorb", mk(loose, true, false, PitchRange::normal)}};
+    for (auto [folder, r] : {std::pair<const char*, PitchRange>{"High Pitch Dub", PitchRange::high}, {"Low Pitch Dub", PitchRange::low}})
+    {
+        v.push_back({folder, "Tightest Timing", mk(0.0f, false, true, r)});
+        v.push_back({folder, "Tightest Timing - Fewer Edits", mk(0.0f, true, true, r)});
+        v.push_back({folder, "Slightly Loose Timing", mk(loose, false, true, r)});
+    }
+    return v;
 }
 } // namespace heaven::align

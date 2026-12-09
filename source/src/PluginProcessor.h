@@ -560,7 +560,7 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout makeParameters();
     void parameterChanged(const juce::String&, float) override;
     void setParameterValue(const char* id, float value);
-    juce::ValueTree copyState();
+    juce::ValueTree copyState(bool withAlignTake = true);
     bool restoreState(const juce::XmlElement&);
     void render(juce::AudioBuffer<float>&, juce::MidiBuffer&, bool hostBypass);
     Settings settingsFromValues(const std::array<float, parameterIds.size()>&) const;

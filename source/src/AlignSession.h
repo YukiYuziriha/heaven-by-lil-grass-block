@@ -55,9 +55,14 @@ public:
         if (s == State::capturing) { stopRequested.store(true); return; }
         if (s == State::working || s == State::captured) return;
         const size_t cap = (size_t) (kMaxCaptureSeconds * sr);
-        capGuide.assign(cap, 0.0f);
-        capDub.assign(cap, 0.0f);
-        capLen = 0;
+        {
+            std::lock_guard<std::mutex> l(capMutex);
+            capGuide.assign(cap, 0.0f);
+            capDub.assign(cap, 0.0f);
+            capLen = 0;
+            capRate = sr;
+            haveCapture = false;
+        }
         stopRequested.store(false);
         sidechainHeard.store(false);
         st.store((int) State::armed, std::memory_order_release);
@@ -76,6 +81,47 @@ public:
     {
         const State s = state();
         if (s == State::ready || s == State::failed) { if (haveCapture) requestWork(); }
+        else if (s == State::working || s == State::captured)
+        {
+            dirty.store(true);
+            if (state() == State::ready && dirty.exchange(false)) requestWork(); // worker finished meanwhile
+        }
+    }
+    Settings settings() const { std::lock_guard<std::mutex> l(setMutex); return cfg; }
+    // Changing settings re-aligns the existing capture (the original's "Auto").
+    void setSettings(const Settings& s)
+    {
+        { std::lock_guard<std::mutex> l(setMutex); if (cfg == s) return; cfg = s; }
+        rerun();
+    }
+    // Project state: the capture (dub + guide, raw float) so the take re-aligns identically on reload.
+    bool exportCapture(std::vector<float>& dub, std::vector<float>& guide, int64_t& start, unsigned& rate) const
+    {
+        std::lock_guard<std::mutex> l(capMutex);
+        const State s = state();
+        if (!haveCapture || (s != State::ready && s != State::failed)) return false;
+        dub.assign(capDub.begin(), capDub.begin() + (std::ptrdiff_t) capLen);
+        guide.assign(capGuide.begin(), capGuide.begin() + (std::ptrdiff_t) capLen);
+        start = startPos;
+        rate = capRate;
+        return true;
+    }
+    bool restoreCapture(const std::vector<float>& dub, const std::vector<float>& guide, int64_t start, unsigned rate)
+    {
+        const State s = state();
+        if (s == State::capturing || s == State::armed || s == State::working || s == State::captured) return false;
+        if (dub.size() != guide.size() || dub.size() < 2) return false;
+        {
+            std::lock_guard<std::mutex> l(capMutex);
+            capDub = dub;
+            capGuide = guide;
+            capLen = dub.size();
+            startPos = start;
+            capRate = rate;
+            haveCapture = true;
+        }
+        requestWork();
+        return true;
     }
     bool sidechainWasHeard() const { return sidechainHeard.load(); }
     void setMix(float m) { mix.store(m, std::memory_order_relaxed); }
@@ -105,7 +151,7 @@ public:
             capture(dub, nDub, guide, nGuide, n, playing, pos, s);
         const Take* t = active.load(std::memory_order_acquire);
         const State s2 = state();
-        if (!t || !playing || s2 == State::capturing || s2 == State::armed || !getUseAligned()
+        if (!t || t->sampleRate != sr || !playing || s2 == State::capturing || s2 == State::armed || !getUseAligned()
             || (size_t) n > scratchCap)
             return false;
         float* L = scratch.data();
@@ -205,14 +251,18 @@ private:
             if (quit.load()) break;
             if (state() != State::captured) continue;
             st.store((int) State::working, std::memory_order_release);
-            const size_t len = capLen;
-            std::vector<float> g(capGuide.begin(), capGuide.begin() + (std::ptrdiff_t) len);
-            std::vector<float> d(capDub.begin(), capDub.begin() + (std::ptrdiff_t) len);
+            std::vector<float> g, d;
+            {
+                std::lock_guard<std::mutex> l(capMutex);
+                g.assign(capGuide.begin(), capGuide.begin() + (std::ptrdiff_t) capLen);
+                d.assign(capDub.begin(), capDub.begin() + (std::ptrdiff_t) capLen);
+            }
+            const size_t len = g.size();
             Result r;
-            const bool ok = len > 1 && heaven::align::process(g, d, sr, Settings{}, r);
-            if (!ok) { st.store((int) State::failed, std::memory_order_release); continue; }
+            const bool ok = len > 1 && heaven::align::process(g, d, capRate, settings(), r);
+            if (!ok) { st.store((int) State::failed, std::memory_order_release); dirty.store(false); continue; }
             auto t = std::make_shared<Take>();
-            t->sampleRate = sr;
+            t->sampleRate = capRate;
             t->startPos = startPos;
             t->hop = r.hop;
             t->seconds = (double) len / sr;
@@ -245,6 +295,7 @@ private:
                 active.store(t.get(), std::memory_order_release);
             }
             st.store((int) State::ready, std::memory_order_release);
+            if (dirty.exchange(false)) requestWork();
         }
     }
 
@@ -257,6 +308,10 @@ private:
     size_t capLen = 0, scratchCap = 0;
     int64_t startPos = 0, nextPos = 0;
     bool haveCapture = false;
+    unsigned capRate = 48000;
+    Settings cfg;
+    std::atomic<bool> dirty{false};
+    mutable std::mutex setMutex, capMutex;
     mutable std::mutex takeMutex;
     std::shared_ptr<const Take> current;
     std::vector<std::shared_ptr<const Take>> retired, keep; // keep raw `active` alive past a swap

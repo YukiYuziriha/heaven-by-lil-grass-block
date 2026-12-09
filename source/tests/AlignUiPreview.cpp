@@ -63,6 +63,18 @@ int main(int argc, char** argv) {
                 const float* dub[2] = {d.data(), d.data()};
                 se.process(dub, 2, nullptr, 0, 16, false, int64_t(g.size()), o1, o2);
                 se.waitIdle();
+                if (skin == 0) { // project state round trip: save, load into a fresh processor, must re-align identically
+                    se.setSettings([] { heaven::align::Settings x; x.pitchEdit = true; x.levelEdit = true; x.tightnessAlignment = 20; return x; }());
+                    se.waitIdle(); MemoryBlock state; owner->getStateInformation(state);
+                    auto other = std::make_unique<Processor>();
+                    other->alignSession().prepare(sr, 4096);
+                    other->setStateInformation(state.getData(), int(state.getSize()));
+                    other->alignSession().waitIdle();
+                    const auto a = se.take(), b = other->alignSession().take();
+                    std::cout << "state bytes " << state.getSize() << ", roundtrip "
+                              << (a && b && a->aligned == b->aligned && other->alignSession().settings() == se.settings() ? "IDENTICAL" : "DIFFERENT") << "\n";
+                    se.setSettings(heaven::align::Settings{}); se.waitIdle();
+                }
             }
             Component peer;
             Editor editor(*owner);
@@ -80,6 +92,16 @@ int main(int argc, char** argv) {
             stream.setPosition(0); stream.truncate();
             PNGImageFormat().writeImageToStream(image, stream);
             std::cout << file.getFullPathName() << " " << image.getWidth() << "x" << image.getHeight() << "\n";
+            if (live && skin == 1)
+                for (const char* tab : {"Pitch", "Level", "Detect"}) {
+                    clickButton(editor, tab);
+                    pump(150);
+                    const auto img = editor.createComponentSnapshot(editor.getLocalBounds(), true, 1.0f);
+                    File f2 = out.getChildFile(String("live-neon-") + tab + ".png");
+                    FileOutputStream st2(f2);
+                    st2.setPosition(0); st2.truncate();
+                    PNGImageFormat().writeImageToStream(img, st2);
+                }
         }
     }
     return 0;
