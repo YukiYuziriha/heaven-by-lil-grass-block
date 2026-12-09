@@ -200,6 +200,12 @@ if(VOCALSTACK_BUILD_TESTS)
         set_tests_properties(VocalStackEditor VocalStackControlLayoutUpdate VocalStackCompressorHistory VocalStackUtilityVisualUpdate
             PROPERTIES RESOURCE_LOCK VocalStackNativeGui)
 
+        juce_add_console_app(AlignUiPreview PRODUCT_NAME "Align UI Preview")
+        set_target_properties(AlignUiPreview PROPERTIES EXCLUDE_FROM_ALL TRUE)
+        target_sources(AlignUiPreview PRIVATE tests/AlignUiPreview.cpp)
+        target_link_libraries(AlignUiPreview PRIVATE VocalStack vocalstack_dsp
+            juce::juce_audio_processors clap_juce_extensions juce::juce_recommended_config_flags)
+
         juce_add_console_app(AutoLevelUiPreview PRODUCT_NAME "Auto Level UI Preview")
         set_target_properties(AutoLevelUiPreview PROPERTIES EXCLUDE_FROM_ALL TRUE)
         target_sources(AutoLevelUiPreview PRIVATE tests/AutoLevelUiPreview.cpp)

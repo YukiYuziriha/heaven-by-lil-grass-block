@@ -8,6 +8,7 @@
 #include "VolumeMatchControls.h"
 #include "DoublerPanel.h"
 #include "RoutingPanel.h"
+#include "AlignPanel.h"
 #include "MainBusFxRackPanel.h"
 #include "PresetManager.h"
 
@@ -64,7 +65,7 @@ private:
     void updateSidechainAppearance(bool available);
     void syncDrawer();
     void layoutStackRack();
-    enum class View { stack, routing, fxOnly };
+    enum class View { stack, routing, fxOnly, align };
     void openView(View);
     void openRouting();
     void drawCanvas(juce::Graphics&);
@@ -109,7 +110,10 @@ private:
         void paintButton(juce::Graphics&, bool hover, bool down) override;
     };
     SettingsButton settings;
-    juce::TextButton theme, reset, copy, paste, stackTab, routingTab, fxOnlyTab;
+    juce::TextButton theme, reset, copy, paste, stackTab, routingTab, fxOnlyTab, alignTab;
+    // PROTOTYPE: HEAVEN_ALIGN_PROTO = A|B|C|D selects the Align placement (empty = off).
+    juce::String alignProto;
+    std::unique_ptr<AlignPanel> alignPanel;
     RoutingPanel routingPanel;
     View view = View::stack;
     bool routingOpened = false;

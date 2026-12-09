@@ -305,6 +305,19 @@ Editor::Editor(Processor& processor)
     fxOnlyTab.setTooltip("Show only the main-bus FX rack without changing audio routing");
     fxOnlyTab.onClick = [this] { openView(View::fxOnly); };
     for (auto* button : {&stackTab, &routingTab, &fxOnlyTab}) layoutCanvas.addAndMakeVisible(*button);
+    alignProto = SystemStats::getEnvironmentVariable("HEAVEN_ALIGN_PROTO", {}).trim().toUpperCase();
+    if (alignProto.isNotEmpty()) {
+        using L = AlignPanel::Layout;
+        alignPanel = std::make_unique<AlignPanel>(alignProto == "B" ? L::stackStrip : alignProto == "C" ? L::routingStrip
+                                                  : alignProto == "D" ? L::tabSide : L::tab);
+        layoutCanvas.addChildComponent(*alignPanel);
+        if (alignProto == "A" || alignProto == "D") {
+            alignTab.setButtonText("Align");
+            alignTab.setTooltip("Capture, review and tune vocal alignment");
+            alignTab.onClick = [this] { openView(View::align); };
+            layoutCanvas.addAndMakeVisible(alignTab);
+        }
+    }
     addChildComponent(routingPanel);
 
     layoutCanvas.addChildComponent(advancedPanel);
@@ -455,7 +468,7 @@ void Editor::applyTheme() {
     updateSidechainAppearance(sidechainBlend.isEnabled());
     gainRiderReadout.setFont(themeFont(*this, 11.5f, Font::bold));
     updateGainRiderReadout(owner.getMeters().correctionDb);
-    for (auto* button : {&theme, &reset, &copy, &paste, &stackTab, &routingTab, &fxOnlyTab}) {
+    for (auto* button : {&theme, &reset, &copy, &paste, &stackTab, &routingTab, &fxOnlyTab, &alignTab}) {
         button->setColour(TextButton::textColourOffId, foreground);
         button->setColour(TextButton::textColourOnId, rgb(0x17171c));
         button->repaint();
@@ -514,7 +527,8 @@ void Editor::resized() {
     switches[3].setBounds(right - 85, headerButtonY, 85, headerButtonHeight);
     // The textured slider has an 8 px top lane, even without a value field.
     globalMix.setBounds(right - 185, headerButtonY - 8, 90, headerButtonHeight + 8);
-    theme.setBounds(right - 332, headerButtonY, 138, headerButtonHeight);
+    const bool alignTabs = alignProto == "A" || alignProto == "D";
+    theme.setBounds(alignTabs ? right - 326 : right - 332, headerButtonY, alignTabs ? 132 : 138, headerButtonHeight);
     versionLabel.setBounds(right - 332, 53, 138, 13);
 
     reset.setBounds(left + 24, 304, 72, 28);
@@ -523,11 +537,24 @@ void Editor::resized() {
     meterPanel.setBounds(jmax(left + 678, right - 244), 76, jmin(244, right - left - 678), 246);
 
     motion.setBounds(left + 228, 14, 88, 46);
-    stackTab.setBounds(left + 324, headerButtonY, 66, headerButtonHeight);
-    routingTab.setBounds(left + 396, headerButtonY, 80, headerButtonHeight);
-    fxOnlyTab.setBounds(left + 482, headerButtonY, 76, headerButtonHeight);
+    if (alignTabs) {
+        stackTab.setBounds(left + 322, headerButtonY, 58, headerButtonHeight);
+        routingTab.setBounds(left + 384, headerButtonY, 72, headerButtonHeight);
+        fxOnlyTab.setBounds(left + 460, headerButtonY, 68, headerButtonHeight);
+        alignTab.setBounds(left + 532, headerButtonY, 58, headerButtonHeight);
+    } else {
+        stackTab.setBounds(left + 324, headerButtonY, 66, headerButtonHeight);
+        routingTab.setBounds(left + 396, headerButtonY, 80, headerButtonHeight);
+        fxOnlyTab.setBounds(left + 482, headerButtonY, 76, headerButtonHeight);
+    }
     settings.setBounds(left + 35, 22, 32, 32);
-    routingPanel.setBounds(18, 100, jmax(0, getWidth() - 36), jmax(0, contentHeight - 118));
+    const bool routingStrip = alignPanel && alignProto == "C" && routing;
+    const int routingTop = routingStrip ? 100 + AlignPanel::stripHeight(AlignPanel::Layout::routingStrip) + 8 : 100;
+    routingPanel.setBounds(18, routingTop, jmax(0, getWidth() - 36), jmax(0, contentHeight - routingTop - 18));
+    if (alignPanel) {
+        if (view == View::align) alignPanel->setBounds(18, 76, jmax(0, getWidth() - 36 - stackViewport.getScrollBarThickness()), jmax(0, contentHeight - 76 - 12));
+        else if (routingStrip) alignPanel->setBounds(18, 100, jmax(0, getWidth() - 36), AlignPanel::stripHeight(AlignPanel::Layout::routingStrip));
+    }
     const int assignmentY = routing ? 70 : stackAssignmentY;
     const int assignmentDoneX = routing ? getWidth() - 98 : right - 74;
     const int assignmentLeft = left + 24;
@@ -546,18 +573,27 @@ void Editor::layoutStackRack() {
     if (view == View::stack) {
         const int voiceWidth = canvasWidth - 2 * canvasInset;
         advancedPanel.setHeaderWidth(fixedWidth);
-        advancedPanel.setBounds(canvasInset, stackPanelY, voiceWidth, advancedPanel.preferredHeightForWidth(voiceWidth));
+        int voicesY = stackPanelY;
+        if (alignPanel && alignProto == "B") {
+            const int h = AlignPanel::stripHeight(AlignPanel::Layout::stackStrip);
+            alignPanel->setBounds(canvasInset, stackPanelY, voiceWidth, h);
+            voicesY += h + 8;
+        }
+        advancedPanel.setBounds(canvasInset, voicesY, voiceWidth, advancedPanel.preferredHeightForWidth(voiceWidth));
         rackY = advancedPanel.getBottom() + 12;
     }
     const int rackHeight = mainBusFxRack.preferredHeightForWidth(fixedWidth);
     mainBusFxRack.setBounds((canvasWidth - fixedWidth) / 2, rackY, fixedWidth, rackHeight);
     const bool pinnedPadding = view == View::fxOnly && latencyLabel.isVisible();
     layoutCanvas.setSize(canvasWidth, mainBusFxRack.getBottom() + (pinnedPadding ? 0 : stackBottomPadding));
+    if (view == View::align) layoutCanvas.setSize(canvasWidth, jmax(1, stackViewport.getHeight()));
 }
 
 void Editor::syncDrawer() {
     const bool stack = view == View::stack;
     const bool routing = view == View::routing;
+    const bool align = view == View::align;
+    if (alignPanel) alignPanel->setVisible(align || (alignProto == "B" && stack) || (alignProto == "C" && routing));
     for (size_t i = 1; i < knobs.size(); ++i) {
         knobs[i].setVisible(stack);
         labels[i].setVisible(stack);
@@ -566,10 +602,11 @@ void Editor::syncDrawer() {
         switches[i].setVisible(stack);
     for (auto* button : {&theme, &reset, &copy, &paste}) button->setVisible(stack);
     presets.setVisible(view != View::fxOnly);
+    alignTab.setToggleState(align, dontSendNotification);
 
     meterPanel.setVisible(stack);
     sidechainBlendControls.setVisible(stack);
-    mainBusFxRack.setVisible(!routing);
+    mainBusFxRack.setVisible(!routing && !align);
     advancedPanel.setVisible(stack);
     routingPanel.setVisible(routing);
     stackTab.setToggleState(stack, dontSendNotification);
@@ -580,7 +617,7 @@ void Editor::syncDrawer() {
         endAssignment.setVisible(false);
     }
     if (stack) syncSidechain(true);
-    if (!routing) mainBusFxRack.sync();
+    if (!routing && !align) mainBusFxRack.sync();
     resized();
     if (stack) advancedPanel.sync();
     leaveKeyboardToHost(*this);
@@ -751,6 +788,7 @@ void Editor::revealParameter(const String& id) {
 }
 
 void Editor::rememberView() {
+    if (view == View::align) return;
     auto layout = owner.getRoutingLayout();
     const String name = view == View::routing ? "routing" : view == View::fxOnly ? "fxOnly" : "stack";
     if (layout.getProperty("editorView", "stack").toString() != name) {
@@ -768,7 +806,7 @@ void Editor::restoreViewWindow() {
     const int maxWidth = routing ? maxRoutingWidth : editorWidth;
     const int width = routing ? jlimit(editorWidth, maxWidth, int(layout.getProperty("routingEditorWidth",
         layout.getProperty("editorWidth", editorWidth)))) : editorWidth;
-    const int height = view == View::stack ? stackHeight : jlimit(minHeight, maxWindowHeight,
+    const int height = view == View::align ? 880 : view == View::stack ? stackHeight : jlimit(minHeight, maxWindowHeight,
         int(routing ? layout.getProperty("routingEditorHeight", layout.getProperty("editorHeight", defaultWindowHeight))
                     : layout.getProperty("fxOnlyEditorHeight", layout.getProperty("editorHeight", minWindowHeight))));
     setResizeLimits(editorWidth, minHeight, maxWidth, maxWindowHeight);
@@ -779,6 +817,7 @@ void Editor::restoreViewWindow() {
 
 void Editor::rememberWindow() {
     if (restoringWindow || getWidth() <= 0 || getHeight() <= 0) return;
+    if (view == View::align) { lastWindowSize = {getWidth(), getHeight()}; return; }
     const Point<int> size{getWidth(), getHeight()};
     if (size == lastWindowSize) return;
     auto layout = owner.getRoutingLayout();
