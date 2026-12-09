@@ -129,7 +129,7 @@ public:
         if (layout == Layout::tab || layout == Layout::tabSide) {
             card(captureR, p.secondary);
             head("CAPTURE", captureR.withTrimmedLeft(14).withHeight(26).translated(0, 6), p.accent);
-            small("Dub = this track  /  Guide = Sidechain", captureR.withTrimmedLeft(14).withHeight(18).translated(0, 30), p.muted);
+            small("Dub: track / Guide: SC", captureR.withTrimmedLeft(14).withHeight(18).translated(0, 30), p.muted);
             small("TAKE", {takeX, captureR.getY() + 8, 160, 16}, p.muted);
             small("48.3 s / 48 kHz", {takeX, captureR.getY() + 26, 170, 18}, p.text, juce::Justification::centredLeft, true);
             small("STATUS", {statusX, captureR.getY() + 8, 100, 16}, p.muted);
@@ -220,11 +220,12 @@ public:
                 place(mix, controlsR.getX() + 14, controlsR.getY() + 32, controlsR.getWidth() - 28, 24);
                 for (size_t i = 0; i < knobs.size(); ++i) {
                     const int col = int(i % 2), row = int(i / 2);
-                    place(knobs[i], controlsR.getX() + 30 + col * 130, controlsR.getY() + 90 + row * 146, 100, 116);
+                    const int x = i == 4 ? controlsR.getX() + (controlsR.getWidth() - 100) / 2 : controlsR.getX() + 30 + col * 130;
+                    place(knobs[i], x, controlsR.getY() + 90 + row * 146, 100, 116);
                 }
-                place(rerun, controlsR.getX() + 160, controlsR.getY() + 90 + 2 * 146 + 8, 110, 28);
-                place(exportWav, controlsR.getX() + 160, controlsR.getY() + 90 + 2 * 146 + 44, 110, 28);
-                place(reset, controlsR.getX() + 160, controlsR.getY() + 90 + 2 * 146 + 80, 110, 28);
+                place(rerun, controlsR.getX() + 14, controlsR.getBottom() - 38, 88, 28);
+                place(exportWav, controlsR.getX() + 106, controlsR.getBottom() - 38, 88, 28);
+                place(reset, controlsR.getX() + 198, controlsR.getBottom() - 38, 88, 28);
             }
             return;
         }
@@ -327,8 +328,8 @@ private:
         };
         g.setColour(fill.withAlpha(.5f));
         g.fillPath(outline(env));
-        g.setColour(p.secondary);
-        g.strokePath(outline(guide), juce::PathStrokeType(1.5f));
+        g.setColour(p.secondary.withAlpha(.85f));
+        g.strokePath(outline(guide), juce::PathStrokeType(1.f));
         g.setColour(p.border);
         g.drawRect(r);
     }
