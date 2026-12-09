@@ -1,0 +1,10 @@
+[package]
+name = "align-oracle"
+version = "0.0.0"
+edition = "2021"
+[dependencies]
+rustfft = "6"
+serde = { version = "1", features = ["derive"] }
+hound = "3"
+[profile.release]
+lto = "thin"
