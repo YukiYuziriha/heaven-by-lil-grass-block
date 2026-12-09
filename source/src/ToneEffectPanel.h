@@ -219,7 +219,7 @@ public:
         };
         updateBands();
     }
-    void setRackBandCountEditable(bool editable) { mode.setEnabled(editable); }
+    void setRackBandCountEditable(bool editable) { mode.setEnabled(editable); updateBands(); }
     int preferredContentHeight(int width) const {
         const auto [knobWidth, knobHeight] = knobCell();
         const int mixSpace = mix ? fxui::mixHeight + 6 : 0;
@@ -233,7 +233,8 @@ public:
                 + (layout.knobsAtRight ? 0 : rowHeight) + (spatialDynamicsVisible ? rowHeight : 0);
         }
         if (type == NodeType::crossover)
-            return width >= 620 ? (rackBandCount ? 292 : 365) : preferredHeight;
+            return (width >= 620 ? (rackBandCount ? 292 : 365) : preferredHeight)
+                - (crossoverStatus.isVisible() ? 0 : 16);
         if (width >= 620) {
             // Reserve the scrollbar before measuring so the breakpoint cannot oscillate.
             const int inner = juce::jmax(1, width - contentViewport.getScrollBarThickness() - 16);
@@ -468,7 +469,7 @@ private:
                 }
                 mode.setBounds(choices);
                 lane.removeFromTop(wide ? 4 : 6);
-                if (crossoverSlopeAttachment) crossoverStatus.setBounds(lane.removeFromTop(16));
+                if (crossoverSlopeAttachment && crossoverStatus.isVisible()) crossoverStatus.setBounds(lane.removeFromTop(16));
             }
             if (visual) {
                 if (wide) {
@@ -883,8 +884,7 @@ private:
         attachMode(toneParameterId(slot, "BandCount"));
         linearPhase.setButtonText("Linear Phase");
         linearPhase.setClickingTogglesState(true);
-        linearPhase.setTooltip("Request the linear-phase FIR crossover (512 samples of latency). "
-                               "Off uses the zero-latency legacy IIR crossover.");
+
         linearPhase.onClick = [this] {
             juce::String error;
             const auto safe = juce::Component::SafePointer<ToneEffectPanel>(this);
@@ -895,6 +895,7 @@ private:
         };
         content.addAndMakeVisible(linearPhase);
         crossoverStatus.setFont(hint.getFont());
+        crossoverStatus.setComponentID("multibandLatency");
         crossoverStatus.setInterceptsMouseClicks(false, false);
         content.addAndMakeVisible(crossoverStatus);
         for (size_t i = 0; i < toneui::crossoverSlopeNames.size(); ++i)
@@ -1042,9 +1043,20 @@ private:
             for (size_t i = 0; i < names.size(); ++i) slope.changeItemText(int(i) + 1, names[i]);
             slope.setSelectedId(selectedId, juce::dontSendNotification);
         }
-        crossoverStatus.setText(requested != active ? "Pending host latency update"
-                                                   : active ? "512 samples of latency" : "Zero added latency",
-                                juce::dontSendNotification);
+        const auto latency = owner.getLatencyReadout();
+        const int activeSamples = latency.nodeSamples(uint32_t(99 + slot), NodeType::crossover);
+        const int requestedSamples = requested ? Multiband::latencySamples : 0;
+        linearPhase.setTooltip(juce::String("Request the linear-phase FIR crossover")
+            + (latency.showNodeReadouts ? " (" + latency.milliseconds(Multiband::latencySamples) + " latency)" : "")
+            + ". Off uses the zero-latency legacy IIR crossover.");
+        auto status = activeSamples < 0 ? juce::String("Not active") : "Active: " + latency.milliseconds(activeSamples);
+        if (latency.pending && requestedSamples != activeSamples)
+            status += " | " + latency.milliseconds(requestedSamples) + " pending";
+        crossoverStatus.setText(status, juce::dontSendNotification);
+        if (crossoverStatus.isVisible() != latency.showNodeReadouts) {
+            crossoverStatus.setVisible(latency.showNodeReadouts);
+            resized();
+        }
         if (active != crossoverActiveLinearPhase) {
             crossoverActiveLinearPhase = active;
             visual->repaint();

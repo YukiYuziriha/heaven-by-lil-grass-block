@@ -11,6 +11,14 @@
 #include <optional>
 #include <utility>
 
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+ #include <atomic>
+#endif
+
 namespace
 {
 using namespace juce::gl;
@@ -414,6 +422,9 @@ constexpr auto fragmentShader = R"glsl(
 class SpatialEqView::Renderer final : private juce::OpenGLRenderer,
                                       private juce::Timer,
                                       private juce::ComponentMovementWatcher
+                                     #if JUCE_WINDOWS
+                                      , private juce::AsyncUpdater
+                                     #endif
 {
 public:
     explicit Renderer(SpatialEqView& view) : juce::ComponentMovementWatcher(&view), owner(view)
@@ -427,17 +438,53 @@ public:
 
     ~Renderer() override
     {
+       #if JUCE_WINDOWS
+        cancelPendingUpdate();
+       #endif
         stopScheduling();
         context.detach();
         context.setRenderer(nullptr);
     }
 
-    void attach() { context.attachTo(owner); }
+    void attach()
+    {
+       #if JUCE_WINDOWS
+        context.attachTo(nativeSurface ? *nativeSurface : owner);
+       #else
+        context.attachTo(owner);
+       #endif
+    }
+
     juce::Colour background() const { return ui.palette.background; }
 
    #if JUCE_WINDOWS
+    void resizeNativeSurface()
+    {
+        if (nativeSurface)
+            nativeSurface->setBounds(owner.getLocalBounds());
+    }
+
+    void prepareRoutingPreviewPaint()
+    {
+        if (routingResumePending)
+        {
+            // Let the parent finish painting the card at its release bounds
+            // before a new native child can cover any of it.
+            triggerAsyncUpdate();
+        }
+        else if (!owner.routingDragActive && owner.routingDragPreview.isValid())
+        {
+            // JUCE shows the Windows child asynchronously after its first swap.
+            // A completed GL draw alone is not enough to discard the underlay.
+            if (const auto hwnd = renderedSurface.load(std::memory_order_relaxed); hwnd != nullptr && IsWindowVisible(hwnd))
+                owner.routingDragPreview = {};
+        }
+    }
+
     juce::Image suspendForRoutingDrag()
     {
+        cancelPendingUpdate();
+        routingResumePending = false;
         juce::Image snapshot;
         if (context.isAttached())
         {
@@ -451,7 +498,8 @@ public:
                 if (width <= 0 || height <= 0 || program == nullptr)
                     return;
 
-                renderOpenGL();
+                if (!drawOpenGLFrame())
+                    return;
                 std::vector<std::uint8_t> pixels(size_t(width) * size_t(height) * 4);
                 glReadPixels(0, 0, width, height, GL_BGRA, GL_UNSIGNED_BYTE, pixels.data());
                 if (glGetError() != GL_NO_ERROR)
@@ -473,11 +521,7 @@ public:
         return snapshot;
     }
 
-    void resumeAfterRoutingDrag()
-    {
-        attach();
-        requestFrame();
-    }
+    void resumeAfterRoutingDrag() { routingResumePending = true; }
    #endif
 
     void setBands(const std::vector<Band>& bands)
@@ -900,7 +944,7 @@ private:
     bool canSchedule() const
     {
        #if JUCE_WINDOWS
-        if (owner.showingRoutingDragPreview)
+        if (owner.routingDragActive || routingResumePending)
             return false;
        #endif
         return owner.isShowing() && !owner.getLocalBounds().isEmpty();
@@ -997,6 +1041,37 @@ private:
             submitFrame(now);
     }
 
+   #if JUCE_WINDOWS
+    void handleAsyncUpdate() override
+    {
+        if (!routingResumePending || !owner.isShowing() || owner.getLocalBounds().isEmpty())
+            return;
+
+        routingResumePending = false;
+        if (!nativeSurface)
+        {
+            // Attaching GL replaces the target's JUCE paint with a cached image.
+            // Use a non-opaque child so the owner keeps painting the underlay.
+            nativeSurface.emplace();
+            nativeSurface->setInterceptsMouseClicks(false, false);
+            resizeNativeSurface();
+            owner.addAndMakeVisible(*nativeSurface);
+        }
+        // The attachment can render before our next scheduled frame.
+        publishFrame();
+        attach();
+        requestFrame();
+    }
+   #endif
+
+    void publishFrame()
+    {
+        if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(owner.getScreenBounds()))
+            ui.displayScale = static_cast<float>(display->scale);
+        const juce::ScopedLock lock(frameLock);
+        pending = ui;
+    }
+
     void submitFrame(Clock::time_point now)
     {
         if (depthMoving)
@@ -1004,12 +1079,7 @@ private:
         if (!dirty)
             return;
 
-        if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(owner.getScreenBounds()))
-            ui.displayScale = static_cast<float>(display->scale);
-        {
-            const juce::ScopedLock lock(frameLock);
-            pending = ui;
-        }
+        publishFrame();
         dirty = false;
         if (context.isAttached())
             context.triggerRepaint();
@@ -1104,6 +1174,9 @@ private:
 
     void openGLContextClosing() override
     {
+       #if JUCE_WINDOWS
+        renderedSurface.store(nullptr, std::memory_order_relaxed);
+       #endif
         grid.release();
         outlines.release();
         markers.release();
@@ -1118,6 +1191,16 @@ private:
 
     void renderOpenGL() override
     {
+       #if JUCE_WINDOWS
+        if (drawOpenGLFrame() && renderedSurface.load(std::memory_order_relaxed) == nullptr)
+            renderedSurface.store(WindowFromDC(wglGetCurrentDC()), std::memory_order_relaxed);
+       #else
+        drawOpenGLFrame();
+       #endif
+    }
+
+    bool drawOpenGLFrame()
+    {
         {
             const juce::ScopedLock lock(frameLock);
             frame = pending;
@@ -1125,7 +1208,7 @@ private:
         GLint viewport[4]{};
         glGetIntegerv(GL_VIEWPORT, viewport);
         if (viewport[2] <= 0 || viewport[3] <= 0)
-            return;
+            return false;
 
         const auto bg = rgb(frame.palette.background);
         glDisable(GL_SCISSOR_TEST);
@@ -1133,7 +1216,7 @@ private:
         glClearColor(bg.x, bg.y, bg.z, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         if (program == nullptr)
-            return;
+            return false;
 
         const bool paletteChanged = seenPalette != frame.paletteVersion;
         const bool bandsChanged = seenBand != frame.bandVersion;
@@ -1246,6 +1329,7 @@ private:
         glBindVertexArray(0);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         glUseProgram(0);
+        return true;
     }
 
     static void drawDeltaFill(const Mesh& mesh)
@@ -1793,6 +1877,11 @@ private:
     }
 
     SpatialEqView& owner;
+   #if JUCE_WINDOWS
+    std::optional<juce::Component> nativeSurface;
+    bool routingResumePending = false; // Message thread only.
+    std::atomic<HWND> renderedSurface { nullptr };
+   #endif
     juce::OpenGLContext context;
     Frame ui;
     juce::CriticalSection frameLock;
@@ -1935,25 +2024,28 @@ void SpatialEqView::notifyCameraViewChanged()
 void SpatialEqView::setRoutingDragPreview(bool enabled)
 {
     JUCE_ASSERT_MESSAGE_THREAD
-    if (showingRoutingDragPreview == enabled)
+    if (routingDragActive == enabled)
         return;
 
-    showingRoutingDragPreview = enabled;
+    routingDragActive = enabled;
     if (enabled)
-        routingDragPreview = renderer->suspendForRoutingDrag();
-    else
     {
-        routingDragPreview = {};
-        renderer->resumeAfterRoutingDrag();
+        if (auto snapshot = renderer->suspendForRoutingDrag(); snapshot.isValid())
+            routingDragPreview = std::move(snapshot);
     }
+    else
+        renderer->resumeAfterRoutingDrag();
     repaint();
 }
+
+void SpatialEqView::resized() { renderer->resizeNativeSurface(); }
 #endif
 
 void SpatialEqView::paint(juce::Graphics& g)
 {
     g.fillAll(renderer->background());
    #if JUCE_WINDOWS
+    renderer->prepareRoutingPreviewPaint();
     if (routingDragPreview.isValid())
         g.drawImage(routingDragPreview, getLocalBounds().toFloat());
    #endif

@@ -926,6 +926,30 @@ void spatialEqNativeClipping() {
     expect(poll([&] { return region().first == NULLREGION; }), "Fully scrolled-away OpenGL surface still covers the editor");
     viewport.setViewPosition(0, 0);
     expect(poll([&] { return region().first == ERROR; }), "Returning to the plot failed to clear the native clip");
+
+    plot->setRoutingDragPreview(true);
+    panel.setTransform(juce::AffineTransform::translation(18.f, 14.f));
+    const auto frozen = plot->createComponentSnapshot(plot->getLocalBounds());
+    auto plottedPixels = 0;
+    for (int y = 0; y < frozen.getHeight(); y += 3)
+        for (int x = 0; x < frozen.getWidth(); x += 3)
+            if (frozen.getPixelAt(x, y) != frozen.getPixelAt(0, 0)) ++plottedPixels;
+    expect(plottedPixels > 20, "Drag preview should contain the rendered plot, not just its background");
+    panel.setTransform(juce::AffineTransform::translation(7.f, 9.f));
+    plot->setRoutingDragPreview(false);
+    expect(!GetWindow(peer, GW_CHILD), "Release attached native rendering before painting the final card bounds");
+    const auto released = plot->createComponentSnapshot(plot->getLocalBounds());
+    auto mismatch = 0;
+    for (int y = 0; y < frozen.getHeight(); y += 3)
+        for (int x = 0; x < frozen.getWidth(); x += 3)
+            if (released.getPixelAt(x, y) != frozen.getPixelAt(x, y)) ++mismatch;
+    expect(mismatch == 0, "The frozen plot disappeared from the first paint after release");
+    expect(poll([&] {
+        surface = GetWindow(peer, GW_CHILD);
+        RECT moved{};
+        return surface && IsWindowVisible(surface) && GetWindowRect(surface, &moved)
+            && moved.left == original.left + 7 && moved.top == original.top + 9;
+    }), "Live 3D EQ did not reattach at the released position");
 }
 #endif
 

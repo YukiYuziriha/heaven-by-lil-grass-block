@@ -81,6 +81,7 @@ public:
     void setDeltaColours(juce::Colour boost, juce::Colour cut);
     void cancelBandEdit();
    #if JUCE_WINDOWS
+    // Message thread only. On release the preview remains under the native surface during reattach.
     void setRoutingDragPreview(bool enabled);
    #endif
 
@@ -90,6 +91,9 @@ public:
 
 private:
     void paint(juce::Graphics&) override;
+   #if JUCE_WINDOWS
+    void resized() override;
+   #endif
     void visibilityChanged() override;
     void parentHierarchyChanged() override;
     void mouseDown(const juce::MouseEvent&) override;
@@ -120,6 +124,6 @@ private:
     std::unique_ptr<Renderer> renderer;
    #if JUCE_WINDOWS
     juce::Image routingDragPreview;
-    bool showingRoutingDragPreview = false;
+    bool routingDragActive = false;
    #endif
 };

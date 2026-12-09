@@ -958,6 +958,7 @@ void multibandPhaseScreenshots(const juce::File& output) {
     juce::String error;
     if (!owner.setRoutingGraph(graph, error))
         throw std::runtime_error("Cannot install Multiband capture graph: " + error.toStdString());
+    owner.prepareToPlay(48000., 256);
 
     juce::ValueTree layout("RoutingLayout");
     layout.setProperty("editorView", "stack", nullptr);
@@ -1056,6 +1057,16 @@ void multibandPhaseScreenshots(const juce::File& output) {
     expect(rack && rack->isVisible(), "FX Only displays the production main-bus rack");
     auto& fxCard = *selectRackNode(*rack, crossoverId);
     capture(fxCard, "multiband-linear-phase-fx-only");
+    auto* total = dynamic_cast<juce::Label*>(find(editor, "pluginLatency"));
+    auto* active = dynamic_cast<juce::Label*>(find(fxCard, "multibandLatency"));
+    auto* settings = dynamic_cast<juce::TextButton*>(find(editor, "editorSettings"));
+    expect(settings && settings->isVisible() && settings->onClick
+               && settings->getBounds() == juce::Rectangle<int>(35, 22, 32, 32),
+           "The settings gear replaces the original HEAVEN square");
+    expect(total && total->getParentComponent() == &editor && total->getBottom() == editor.getHeight()
+               && total->getHeight() == editorLayout::stackBottomPadding
+               && total->getText() == "Plugin latency: 0 ms" && active && active->getText() == "Active: 0 ms",
+           "FX Only displays the prepared plugin and Multiband latency");
     const auto clickBand = [&](juce::Component& card, int index) {
         auto* button = dynamic_cast<juce::TextButton*>(find(card, "multibandBand" + juce::String(index)));
         expect(button && button->isVisible() && button->onClick, "Logical band tab is available");
@@ -1107,7 +1118,10 @@ void multibandPhaseScreenshots(const juce::File& output) {
     openView("Routing");
     auto* routing = descendant<RoutingPanel>(editor);
     expect(routing && routing->isVisible(), "Routing displays the production routing panel");
-    routing->selectEffect(crossoverId);
+    expect(find(editor, "stackViewport")->getHeight() == editor.getHeight() - editorLayout::presetFooterHeight,
+           "Routing reuses the preset strip instead of adding a new footer");
+    routing->focusEffect(crossoverId);
+    if (auto* fit = buttonWithText(buttonWithText, *routing, "Fit"); fit && fit->onClick) fit->onClick();
     expect(int(owner.getRoutingLayout().getProperty("selectedNode", 0)) == int(crossoverId),
            "Routing selected the Multiband node");
     const juce::Component* canvas = nullptr;
@@ -1123,6 +1137,68 @@ void multibandPhaseScreenshots(const juce::File& output) {
     expect(inspector != nullptr, "Routing capture uses the side inspector, not a canvas node card");
     expect(find(*inspector, "multibandBand0") == nullptr, "Routing inspector does not duplicate band FX tabs");
     capture(*inspector, "multiband-linear-phase-routing");
+
+    auto* toggle = buttonWithText(buttonWithText, *inspector, "Linear Phase");
+    expect(toggle && toggle->onClick, "Routing exposes the phase request");
+    toggle->setToggleState(true, juce::dontSendNotification); toggle->onClick();
+    for (int i = 0; i < 4; ++i) pump();
+    auto* requested = dynamic_cast<juce::Label*>(find(*inspector, "multibandLatency"));
+    if (!requested || requested->getText() != "Active: 0 ms | 10.67 ms pending"
+        || total->getText() != "Plugin latency: 0 ms (pending)")
+        throw std::runtime_error(("Expected pending latency readouts, got: " + total->getText()
+            + " / " + (requested ? requested->getText() : juce::String("missing"))).toStdString());
+    expect(juce::GlyphArrangement::getStringWidth(total->getFont(), total->getText()) <= total->getWidth() - 8,
+           "The pending latency fits in the existing preset footer");
+    writeSnapshot(editor, output, "latency-routing-pending");
+    owner.releaseResources();
+    owner.prepareToPlay(48000., 256);
+    openView("FX Only");
+    for (int i = 0; i < 4; ++i) pump();
+    expect(total->getText() == "Plugin latency: 10.67 ms" && active->getText() == "Active: 10.67 ms",
+           "FX Only readouts refresh after the host applies latency");
+    writeSnapshot(editor, output, "latency-fx-only-active");
+    const auto tab = find(*rack, "mainBusFxTab100");
+    const int shownWidth = tab->getWidth();
+    const auto setLatencyVisibility = [&](const char* key, bool show) {
+        auto saved = owner.getRoutingLayout();
+        saved.setProperty(key, show, nullptr);
+        owner.setRoutingLayout(saved);
+        static_cast<MainBusFxRackPanel*>(rack)->sync();
+        for (int i = 0; i < 4; ++i) pump();
+    };
+    setLatencyVisibility(Processor::showNodeLatencyOption, false);
+    expect(!active->isVisible() && tab->getWidth() < shownWidth && total->isVisible()
+               && total->getText() == "Plugin latency: 10.67 ms", "Only the global latency stays visible when node readouts are off");
+    writeSnapshot(editor, output, "latency-fx-only-node-readouts-off");
+    setLatencyVisibility(Processor::showPluginLatencyOption, false);
+    juce::MemoryBlock state;
+    owner.getStateInformation(state);
+    auto reopened = std::make_unique<Processor>();
+    reopened->setStateInformation(state.getData(), int(state.getSize()));
+    const auto restored = reopened->getLatencyReadout();
+    expect(!restored.showNodeReadouts && !restored.showPluginReadout, "Both latency checkboxes persist in editor state");
+    setLatencyVisibility(Processor::showNodeLatencyOption, true);
+    expect(active->isVisible() && tab->getWidth() == shownWidth && !total->isVisible()
+               && find(editor, "stackViewport")->getHeight() == editor.getHeight(),
+           "Showing node readouts alone does not reserve a footer in FX Only");
+    writeSnapshot(editor, output, "latency-fx-only-plugin-readout-off");
+    setLatencyVisibility(Processor::showPluginLatencyOption, true);
+
+    auto custom = owner.getRoutingGraph();
+    custom.links.push_back({mixId, outputId, 0, 0});
+    expect(owner.setRoutingGraph(custom, error), "Parallel main path accepted");
+    static_cast<MainBusFxRackPanel*>(rack)->sync();
+    nested = clickBand(*selectRackNode(*rack, crossoverId), 0);
+    auto* editInRouting = buttonWithText(buttonWithText, *nested, "Edit in Routing");
+    expect(editInRouting && editInRouting->isEnabled(), "Custom band offers a Routing handoff");
+    writeSnapshot(editor, output, "latency-fx-only-routing-handoff");
+    const auto before = processorRouting::encode(owner.getRoutingGraph(), "Graph").toXmlString();
+    routing->selectEffect(midFx);
+    editInRouting->onClick();
+    expect(routing->isVisible() && int(owner.getRoutingLayout().getProperty("selectedNode", 0)) == int(crossoverId)
+               && processorRouting::encode(owner.getRoutingGraph(), "Graph").toXmlString() == before,
+           "Routing handoff focuses the parent Multiband without changing the graph");
+    owner.releaseResources();
 }
 
 void run(const juce::File& output) {

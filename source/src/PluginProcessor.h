@@ -464,6 +464,36 @@ public:
     ModulationSnapshot getModulationSnapshot() const;
 
     Graph getRoutingGraph() const;
+    struct LatencyReadout {
+        struct Node {
+            uint32_t id = 0;
+            NodeType type{};
+            int samples = 0;
+            bool operator==(const Node&) const = default;
+        };
+        std::array<Node, RoutingExecutor::maxNodes> nodes{};
+        size_t count = 0;
+        int pluginSamples = 0;
+        double sampleRate = 48000.;
+        bool pending = false, showNodeReadouts = true, showPluginReadout = true;
+        juce::String milliseconds(int samples) const {
+            if (samples < 0) return "-";
+            if (samples == 0) return "0 ms";
+            return juce::String(1000. * samples / sampleRate, 2) + " ms";
+        }
+        juce::String pluginText() const {
+            return "Plugin latency: " + milliseconds(pluginSamples) + (pending ? " (pending)" : "");
+        }
+        int nodeSamples(uint32_t id, NodeType type) const noexcept {
+            for (size_t i = 0; i < count; ++i)
+                if (nodes[i].id == id && nodes[i].type == type) return nodes[i].samples;
+            return -1;
+        }
+        bool operator==(const LatencyReadout&) const = default;
+    };
+    static constexpr auto showNodeLatencyOption = "showNodeLatency";
+    static constexpr auto showPluginLatencyOption = "showPluginLatency";
+    LatencyReadout getLatencyReadout() const;
     bool multibandLinearPhase(size_t slot, bool active = false) const;
     bool setMultibandLinearPhase(size_t slot, bool enabled, juce::String& error);
     bool setRoutingGraph(const Graph&, juce::String& error);
@@ -604,6 +634,7 @@ private:
     VocalEngine engine;
     std::atomic<int> sidechainChannels{0};
     ProcessingRequirements activeRequirements;
+    LatencyReadout activeLatencyReadout;
     bool restartPending = false;
     bool prepared = false;
 };

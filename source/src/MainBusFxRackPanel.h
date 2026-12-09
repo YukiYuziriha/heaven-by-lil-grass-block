@@ -21,7 +21,7 @@ public:
         setLookAndFeel(&panelStyle);
         add.setButtonText("Add FX"); add.setComponentID("mainBusAddFx");
         add.onClick = [this] {
-            if (openRoutingInstead) { if (onOpenRouting) onOpenRouting(); }
+            if (openRoutingInstead) { if (onOpenRouting) onOpenRouting(crossoverId); }
             else showAddMenu();
         };
         addAndMakeVisible(add); addAndMakeVisible(status); addAndMakeVisible(viewport);
@@ -29,6 +29,7 @@ public:
         content.setComponentID("mainBusFxRow");
         viewport.setViewedComponent(&content, false); viewport.setScrollBarsShown(false, true);
         status.setFont(juce::Font(pixelFontOptions(11.f)));
+
         detail::passiveControl(*this);
         if (!crossoverId) { sync(); startTimerHz(12); }
     }
@@ -47,7 +48,7 @@ public:
     std::function<void()> onPreferredHeightChanged;
     // The editor supplies RoutingPanel's validated, one-step graph undo path.
     std::function<bool(const Graph&, juce::String&)> commitGraph;
-    std::function<void()> onOpenRouting;
+    std::function<void(uint32_t)> onOpenRouting;
     void setNeon(bool value) {
         neon = value;
         const auto p = themePalette(*this, neon);
@@ -101,22 +102,32 @@ public:
         add.setButtonText(openRoutingInstead ? "Edit in Routing" : "Add FX");
         add.setEnabled(openRoutingInstead ? bool(onOpenRouting) : segment.editable() && capacity.empty() && bool(commitGraph));
         add.setTooltip(juce::String(reason));
+        const auto latency = owner.getLatencyReadout();
+        const bool latencyLayoutChanged = showLatency != latency.showNodeReadouts;
+        showLatency = latency.showNodeReadouts;
         for (auto& card : cards) {
+            const int samples = latency.nodeSamples(card->model.id, card->model.type);
+            const auto time = latency.milliseconds(samples);
+            card->handle.setLatency(time);
             card->remove.setEnabled(segment.editable() && bool(commitGraph));
             card->canReorder = segment.editable() && bool(commitGraph);
             card->syncTabState();
             if (card->isVisible()) card->syncBands(graph);
             card->remove.setTooltip(segment.editable() ? "Remove this routing node (Undo in Routing)" : juce::String(segment.unavailable));
-            card->handle.setTooltip(card->canReorder ? "Select FX; drag horizontally to reorder (Undo in Routing)" : "Select FX / " + juce::String(reason));
+            const auto operation = card->canReorder ? juce::String("Select FX; drag to reorder") : juce::String(reason);
+            card->handle.setTooltip(!showLatency ? operation : (samples < 0 ? juce::String("Not active") : time + " of node latency")
+                + " | " + operation);
         }
-        status.setText(lastError.isNotEmpty()
-                    ? (owner.routingRestartPending() ? "APPLYING ROUTING / Host reactivation requested. " : juce::String()) + lastError
-                    : owner.routingRestartPending()
+        status.setText(openRoutingInstead
+            ? juce::String(std::array{"Low", "Mid", "High"}[size_t(bandIndex)]) + " band: " + juce::String(reason)
+            : lastError.isNotEmpty()
+                    ? (latency.pending ? "APPLYING ROUTING / Host reactivation requested. " : juce::String()) + lastError
+                    : latency.pending
             ? "APPLYING ROUTING / Host reactivation requested; current audio stays active until applied."
             : reason.empty() ? (crossoverId ? "BAND FX / same nodes as Routing" : "MAIN BUS FX  /  same nodes as Routing  /  before Output trim")
             : juce::String(reason), juce::dontSendNotification);
         status.setTooltip(status.getText());
-        if (addLayoutChanged) resized();
+        if (addLayoutChanged || latencyLayoutChanged) resized();
         notifyPreferredHeightChanged();
     }
     void resized() override {
@@ -189,11 +200,23 @@ private:
             void paintButton(juce::Graphics& g, bool hover, bool down) override {
                 auto& style = getLookAndFeel();
                 style.drawButtonBackground(g, *this, findColour(juce::TextButton::buttonColourId), hover, down);
-                g.setFont(typography::fit(style.getTextButtonFont(*this, getHeight()), getButtonText(),
-                                          getLocalBounds().reduced(4, 0)));
-                g.setColour(findColour(getToggleState() ? juce::TextButton::textColourOnId
-                                                       : juce::TextButton::textColourOffId));
-                g.drawText(getButtonText(), getLocalBounds().reduced(4, 0), juce::Justification::centredLeft);
+                auto area = getLocalBounds().reduced(4, 0);
+                if (card.rack.showLatency) {
+                    const auto lane = area.removeFromRight(latencyWidth).withTrimmedLeft(4);
+                    g.setColour(juce::Colours::white);
+                    g.setFont(typography::fit(themeFont(*this, 10.5f), latencyText, lane));
+                    g.drawText(latencyText, lane, juce::Justification::centred);
+                }
+                const auto text = findColour(getToggleState() ? juce::TextButton::textColourOnId
+                                                             : juce::TextButton::textColourOffId);
+
+                g.setColour(text);
+                g.setFont(typography::fit(style.getTextButtonFont(*this, getHeight()), getButtonText(), area));
+                g.drawText(getButtonText(), area, juce::Justification::centredLeft);
+            }
+            static constexpr int latencyWidth = 56;
+            void setLatency(const juce::String& value) {
+                if (latencyText != value) { latencyText = value; repaint(); }
             }
             void mouseDown(const juce::MouseEvent& e) override {
                 if (!e.mods.isLeftButtonDown()) return;
@@ -233,7 +256,9 @@ private:
                 });
             }
         private:
-            Card& card; int startX = 0;
+            Card& card;
+            juce::String latencyText{"-"};
+            int startX = 0;
             bool started = false;
             juce::String signature;
             std::vector<uint32_t> order;
@@ -271,7 +296,7 @@ private:
                     if (model.type == NodeType::spectralMorph) {
                         auto spectral = std::make_unique<SpectralMorphPanel>(rack.owner, size_t(slot));
                         spectral->setInspectorLayout(false);
-                        spectral->onOpenRouting = [this] { if (rack.onOpenRouting) rack.onOpenRouting(); };
+                        spectral->onOpenRouting = [this] { if (rack.onOpenRouting) rack.onOpenRouting(model.id); };
                         fullPanel = std::move(spectral);
                     }
                     else if (isCreativeEffect(model.type)) fullPanel = std::make_unique<CreativeEffectPanel>(rack.owner, size_t(slot), creativeKind(model.type));
@@ -308,7 +333,7 @@ private:
                 int preferredTabWidth() {
                     const auto font = themeFont(Theme::neon, 12.f, juce::Font::bold);
                     const int controlsWidth = remove.isVisible() ? 62 : 40;
-                    return int(std::ceil(juce::GlyphArrangement::getStringWidth(font, handle.getButtonText()))) + controlsWidth;
+                    return int(std::ceil(juce::GlyphArrangement::getStringWidth(font, handle.getButtonText()))) + controlsWidth + (rack.showLatency ? Handle::latencyWidth : 0);
                 }
         int preferredHeightForWidth(int cardWidth) {
             const int width = juce::jmax(1, cardWidth - 2 * cardInset);
@@ -490,7 +515,7 @@ private:
                 band->commitGraph = [this](const Graph& graph, juce::String& error) {
                     return rack.commitGraph && rack.commitGraph(graph, error);
                 };
-                band->onOpenRouting = [this] { if (rack.onOpenRouting) rack.onOpenRouting(); };
+                band->onOpenRouting = [this](uint32_t id) { if (rack.onOpenRouting) rack.onOpenRouting(id); };
                 band->onPreferredHeightChanged = [this] { resized(); rack.notifyPreferredHeightChanged(); };
                 controls.addChildComponent(*band);
                 bandRacks[i] = std::move(band);
@@ -590,7 +615,7 @@ private:
     Processor& owner;
     const uint32_t crossoverId;
     const int bandIndex;
-    bool neon = false, openRoutingInstead = false;
+    bool neon = false, openRoutingInstead = false, showLatency = true;
     uint32_t selectedId = 0;
     int dragTarget = 0;
     juce::TextButton add;

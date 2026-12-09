@@ -25,7 +25,7 @@ constexpr int stackPanelY = stackAssignmentY + assignmentRowHeight + 8;
 inline const juce::Rectangle<int> trueMixCaption{542, 306, 124, 23};
 constexpr int stackPanelHeight = voiceLayout::collapsedHeight;
 constexpr int stackRackY = stackPanelY + stackPanelHeight + 12;
-constexpr int stackBottomPadding = 12;
+constexpr int stackBottomPadding = 12, latencyLabelWidth = 232;
 constexpr int defaultWindowHeight = editorHeight + baseDrawerHeight + presetFooterHeight;
 }
 
@@ -56,6 +56,8 @@ private:
     void timerCallback() override;
     void visibilityChanged() override;
     void applyTheme();
+    void showSettingsMenu();
+    void syncLatencyFooter(const Processor::LatencyReadout&);
     void updateBypassControls(float bypassValue);
     void updateGainRiderReadout(float correctionDb);
     void syncSidechain(bool force = false);
@@ -96,13 +98,17 @@ private:
     std::array<ModulationSlider, knobParameterIds.size()> knobs;
     ParameterKnob globalMix;
     ModulationSlider sidechainBlend;
-    juce::Label assignmentBanner, sidechainLabel, gainRiderReadout, versionLabel;
+    juce::Label assignmentBanner, sidechainLabel, gainRiderReadout, versionLabel, latencyLabel;
     juce::Component gainRiderControls, sidechainBlendControls;
     bool sidechainInsertionChecked = false;
     double nextSidechainPollMs = 0.0;
     juce::TextButton endAssignment;
     std::array<juce::Label, knobParameterIds.size()> labels;
     std::array<modulationui::Button, switchParameterIds.size()> switches;
+    class SettingsButton final : public juce::TextButton {
+        void paintButton(juce::Graphics&, bool hover, bool down) override;
+    };
+    SettingsButton settings;
     juce::TextButton theme, reset, copy, paste, stackTab, routingTab, fxOnlyTab;
     RoutingPanel routingPanel;
     View view = View::stack;

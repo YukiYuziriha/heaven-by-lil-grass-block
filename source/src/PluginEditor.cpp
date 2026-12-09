@@ -118,6 +118,29 @@ void drawControlCaption(const Component& source, Graphics& g, size_t index, Colo
 }
 }
 
+void Editor::SettingsButton::paintButton(Graphics& g, bool hover, bool down) {
+    const auto palette = themePalette(*this);
+    if (hover || down) {
+        g.setColour(palette.accent.withAlpha(down ? .24f : .12f));
+        g.fillRect(getLocalBounds());
+    }
+    g.setColour(palette.accent);
+    g.drawRect(getLocalBounds());
+    const auto centre = getLocalBounds().toFloat().getCentre();
+    juce::Path gear;
+    gear.setUsingNonZeroWinding(false);
+    constexpr int teeth = 8;
+    for (int i = 0; i < teeth * 4; ++i) {
+        const float angle = juce::MathConstants<float>::twoPi * float(i) / float(teeth * 4);
+        const float radius = i % 4 < 2 ? 9.5f : 7.3f;
+        const auto tip = centre.getPointOnCircumference(radius, angle);
+        if (i == 0) gear.startNewSubPath(tip); else gear.lineTo(tip);
+    }
+    gear.closeSubPath();
+    gear.addEllipse(centre.x - 3.2f, centre.y - 3.2f, 6.4f, 6.4f);
+    g.fillPath(gear);
+}
+
 Editor::Editor(Processor& processor)
     : AudioProcessorEditor(processor), owner(processor), presets(processor), globalMix(processor, "globalMix", "MIX", "%"), routingPanel(processor),
       advancedPanel(processor), mainBusFxRack(processor) {
@@ -133,11 +156,23 @@ Editor::Editor(Processor& processor)
     versionLabel.setInterceptsMouseClicks(false, false);
     versionLabel.setTooltip("Version of the plugin binary loaded in this instance");
     layoutCanvas.addAndMakeVisible(versionLabel);
+    latencyLabel.setComponentID("pluginLatency");
+    latencyLabel.setJustificationType(Justification::centredRight);
+    latencyLabel.setInterceptsMouseClicks(false, false);
+    latencyLabel.setTooltip("Total latency currently reported to the host, including graph alignment. Pending changes apply on host reactivation.");
+    addAndMakeVisible(latencyLabel);
+    settings.setName("Settings");
+    settings.setComponentID("editorSettings");
+    settings.setTooltip("Settings");
+    settings.onClick = [this] { showSettingsMenu(); };
+    layoutCanvas.addAndMakeVisible(settings);
+    detail::passiveControl(settings);
     layoutCanvas.setOpaque(true); // Every skin paints its full canvas background.
     stackViewport.setViewedComponent(&layoutCanvas, false);
     stackViewport.setScrollBarsShown(true, false);
     layoutCanvas.draw = [this](Graphics& g) { drawCanvas(g); };
     addAndMakeVisible(presets);
+    presets.reserveStatusTrailingWidth(latencyLabelWidth);
     presets.onPatchLoaded = [this] {
 
         applyTheme();
@@ -280,7 +315,10 @@ Editor::Editor(Processor& processor)
     addChildComponent(revealBubble);
 
     connectMainBusUndo(mainBusFxRack, routingPanel);
-    mainBusFxRack.onOpenRouting = [this] { openRouting(); };
+    mainBusFxRack.onOpenRouting = [this](uint32_t crossover) {
+        openRouting();
+        if (crossover) routingPanel.focusEffect(crossover);
+    };
     layoutCanvas.addAndMakeVisible(mainBusFxRack);
     mainBusFxRack.onPreferredHeightChanged = [this] { if (view != View::routing) layoutStackRack(); };
     mainBusFxRack.sync();
@@ -335,6 +373,26 @@ void Editor::openRouting() {
     }
 }
 
+void Editor::showSettingsMenu() {
+    const auto latency = owner.getLatencyReadout();
+    juce::PopupMenu menu;
+    menu.addSectionHeader("Settings");
+    menu.addItem(1, "Show plugin latency at bottom right", true, latency.showPluginReadout);
+    menu.addItem(2, "Show latency on nodes and FX", true, latency.showNodeReadouts);
+    juce::Component::SafePointer<Editor> safe(this);
+    menu.showMenuAsync(juce::PopupMenu::Options{}.withTargetComponent(&settings), [safe](int id) {
+        if (!safe || (id != 1 && id != 2)) return;
+        auto layout = safe->owner.getRoutingLayout();
+        const auto key = id == 1 ? Processor::showPluginLatencyOption : Processor::showNodeLatencyOption;
+        layout.setProperty(key, !bool(layout.getProperty(key, true)), nullptr);
+        safe->owner.setRoutingLayout(layout);
+        safe->syncLatencyFooter(safe->owner.getLatencyReadout());
+        safe->mainBusFxRack.sync();
+        safe->routingPanel.repaint();
+        leaveKeyboardToHost(*safe);
+    });
+}
+
 void Editor::applyTheme() {
     const auto selectedTheme = themeFromInt(owner.getSkin());
     getProperties().set(vocalstackThemeProperty, int(selectedTheme));
@@ -367,6 +425,8 @@ void Editor::applyTheme() {
     routingPanel.setNeon(style.flash);
     versionLabel.setFont(themeFont(*this, 11.5f));
     versionLabel.setColour(Label::textColourId, palette.text);
+    latencyLabel.setFont(themeFont(*this, 11.5f));
+    latencyLabel.setColour(Label::textColourId, palette.text);
     const auto foreground = palette.text;
     const auto muted = palette.muted;
     theme.setButtonText(selectedTheme == Theme::grass ? "SKIN / GRASS"
@@ -414,13 +474,18 @@ void Editor::applyTheme() {
 void Editor::resized() {
     if (getWidth() <= 0 || getHeight() <= 0) return;
     const bool routing = view == View::routing;
-    const int contentHeight = jmax(1, getHeight() - (view == View::fxOnly ? 0 : presetFooterHeight));
+    const bool fxOnly = view == View::fxOnly;
+    // In FX Only pin the existing stack bottom padding rather than adding a second footer.
+    const int contentHeight = jmax(1, getHeight() - (fxOnly ? (latencyLabel.isVisible() ? stackBottomPadding : 0) : presetFooterHeight));
     stackViewport.setBounds(0, 0, getWidth(), contentHeight);
     stackViewport.setScrollBarsShown(!routing, false, !routing);
     const int footerSpace = routing ? getWidth() : getWidth() - stackViewport.getScrollBarThickness();
     const int footerWidth = routing ? footerSpace : fixedStackWidth(stackViewport);
     presets.setBounds((footerSpace - footerWidth) / 2 + canvasInset, contentHeight + 4,
                       jmax(0, footerWidth - 2 * canvasInset), presetFooterHeight - 8);
+    latencyLabel.setBounds(fxOnly
+        ? getLocalBounds().removeFromBottom(stackBottomPadding).removeFromRight(latencyLabelWidth).translated(-canvasInset, 0)
+        : presets.getBounds().withTrimmedTop(PresetBar::statusRowTop).removeFromRight(latencyLabelWidth).reduced(3, 0));
     layoutCanvas.setTransform(AffineTransform());
     if (routing) {
         layoutCanvas.setSize(getWidth(), contentHeight);
@@ -451,6 +516,7 @@ void Editor::resized() {
     globalMix.setBounds(right - 185, headerButtonY - 8, 90, headerButtonHeight + 8);
     theme.setBounds(right - 332, headerButtonY, 138, headerButtonHeight);
     versionLabel.setBounds(right - 332, 53, 138, 13);
+
     reset.setBounds(left + 24, 304, 72, 28);
     copy.setBounds(left + 106, 304, 116, 28);
     paste.setBounds(left + 232, 304, 72, 28);
@@ -460,6 +526,7 @@ void Editor::resized() {
     stackTab.setBounds(left + 324, headerButtonY, 66, headerButtonHeight);
     routingTab.setBounds(left + 396, headerButtonY, 80, headerButtonHeight);
     fxOnlyTab.setBounds(left + 482, headerButtonY, 76, headerButtonHeight);
+    settings.setBounds(left + 35, 22, 32, 32);
     routingPanel.setBounds(18, 100, jmax(0, getWidth() - 36), jmax(0, contentHeight - 118));
     const int assignmentY = routing ? 70 : stackAssignmentY;
     const int assignmentDoneX = routing ? getWidth() - 98 : right - 74;
@@ -484,7 +551,8 @@ void Editor::layoutStackRack() {
     }
     const int rackHeight = mainBusFxRack.preferredHeightForWidth(fixedWidth);
     mainBusFxRack.setBounds((canvasWidth - fixedWidth) / 2, rackY, fixedWidth, rackHeight);
-    layoutCanvas.setSize(canvasWidth, mainBusFxRack.getBottom() + stackBottomPadding);
+    const bool pinnedPadding = view == View::fxOnly && latencyLabel.isVisible();
+    layoutCanvas.setSize(canvasWidth, mainBusFxRack.getBottom() + (pinnedPadding ? 0 : stackBottomPadding));
 }
 
 void Editor::syncDrawer() {
@@ -498,6 +566,7 @@ void Editor::syncDrawer() {
         switches[i].setVisible(stack);
     for (auto* button : {&theme, &reset, &copy, &paste}) button->setVisible(stack);
     presets.setVisible(view != View::fxOnly);
+
     meterPanel.setVisible(stack);
     sidechainBlendControls.setVisible(stack);
     mainBusFxRack.setVisible(!routing);
@@ -581,7 +650,17 @@ void Editor::visibilityChanged() {
     decorativeMotion.pause();
 }
 
+void Editor::syncLatencyFooter(const Processor::LatencyReadout& latency) {
+    if (latencyLabel.isVisible() != latency.showPluginReadout) {
+        latencyLabel.setVisible(latency.showPluginReadout);
+        presets.reserveStatusTrailingWidth(latency.showPluginReadout ? latencyLabelWidth : 0);
+        resized();
+    }
+    if (latency.showPluginReadout) latencyLabel.setText(latency.pluginText(), dontSendNotification);
+}
+
 void Editor::timerCallback() {
+    syncLatencyFooter(owner.getLatencyReadout());
     if (isShowing()) {
         const double now = Time::getMillisecondCounterHiRes() * 0.001;
         decorativeMotion.advance(now, true, owner.getMotionPercent());
@@ -750,9 +829,7 @@ void Editor::drawCanvas(Graphics& g) {
 
     g.setColour(p.accent);
     g.fillRect(18, 14, 4, 50);
-    g.drawRect(35, 22, 32, 32);
-    for (int x = 40; x <= 52; x += 6)
-        g.drawLine(static_cast<float>(x), 46.0f, static_cast<float>(x + 8), 30.0f, 2.3f);
+
     text(*this, g, "HEAVEN", {78, 16, 142, 27}, p.text, 23.0f, true);
     text(*this, g, "by lil grass block", {78, 42, 142, 18}, p.text, 12.0f);
 

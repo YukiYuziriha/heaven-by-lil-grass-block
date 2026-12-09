@@ -1422,7 +1422,21 @@ bool Processor::latencyDiffers(const ProcessingRequirements& request) const noex
 
 RoutingValidation Processor::applyProcessingGraph(const Graph& graph, const ProcessingRequirements& requirements) {
     const auto result = engine.requestGraph(graph, requirements.connectedVoices, requirements.independentVoices);
-    if (result) activeRequirements = requirements;
+    if (result) {
+        activeRequirements = requirements;
+        activeLatencyReadout.nodes = {};
+        activeLatencyReadout.count = graph.nodes.size();
+        for (size_t i = 0; i < graph.nodes.size(); ++i) {
+            const auto& node = graph.nodes[i];
+            // Source taps share the vocal alignment stage. FX report their own
+            // prepared latency, not upstream, parallel or wet-pocket padding.
+            const auto source = node.type == NodeType::lead || node.type == NodeType::voice
+                || node.type == NodeType::sidechain;
+            const int samples = source ? engine.vocalLatency()
+                : node.enabled || node.type == NodeType::crossover ? routingDeclaredLatency(node) : 0;
+            activeLatencyReadout.nodes[i] = {node.id, node.type, samples};
+        }
+    }
     return result;
 }
 
@@ -1478,6 +1492,17 @@ Graph Processor::qualitySnapshot(Graph graph) const {
 Graph Processor::getRoutingGraph() const {
     const std::lock_guard<std::recursive_mutex> lock(controlMutex);
     return qualitySnapshot(routingDraft);
+}
+
+Processor::LatencyReadout Processor::getLatencyReadout() const {
+    const std::lock_guard<std::recursive_mutex> lock(controlMutex);
+    auto readout = activeLatencyReadout;
+    readout.pluginSamples = getLatencySamples();
+    readout.sampleRate = processingSampleRate;
+    readout.pending = restartPending;
+    readout.showNodeReadouts = bool(routingLayout.getProperty(showNodeLatencyOption, true));
+    readout.showPluginReadout = bool(routingLayout.getProperty(showPluginLatencyOption, true));
+    return readout;
 }
 
 bool Processor::multibandLinearPhase(size_t slot, bool active) const {

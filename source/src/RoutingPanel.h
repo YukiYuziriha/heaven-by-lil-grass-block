@@ -625,6 +625,14 @@ public:
         selectedNode = id; selectedLink = -1;
         rebuildInspector(); saveLayout(); canvas.repaint();
     }
+    void focusEffect(uint32_t id) {
+        refreshGraphFromOwner();
+        if (const auto* target = node(id); target && isEffect(target->type)) {
+            selectEffect(id);
+            revealExpanded(*target);
+            saveLayout(); syncNodeCards(); canvas.repaint();
+        }
+    }
     // After opening Routing, focus the existing blend (including a manually wired one).
     bool selectSidechainBlend() {
         refreshGraphFromOwner();
@@ -1345,6 +1353,7 @@ private:
         return rejected;
     }
     void paintCanvas(juce::Graphics& g) {
+        const auto latency = owner.getLatencyReadout();
         struct PaintMeasurement {
             WorkCounters& counters;
             double start = juce::Time::getMillisecondCounterHiRes();
@@ -1446,8 +1455,18 @@ private:
                 g.drawText(isExpanded(n) ? "-" : "+", r, juce::Justification::centred);
                 heading = heading.withTrimmedRight(24);
             }
+            if (latency.showNodeReadouts) {
+                const auto lane = heading.removeFromRight(58).reduced(3, 6);
+                const int samples = latency.nodeSamples(n.id, n.type);
+                const auto time = latency.milliseconds(samples);
+                g.setColour(samples > 0 ? palette.text : palette.muted);
+                g.setFont(typography::fit(themeFont(theme, 11.5f), time, lane));
+                g.drawText(time, lane, juce::Justification::centredRight);
+            }
+            const auto title = nodeLabel(n);
+            g.setFont(typography::fit(themeFont(theme, 14.f, juce::Font::bold), title, heading));
             g.setColour(sidechain ? sidechainAccent : palette.text);
-            g.drawText(nodeLabel(n), heading, juce::Justification::centredLeft);
+            g.drawText(title, heading, juce::Justification::centredLeft);
             g.setFont(themeFont(theme, 12.5f));
             for (int pin = 0; pin < inputs(n); ++pin) {
                 const auto p = pinPoint(n, pin, false) - b.getTopLeft();
@@ -2704,8 +2723,12 @@ private:
             lastMaterialFrame = materialFrame;
             canvas.repaint();
         }
-        if (lastRestartPending != owner.routingRestartPending()) {
-            lastRestartPending = owner.routingRestartPending(); showStatus();
+        const auto latency = owner.getLatencyReadout();
+        if (latency != latencyReadout) {
+            const bool pendingChanged = latency.pending != latencyReadout.pending;
+            latencyReadout = latency;
+            if (pendingChanged) showStatus();
+            canvas.repaint();
         }
         const bool hasSidechain = sidechainAvailable();
         if (lastSidechainAvailable != hasSidechain) {
@@ -2791,7 +2814,7 @@ public:
 private:
     WorkCounters workCounters;
     double lastMaterialFrame = -1;
-    bool lastRestartPending = false;
+    Processor::LatencyReadout latencyReadout;
     bool lastSidechainAvailable = false;
     Processor& owner;
     FluidBackground background, canvasBackground, inspectorBackground;

@@ -306,6 +306,15 @@ void multibandPhaseActivation() {
           && processor->getLatencySamples() == 0 && !processor->routingRestartPending(),
           "default Multiband was not zero latency");
 
+    const auto checkReadout = [&](int expected, bool pending) {
+        const auto readout = processor->getLatencyReadout();
+        check(readout.pluginSamples == expected && readout.pending == pending
+              && readout.nodeSamples(100, NodeType::crossover) == expected
+              && readout.nodeSamples(13, NodeType::output) == 0
+              && readout.nodeSamples(100, NodeType::spatialEq) < 0,
+              "latency badges did not reflect the active graph and host compensation");
+    };
+    checkReadout(0, false);
     const auto toggle = [&](bool enabled, int before, int after) {
         {
             ActivationListener listener(*processor);
@@ -313,6 +322,7 @@ void multibandPhaseActivation() {
             check(processor->routingRestartPending() && processor->multibandLinearPhase(slot) == enabled
                   && processor->multibandLinearPhase(slot, true) != enabled,
                   "Multiband phase toggle did not defer the active mode change");
+            checkReadout(before, true);
             pumpActivationTimers();
             check(listener.requests == 1 && listener.pendingAtRequest && listener.latencyAtRequest == before,
                   "Multiband phase toggle did not request host reactivation exactly once at the old latency");
@@ -323,6 +333,7 @@ void multibandPhaseActivation() {
         check(!processor->routingRestartPending() && processor->multibandLinearPhase(slot, true) == enabled
               && processor->getLatencySamples() == after,
               "Multiband phase reactivation applied the wrong mode or latency");
+        checkReadout(after, false);
     };
     toggle(true, 0, latency);
     juce::MemoryBlock saved;
@@ -333,9 +344,12 @@ void multibandPhaseActivation() {
     auto restored = std::make_unique<Processor>();
     restored->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
     check(restored->multibandLinearPhase(slot), "saved Multiband graph did not restore linear phase");
-    restored->prepareToPlay(48000., blockSize);
+    restored->prepareToPlay(96000., blockSize);
     check(restored->multibandLinearPhase(slot, true) && restored->getLatencySamples() == latency,
           "restored Multiband did not activate at 512 samples");
+    const auto restoredReadout = restored->getLatencyReadout();
+    check(restoredReadout.milliseconds(restoredReadout.pluginSamples) == "5.33 ms",
+          "latency display did not follow the host sample rate");
     restored->releaseResources();
 }
 

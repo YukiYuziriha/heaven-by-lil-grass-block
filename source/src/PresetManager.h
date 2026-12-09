@@ -499,7 +499,8 @@ class PresetBar final : public juce::Component {
     };
 public:
     static constexpr int controlRowHeight = ActionTextButton::rowHeight, statusRowHeight = 22;
-    static constexpr int preferredHeight = controlRowHeight + 2 + statusRowHeight;
+    static constexpr int statusRowTop = controlRowHeight + 2;
+    static constexpr int preferredHeight = statusRowTop + statusRowHeight;
     explicit PresetBar(Processor& processor, juce::File preferencesFile = {}) : manager(processor, preferencesFile) {
         setWantsKeyboardFocus(false);
         for (auto* button : {&refreshButton, &folderButton, &saveButton, &undoButton}) {
@@ -537,6 +538,7 @@ public:
         };
         refresh();
     }
+    void reserveStatusTrailingWidth(int width) { statusTrailingWidth = width; resized(); }
     std::function<void()> onPatchLoaded;
     PresetManager& getManager() noexcept { return manager; }
     void refresh() {
@@ -578,7 +580,7 @@ public:
         placeButton(refreshButton, 68);
         browser.setBounds(row.reduced(gap / 2, 0));
         area.removeFromTop(2);
-        status.setBounds(area.reduced(3, 0));
+        status.setBounds(area.withTrimmedRight(statusTrailingWidth).reduced(3, 0));
     }
 private:
     PresetManager manager;
@@ -588,7 +590,7 @@ private:
     FooterActionButton refreshButton{"Refresh"}, folderButton{"Folder..."}, saveButton{"Save..."}, undoButton{"Undo load"};
     std::unique_ptr<juce::FileChooser> chooser;
     bool choosing = false;
-    int lastLoaded = 0;
+    int lastLoaded = 0, statusTrailingWidth = 0;
     void report(const juce::Result& result, const juce::String& success, bool loaded = false) {
         const auto message = result.failed() ? result.getErrorMessage() : success;
         status.setText(message, juce::dontSendNotification); status.setTooltip(message);
