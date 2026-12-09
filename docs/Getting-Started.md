@@ -212,6 +212,21 @@ HEAVEN requests host reactivation only when the total reported latency needs to
 change. The host decides when to apply it; until then, the running path and its
 reported latency stay aligned. Same-latency routing edits apply without reactivation.
 
+#### Latency readouts
+
+The **gear** at the top left (where the HEAVEN square used to be) opens a settings
+menu with two checkboxes: **node latency** and **plugin latency**. Both are on by
+default and are saved with the plugin state.
+
+- **Node latency** shows each FX tab's own prepared latency in FX Only (for example
+  `10.67 ms`) and a small `0 ms` tag on every Routing node. Multiband also shows its
+  **Active** latency, and `| 10.67 ms pending` while a Linear Phase request waits
+  for the host.
+- **Plugin latency** shows the total the plugin reports to the host. It sits in the
+  bottom padding of FX Only, and under the preset strip in Routing. While a
+  change is waiting for the host it reads `Plugin latency: 0 ms (pending)`.
+- Turning plugin latency off in FX Only gives that bottom space back to the rack.
+
 ## Shape only the wet signal
 
 In **Routing**, an FX node’s **Wet Out** (right) and **Wet Return** (left) are

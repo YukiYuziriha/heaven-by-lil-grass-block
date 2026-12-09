@@ -776,10 +776,13 @@ void tabbedInspectorsAndScreenshots(Processor& owner, const juce::File& output) 
                        "Chorale stacks its two fat sliders with a 2px gap");
             } else {
                 auto* tone = find(*card, "mainBusFxFullPanel");
-                expect(tone && tone->getY() == 0 && tone->getWidth() == body->getViewedComponent()->getWidth(),
-                       "Tone inspector retains full width and starts at the top without a Mix strip");
-                expect(tone->isParentOf(mixControl) && mixControl->getY() < 64,
-                       "Tone Mix is in the shared top row");
+                expect(tone && tone->getY() <= VolumeMatchControls::rowHeight + 4 && tone->isParentOf(mixControl),
+                       "Tone inspector owns its Mix instead of duplicating it in the card");
+                if (auto* effectTab = find(*tone, "mainBusFxEffectTab")) {
+                    const auto tabs = tone->getLocalArea(effectTab, effectTab->getLocalBounds());
+                    const auto mixRow = tone->getLocalArea(mixControl, mixControl->getLocalBounds());
+                    expect(mixRow.getY() >= tabs.getBottom(), "EQ8 Mix is at the top of the Effect parameters below the tabs");
+                } else expect(mixControl->getY() < 64, "untabbed Tone Mix is in the shared top row");
                 auto* eqGraph = descendant<toneui::EqGraph>(*tone);
                 expect(eqGraph && eqGraph->getWidth() > 200, "full-width Tone retains its usable EQ graph");
             }
@@ -895,6 +898,550 @@ void tabbedInspectorsAndScreenshots(Processor& owner, const juce::File& output) 
     expect(processorRouting::encode(owner.getRoutingGraph(), "Graph").toXmlString() == before, "layout and scrolling never publish topology");
     std::cout << "Rack row PNGs: " << output.getFullPathName() << std::endl;
 }
+void filterMotionScreenshots(const juce::File& output) {
+    auto storage = std::make_unique<Processor>();
+    auto& owner = *storage;
+    struct Fixture {
+        NodeType type;
+        const char* name;
+        uint32_t id = 0;
+        size_t slot = 0;
+        FilterMotionSettings state{};
+    };
+    std::array<Fixture, 4> fixtures{{
+        {NodeType::xpFilter, "xp-filter"},
+        {NodeType::synthFilter, "synth-filter"},
+        {NodeType::equalizer, "eq8"},
+        {NodeType::spatialEq, "3d-eq"}
+    }};
+    auto graph = defaultGraph();
+    for (auto& fixture : fixtures) {
+        auto edit = mainBusFx::add(graph, fixture.type);
+        expect(edit.changed, "add filter motion fixture node");
+        graph = std::move(edit.graph);
+        const auto effects = mainBusFx::discover(graph).effects;
+        expect(!effects.empty(), "inserted filter is discoverable in the rack");
+        fixture.id = effects.back();
+        const auto* node = mainBusFx::find(graph, fixture.id);
+        const auto slot = routingFxSlot(fixture.id);
+        expect(node && node->type == fixture.type && slot > 0, "filter motion fixture has a mapped rack node");
+        fixture.slot = size_t(slot);
+    }
+    juce::String error;
+    expect(owner.setRoutingGraph(graph, error), "publish filter motion rack fixture");
+    const auto routingBefore = processorRouting::encode(owner.getRoutingGraph(), "Graph").toXmlString();
+    for (auto& fixture : fixtures) {
+        auto& s = fixture.state;
+        s.keytrack = true;
+        s.audioPitch = fixture.type == NodeType::spatialEq;
+        s.offset = 3.f;
+        s.track = {true, -5.f, 85.f};
+        s.envelope = {true, 12.f, 45.f, 70.f, 160.f, 55.f, 280.f};
+        s.bandTracks[1] = {true, 7.f, 120.f};
+        s.bandEnvelopes[1] = {true, -9.f, 120.f, 55.f, 240.f, 40.f, 420.f};
+        owner.setFilterMotion(fixture.slot, s);
+        if (fixture.type == NodeType::spatialEq) {
+            using namespace processorRouting;
+            set(owner, spatialEqBandParameterId(fixture.slot, 1, spatialOn), 1.f);
+            set(owner, spatialEqBandParameterId(fixture.slot, 1, spatialFrequency), 650.f);
+            set(owner, spatialEqBandParameterId(fixture.slot, 1, spatialGain), 7.f);
+            set(owner, spatialEqBandParameterId(fixture.slot, 1, spatialDepth), 65.f);
+        }
+    }
+    RoutingPanel routing(owner);
+    MainBusFxRackPanel rack(owner);
+    rack.commitGraph = [&](const Graph& candidate, juce::String& rejection) { return routing.commitExternalGraphEdit(candidate, rejection); };
+    rack.sync();
+    rack.getProperties().set(vocalstackAnimationTimeOverrideProperty, 0.0);
+    rack.setSize(904, constrainedRackHeight);
+    guiTestDisplay::attach(rack);
+    pump();
+    ParameterEditGuard parameters(owner);
+
+    const auto click = [](juce::TextButton& button) {
+        expect(button.isVisible() && button.isEnabled() && button.onClick, "visible filter motion button has an action");
+        auto* focus = juce::Component::getCurrentlyFocusedComponent();
+        button.onClick();
+        expect(juce::Component::getCurrentlyFocusedComponent() == focus, "filter motion buttons are passive");
+    };
+    const auto checkState = [&](const Fixture& fixture, const char* message) {
+        expect(packFilterMotion(owner.getFilterMotion(fixture.slot)) == packFilterMotion(fixture.state), message);
+    };
+    const auto responseGraph = [](juce::Component& effect, NodeType type) -> juce::Component* {
+        if (type == NodeType::spatialEq) return descendant<SpatialEqView>(effect);
+        if (type == NodeType::equalizer) return descendant<toneui::EqGraph>(effect);
+        return find(effect, "utilityVisual");
+    };
+    for (auto& fixture : fixtures) {
+        auto& card = *selectRackNode(rack, fixture.id);
+        auto* effectTab = dynamic_cast<juce::TextButton*>(find(card, "mainBusFxEffectTab"));
+        auto* motionTab = dynamic_cast<juce::TextButton*>(find(card, "mainBusFxFilterMotionTab"));
+        auto* effect = find(card, "mainBusFxFullPanel");
+        auto* motion = dynamic_cast<FilterMotionPanel*>(find(card, "mainBusFxFilterMotion"));
+        expect(effectTab && motionTab && effect && motion, "filter card exposes both inspector pages");
+        expect(effectTab->getButtonText() == "Effect" && motionTab->getButtonText() == "Keytrack / Envelope",
+               "filter card names both inspector tabs");
+        auto* plot = responseGraph(*effect, fixture.type);
+        auto* match = find(card, fxVolumeMatchParameterId(fixture.slot));
+        const auto parameterId = fixture.type == NodeType::spatialEq
+            ? spatialEqBandParameterId(fixture.slot, 0, processorRouting::spatialDepth)
+            : fxParameterId(fixture.slot, "Mix");
+        auto* parameter = find(*effect, parameterId);
+        expect(plot && match && parameter, "filter card has its original graph, Volume Match and effect controls");
+        auto* parent = plot->getParentComponent();
+        const auto plotBounds = card.getLocalArea(plot, plot->getLocalBounds());
+        const auto checkPage = [&](bool showMotion) {
+            expect(effectTab->getToggleState() == !showMotion && motionTab->getToggleState() == showMotion
+                       && effect->isShowing() && parameter->isShowing() == !showMotion
+                       && match->isShowing() == !showMotion && motion->isShowing() == showMotion,
+                   "tabs switch only effect and motion parameter visibility");
+            expect(responseGraph(*effect, fixture.type) == plot && plot->getParentComponent() == parent
+                       && plot->isShowing() && card.getLocalArea(plot, plot->getLocalBounds()) == plotBounds,
+                   "the original 2D or GPU response graph stays mounted at the same bounds");
+            checkState(fixture, "switching filter pages preserves motion settings");
+        };
+        checkPage(false);
+        click(*motionTab); checkPage(true);
+        click(*effectTab); checkPage(false);
+        click(*motionTab); checkPage(true);
+
+        auto* source = find(*motion, "filterMotionPitchSource");
+        expect(source && source->getNumChildComponents() == 2, "pitch sources share one selector");
+        auto* midiSource = dynamic_cast<juce::TextButton*>(source->getChildComponent(0));
+        auto* audioSource = dynamic_cast<juce::TextButton*>(source->getChildComponent(1));
+        expect(midiSource && audioSource && midiSource->getButtonText() == "MIDI" && audioSource->getButtonText() == "Audio Pitch"
+                   && midiSource->getRight() == audioSource->getX() && midiSource->getY() == audioSource->getY(),
+               "MIDI and Audio Pitch are adjacent segments in one frame");
+        click(*audioSource);
+        expect(!midiSource->getToggleState() && audioSource->getToggleState() && owner.getFilterMotion(fixture.slot).audioPitch,
+               "selecting Audio Pitch deselects MIDI");
+        click(*midiSource);
+        expect(midiSource->getToggleState() && !audioSource->getToggleState() && !owner.getFilterMotion(fixture.slot).audioPitch,
+               "selecting MIDI deselects Audio Pitch");
+        if (fixture.state.audioPitch) click(*audioSource);
+        checkState(fixture, "pitch source selection does not modify other motion settings");
+
+        auto* band1 = dynamic_cast<juce::TextButton*>(find(*motion, "filterMotionBand1"));
+        auto* band2 = dynamic_cast<juce::TextButton*>(find(*motion, "filterMotionBand2"));
+        if (fixture.type == NodeType::xpFilter || fixture.type == NodeType::synthFilter) {
+            expect(!band1 && !band2, "standalone filter has no EQ band selector");
+            continue;
+        }
+        const bool sharedBands = fixture.type == NodeType::spatialEq;
+        if (sharedBands) {
+            expect(!band1 && !band2, "3D EQ does not create a second band selector");
+            band1 = dynamic_cast<juce::TextButton*>(find(*effect, "spatialRackBand1"));
+            band2 = dynamic_cast<juce::TextButton*>(find(*effect, "spatialRackBand2"));
+        }
+        expect(band1 && band2 && band1->isVisible() == sharedBands && band2->isVisible() == sharedBands,
+               "only 3D EQ always shows its original band row on the motion page");
+        const auto button = [&](const char* text, int occurrence = 0) -> juce::TextButton& {
+            for (auto* child : motion->getChildren())
+                if (auto* b = dynamic_cast<juce::TextButton*>(child); b && b->getButtonText() == text && occurrence-- == 0)
+                    return *b;
+            throw std::runtime_error((juce::String("Missing motion button: ") + text).toStdString());
+        };
+        auto* offset = dynamic_cast<juce::Slider*>(find(*motion, "filterMotionTrackOffset"));
+        juce::Slider* attack = nullptr;
+        for (auto* child : motion->getChildren())
+            if (auto* slider = descendant<juce::Slider>(*child); slider && slider->getName() == "Attack") attack = slider;
+        expect(offset && attack, "EQ exposes tracking offset and envelope attack controls");
+
+        // The two identically labelled buttons belong to Keytrack and Envelope, in that order.
+        auto& bandTrack = button("Per Band");
+        auto& bandEnv = button("Per Band", 1);
+        auto& fullTrack = button("Full");
+        auto& globalEnv = button("Global");
+        click(bandTrack); fixture.state.keytrackPerBand = true;
+        checkState(fixture, "per-band keytrack does not change envelope scope");
+        expect(bandTrack.getToggleState() && globalEnv.getToggleState() && band1->isVisible() && band2->isVisible(),
+               "per-band keytrack alone shows band selectors");
+        click(*band2);
+        expect(band2->getToggleState() && !band1->getToggleState()
+                   && offset->getValue() == 7.0 && attack->getValue() == 45.0,
+               "selecting band 2 changes only the per-band control readback");
+        offset->setValue(8, juce::sendNotificationSync);
+        fixture.state.bandTracks[1].offset = 8.f;
+        checkState(fixture, "tracking offset edits only the selected band's track");
+
+        click(bandEnv); fixture.state.envelopePerBand = true;
+        checkState(fixture, "per-band envelope preserves per-band keytrack");
+        expect(bandEnv.getToggleState() && band2->getToggleState() && attack->getValue() == 120.0,
+               "per-band envelope opens the selected band's settings");
+        attack->setValue(150, juce::sendNotificationSync);
+        fixture.state.bandEnvelopes[1].attack = 150.f;
+        checkState(fixture, "envelope attack edits only the selected band's envelope");
+
+        click(fullTrack); fixture.state.keytrackPerBand = false;
+        checkState(fixture, "full keytrack preserves per-band envelope");
+        expect(fullTrack.getToggleState() && bandEnv.getToggleState() && band2->isVisible()
+                   && offset->getValue() == -5.0 && attack->getValue() == 150.0,
+               "per-band envelope alone keeps band selectors and its own readback");
+        click(globalEnv); fixture.state.envelopePerBand = false;
+        checkState(fixture, "global envelope preserves full keytrack and dormant band settings");
+        expect(globalEnv.getToggleState() && band1->isVisible() == sharedBands && band2->isVisible() == sharedBands
+                   && attack->getValue() == 45.0,
+               "global envelope restores its readback without hiding the shared 3D EQ row");
+
+        // Capture contrasting real configurations: EQ8 with both scopes per-band,
+        // 3D EQ with full keytrack and per-band envelope.
+        if (fixture.type == NodeType::equalizer) { click(bandTrack); fixture.state.keytrackPerBand = true; }
+        click(bandEnv); fixture.state.envelopePerBand = true;
+        click(*band2);
+        checkState(fixture, "returning to per-band mode retains the authored scope values");
+    }
+
+    owner.prepareToPlay(48000, 1024);
+    juce::AudioBuffer<float> audio(juce::jmax(owner.getTotalNumInputChannels(), owner.getTotalNumOutputChannels()), 1024);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, juce::uint8(100)), 0);
+    for (int block = 0; block < 10; ++block) {
+        audio.clear();
+        owner.processBlock(audio, midi);
+        midi.clear();
+    }
+    midi.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+    audio.clear();
+    owner.processBlock(audio, midi);
+    for (const auto& fixture : fixtures) {
+        const auto envelope = owner.getFilterMotionEnvelope(fixture.slot, fixture.state.envelopePerBand ? 2 : 0);
+        expect(envelope.stage == FilterMotionEnvelopeStage::release && envelope.releaseStartLevel > envelope.level
+                   && std::abs(envelope.releaseStartMs - (10240.f / 48.f)) < .1f,
+               "capture a live release driven by MIDI with the actual note-off time and level");
+    }
+
+    const auto checkText = [](const juce::String& text, const juce::Font& font, juce::Rectangle<int> area) {
+        expect(!text.isEmpty() && font.getHeight() <= float(area.getHeight())
+                   && juce::GlyphArrangement::getStringWidth(font, text) <= float(area.getWidth()) + .5f,
+               ("filter motion text fits without clipping: " + text).toRawUTF8());
+    };
+    const auto checkButtonText = [&](juce::TextButton& button, juce::Viewport& body) {
+        checkText(button.getButtonText(), button.getLookAndFeel().getTextButtonFont(button, button.getHeight()),
+                  button.getLocalBounds().reduced(actionButtonStyle::textInset, 0));
+        if (button.isEnabled()) {
+            const auto centreInContent = body.getViewedComponent()->getLocalPoint(&button, button.getLocalBounds().getCentre());
+            const auto scroll = body.getViewPosition();
+            if (!body.getViewArea().contains(centreInContent)) body.setViewPosition(0, centreInContent.y - body.getViewHeight() / 2);
+            const auto centre = rack.getLocalPoint(&button, button.getLocalBounds().getCentre());
+            expect(rack.getComponentAt(centre) == &button, "visible filter motion button can be scrolled into view and hit");
+            body.setViewPosition(scroll);
+        }
+    };
+    const std::array<const char*, 4> skins{"device", "neon", "spectral", "grass"};
+    for (const int width : {400, 620, 904, 1040}) {
+        rack.removeFromDesktop();
+        int height = 0;
+        for (const auto& fixture : fixtures) {
+            selectRackNode(rack, fixture.id);
+            height = juce::jmax(height, rack.preferredHeightForWidth(width));
+        }
+        rack.setSize(width, height);
+        const auto work = guiTestDisplay::selected().userArea;
+        if (width <= work.getWidth() && height <= work.getHeight()) guiTestDisplay::attach(rack);
+        else {
+            rack.setVisible(true);
+            std::cout << "OFFSCREEN filter motion " << width << "px fixture exceeds selected display work area\n";
+        }
+        std::vector<std::vector<juce::Rectangle<int>>> reference(fixtures.size());
+        for (size_t skin = 0; skin < skins.size(); ++skin) {
+            owner.setSkin(int(skin));
+            rack.getProperties().set(vocalstackThemeProperty, int(skin));
+            rack.setNeon(skin == 1);
+            for (size_t i = 0; i < fixtures.size(); ++i) {
+                const auto& fixture = fixtures[i];
+                auto& card = *selectRackNode(rack, fixture.id);
+                auto* motion = dynamic_cast<FilterMotionPanel*>(find(card, "mainBusFxFilterMotion"));
+                expect(motion && motion->isVisible() && componentTheme(*motion) == static_cast<Theme>(skin),
+                       "reselecting a filter restores its motion page in the active skin");
+                auto* effect = find(card, "mainBusFxFullPanel");
+                auto* plot = effect ? responseGraph(*effect, fixture.type) : nullptr;
+                auto* body = viewportIn(card);
+                expect(plot && body && body->getViewedComponent(), "persistent graph shares the card's vertical viewport");
+                auto& content = *body->getViewedComponent();
+                body->setViewPosition(0, 0);
+                const auto plotBounds = content.getLocalArea(plot, plot->getLocalBounds());
+                const auto motionBounds = content.getLocalArea(motion, motion->getLocalBounds());
+                const bool spatial = fixture.type == NodeType::spatialEq;
+                const bool spatialSide = spatial && width >= 620;
+                if (fixture.type == NodeType::equalizer)
+                    expect(plotBounds.getX() == 8 && plotBounds.getRight() == content.getWidth() - 8,
+                           "EQ8 response graph spans the full padded content width");
+                const auto envelopeBounds = content.getLocalArea(motion, motion->envelopeGraphBounds());
+                int bandsBottom = plotBounds.getBottom();
+                if (spatial) {
+                    juce::Rectangle<int> previous;
+                    for (int band = 1; band <= 8; ++band) {
+                        auto* button = dynamic_cast<juce::TextButton*>(find(*effect, "spatialRackBand" + juce::String(band)));
+                        expect(button && button->isShowing(), "motion shows the original numbered 3D EQ chip");
+                        const auto b = content.getLocalArea(button, button->getLocalBounds());
+                        expect(b.getY() == plotBounds.getBottom() + 6 && b.getX() >= previous.getRight(),
+                               "3D EQ band chips remain in one row immediately below the 3D plot");
+                        checkButtonText(*button, *body);
+                        previous = b;
+                    }
+                    bandsBottom = previous.getBottom();
+                    if (spatialSide)
+                        expect(envelopeBounds.getX() > plotBounds.getRight() && envelopeBounds.getY() < plotBounds.getBottom(),
+                               "3D EQ shows its envelope next to, not on top of, the response plot");
+                }
+                const auto checkVisiblePlot = [&] {
+                    const auto centre = rack.getLocalPoint(plot, plot->getLocalBounds().getCentre());
+                    expect(plot->isShowing() && responseGraph(*effect, fixture.type) == plot
+                               && !plotBounds.isEmpty() && body->getViewArea().contains(plotBounds)
+                               && content.getLocalArea(plot, plot->getLocalBounds()) == plotBounds
+                               && rack.getComponentAt(centre) == plot,
+                           "the same unclipped response graph is visible and interactive on both pages");
+                };
+                checkVisiblePlot();
+                expect(content.getLocalBounds().contains(motionBounds) && motionBounds.contains(envelopeBounds)
+                           && (spatialSide || motion->getHeight() == motion->preferredHeightForWidth(motion->getWidth())),
+                       "scrollable inspector fits the complete filter motion page");
+                std::vector<juce::Rectangle<int>> bounds{plotBounds, motionBounds};
+                auto* effectTab = dynamic_cast<juce::TextButton*>(find(card, "mainBusFxEffectTab"));
+                auto* motionTab = dynamic_cast<juce::TextButton*>(find(card, "mainBusFxFilterMotionTab"));
+                for (auto* tab : {effectTab, motionTab}) {
+                    expect(tab && tab->isShowing(), "page tab is visible");
+                    const auto tabBounds = content.getLocalArea(tab, tab->getLocalBounds());
+                    expect(body->getViewArea().contains(tabBounds) && tabBounds.getBottom() <= motionBounds.getY(),
+                           "tabs are visible above the switched controls");
+                    if (spatialSide)
+                        expect(tabBounds.getX() >= envelopeBounds.getX() && tabBounds.getRight() <= motionBounds.getRight()
+                                   && tabBounds.getY() < plotBounds.getBottom(),
+                               "3D EQ tabs sit in the right column beside the plot");
+                    else
+                        expect(tabBounds.getY() >= bandsBottom && tabBounds.getY() - bandsBottom <= 12,
+                               "stacked tabs sit immediately under the plot and any shared band row");
+                    checkButtonText(*tab, *body);
+                    bounds.push_back(tabBounds);
+                }
+                expect(!bounds[2].intersects(bounds[3]), "filter motion page tabs do not overlap");
+                std::vector<juce::Rectangle<int>> cells;
+                int rotaryCount = 0;
+                const auto checkControls = [&](auto&& self, juce::Component& parent) -> void {
+                    for (auto* child : parent.getChildren()) if (child->isVisible()) {
+                        const auto b = child->getBounds();
+                        expect(!b.isEmpty() && parent.getLocalBounds().contains(b), "visible filter motion control fits its parent");
+                        bounds.push_back(b);
+                        if (&parent == motion) {
+                            for (const auto& cell : cells) expect(!cell.intersects(b), "filter motion control cells do not overlap");
+                            cells.push_back(b);
+                        }
+                        if (auto* btt = dynamic_cast<juce::TextButton*>(child)) checkButtonText(*btt, *body);
+                        if (auto* label = dynamic_cast<juce::Label*>(child)) {
+                            auto& style = label->getLookAndFeel();
+                            checkText(label->getText(), style.getLabelFont(*label),
+                                      style.getLabelBorderSize(*label).subtractedFrom(label->getLocalBounds()));
+                        }
+                        if (auto* slider = dynamic_cast<juce::Slider*>(child)) {
+                            ++rotaryCount;
+                            if (spatial) {
+                                constexpr auto token = fxui::knobCell(fxui::Density::stack, fxui::KnobSize::medium);
+                                const auto cell = content.getLocalArea(&parent, parent.getLocalBounds());
+                                expect(cell.getWidth() == token.width && cell.getHeight() == token.height,
+                                       "3D EQ motion uses the shared medium knob size");
+                                const bool tracking = slider->getName() == "Note Offset" || slider->getName() == "Tracking"
+                                    || slider->getName() == "Manual Shift";
+                                if (tracking) {
+                                    expect(cell.getY() >= bandsBottom && (!spatialSide || cell.getRight() <= envelopeBounds.getX()),
+                                           "keytrack knobs sit below the band row, clear of the envelope graph");
+                                } else {
+                                    expect(cell.getY() >= envelopeBounds.getBottom(), "envelope knobs sit below their graph");
+                                }
+                            }
+                        }
+                        self(self, *child);
+                    }
+                };
+                checkControls(checkControls, *motion);
+                expect(rotaryCount == 9, "all nine filter motion rotaries are present and visible");
+                if (skin == 0) reference[i] = std::move(bounds);
+                else expect(bounds == reference[i], "filter motion geometry is shared across skins");
+                checkState(fixture, "skin and width changes preserve filter motion settings");
+                const auto checkNoteOffset = [&] {
+                    auto* offset = dynamic_cast<juce::Slider*>(find(*motion, "filterMotionTrackOffset"));
+                    auto* manual = find(*motion, "filterMotionManualShift");
+                    expect(offset && manual && offset->getName() == "Note Offset", "3D EQ has its original Note Offset rotary");
+                    const auto countOffsets = [&](auto&& self, juce::Component& parent) -> int {
+                        int count = parent.getComponentID() == "filterMotionTrackOffset" ? 1 : 0;
+                        for (auto* child : parent.getChildren()) count += self(self, *child);
+                        return count;
+                    };
+                    auto* cell = offset->getParentComponent();
+                    const auto cellBounds = content.getLocalArea(cell, cell->getLocalBounds());
+                    auto* manualCell = manual->getParentComponent();
+                    const auto manualBounds = content.getLocalArea(manualCell, manualCell->getLocalBounds());
+                    auto* hit = rack.getComponentAt(rack.getLocalPoint(offset, offset->getLocalBounds().getCentre()));
+                    expect(countOffsets(countOffsets, *effect) == 1 && offset->isShowing()
+                               && body->getViewPositionY() == 0 && body->getViewArea().contains(cellBounds)
+                               && (hit == offset || (hit && offset->isParentOf(hit)))
+                               && cellBounds.getRight() <= envelopeBounds.getX() && cellBounds.getY() == manualBounds.getY(),
+                           "one Note Offset rotary, including its caption, is visible and interactive on the first row without scrolling");
+                };
+                if (spatialSide) checkNoteOffset();
+                const bool capture = width == 904 || (width == 400 && skin == 1)
+                    || (spatial && width == 1040 && skin == 1);
+                const auto snapshot = [&](const char* page) {
+                    if (!capture) return;
+                    pump();
+                   #if JUCE_WINDOWS
+                    // Software component snapshots do not include the native OpenGL surface.
+                    // Reuse its existing GPU readback only for capture, then resume rendering.
+                    auto* tone = rack.isOnDesktop() ? dynamic_cast<ToneEffectPanel*>(effect) : nullptr;
+                    if (tone) tone->setRoutingDragPreview(true);
+                   #endif
+                    writeSnapshot(rack, output, juce::String("rack-filter-") + page + "-" + fixture.name
+                                  + "-" + juce::String(width) + "-" + skins[skin]);
+                   #if JUCE_WINDOWS
+                    if (tone) tone->setRoutingDragPreview(false);
+                   #endif
+                };
+                snapshot("motion");
+                if (spatial && width == 904 && skin == 0) {
+                    // A shorter FX Only view can scroll the knobs without clipping either graph.
+                    rack.setSize(width, 460);
+                    expect(content.getHeight() > body->getViewHeight(), "short wide FX rack has motion overflow");
+                    checkVisiblePlot();
+                    expect(body->getViewArea().contains(envelopeBounds), "short FX rack still shows both complete graphs");
+                    for (auto* tab : {effectTab, motionTab})
+                        expect(body->getViewArea().contains(content.getLocalArea(tab, tab->getLocalBounds())),
+                               "both 3D EQ tabs are visible in the short wide rack");
+                    snapshot("motion-short");
+                    rack.setSize(width, height);
+                }
+                if (spatial) click(*dynamic_cast<juce::TextButton*>(find(*effect, "spatialRackBand1")));
+                click(*effectTab);
+                expect(!motion->isShowing(), "Effect page hides the motion controls");
+                checkVisiblePlot();
+                if (spatial || fixture.type == NodeType::equalizer) {
+                    std::vector<juce::Rectangle<int>> bandKnobs;
+                    const auto checkKnob = [&](const juce::String& id) {
+                        auto* cell = find(*effect, id);
+                        while (cell && !dynamic_cast<toneui::Control*>(cell)) cell = cell->getParentComponent();
+                        expect(cell && cell->isShowing(), "Effect page shows the original band knob");
+                        constexpr auto token = fxui::knobCell(fxui::Density::stack, fxui::KnobSize::large);
+                        const auto b = content.getLocalArea(cell, cell->getLocalBounds());
+                        expect(body->getViewArea().contains(b) && b.getWidth() == token.width && b.getHeight() == token.height,
+                               "3D EQ and EQ8 band knobs are visible at the same large rack cell size");
+                        if (spatialSide)
+                            expect(b.getX() >= envelopeBounds.getX() && b.getRight() <= motionBounds.getRight(),
+                                   "3D EQ Effect knobs occupy the same right column as motion controls");
+                        else
+                            expect(b.getY() >= plotBounds.getBottom(), "stacked Effect knobs are below the plot");
+                        bandKnobs.push_back(b);
+                    };
+                    if (spatial) {
+                        for (size_t field = processorRouting::spatialFrequency; field <= processorRouting::spatialDepth; ++field)
+                            checkKnob(spatialEqBandParameterId(fixture.slot, 0, field));
+                        if (spatialSide) {
+                            const auto& a = bandKnobs[0];
+                            const auto& b = bandKnobs[1];
+                            const auto& c = bandKnobs[2];
+                            const auto& d = bandKnobs[3];
+                            expect(a.getY() < plotBounds.getBottom() && a.getY() == b.getY() && c.getY() == d.getY()
+                                       && a.getX() == c.getX() && b.getX() == d.getX()
+                                       && a.getRight() <= b.getX() && a.getBottom() <= c.getY(),
+                                   "3D EQ restores the two-by-two band knob grid alongside the plot");
+                            const auto findBand = [](auto&& self, juce::Component& parent, const juce::String& name) -> juce::Component* {
+                                if (parent.getName() == name) return &parent;
+                                for (auto* child : parent.getChildren())
+                                    if (auto* found = self(self, *child, name)) return found;
+                                return nullptr;
+                            };
+                            juce::Rectangle<int> firstBand, previousBand;
+                            for (int band = 1; band <= 8; ++band) {
+                                auto* button = findBand(findBand, *effect, "Select EQ band " + juce::String(band));
+                                expect(button && button->isShowing(), "3D EQ shows all original band buttons");
+                                const auto chip = content.getLocalArea(button, button->getLocalBounds());
+                                if (band == 1) firstBand = chip;
+                                else expect(chip.getY() == firstBand.getY() && chip.getX() >= previousBand.getRight(),
+                                            "3D EQ band buttons form one full-width row");
+                                previousBand = chip;
+                            }
+                            expect(firstBand.getX() == plotBounds.getX() + 1 && firstBand.getY() >= plotBounds.getBottom()
+                                       && firstBand.getY() >= c.getBottom() && previousBand.getRight() > plotBounds.getRight(),
+                                   "3D EQ's band row sits underneath the plot and knobs, not in the right column");
+                        }
+                    } else {
+                        for (auto* field : {"Frequency", "Gain", "Q"}) checkKnob(eqBandParameterId(fixture.slot, 0, field));
+                    }
+                }
+                snapshot("effect");
+                if (spatial) click(*dynamic_cast<juce::TextButton*>(find(*effect, "spatialRackBand2")));
+                click(*motionTab);
+            }
+        }
+    }
+    parameters.check();
+    expect(processorRouting::encode(owner.getRoutingGraph(), "Graph").toXmlString() == routingBefore,
+           "filter motion interactions do not publish routing topology");
+    // Prove the editor follows incoming MIDI, not a moving envelope, spectrum, or audio pitch detector.
+    rack.removeFromDesktop();
+    rack.setSize(904, 792);
+    rack.getProperties().set(vocalstackThemeProperty, int(Theme::neon));
+    owner.setSkin(int(Theme::neon));
+    rack.setNeon(true);
+    guiTestDisplay::attach(rack);
+    for (const auto& fixture : fixtures) {
+        FilterMotionSettings midiOnly;
+        midiOnly.keytrack = midiOnly.track.enabled = true;
+        owner.setFilterMotion(fixture.slot, midiOnly);
+        if (fixture.type == NodeType::equalizer) {
+            set(owner, "fx" + juce::String(int(fixture.slot)) + "EqBand1On", 1.f);
+            set(owner, "fx" + juce::String(int(fixture.slot)) + "EqBand1Frequency", 650.f);
+            set(owner, "fx" + juce::String(int(fixture.slot)) + "EqBand1Gain", 12.f);
+        }
+        auto& card = *selectRackNode(rack, fixture.id);
+        auto* effect = find(card, "mainBusFxFullPanel");
+        auto* plot = effect ? responseGraph(*effect, fixture.type) : nullptr;
+        expect(plot && plot->isShowing(), "MIDI curve proof shows the original plot");
+        auto* body = viewportIn(card);
+        expect(body != nullptr, "MIDI curve proof has a scrollable rack body");
+        body->setViewPosition(0, 0);
+        const auto plotArea = rack.getLocalArea(plot, plot->getLocalBounds());
+        juce::Image first;
+        float firstShift = 0.f;
+        for (const int note : {48, 72}) {
+            midi.clear();
+            midi.addEvent(juce::MidiMessage::allNotesOff(1), 0);
+            midi.addEvent(juce::MidiMessage::noteOn(1, note, juce::uint8(100)), 1);
+            for (int block = 0; block < 30; ++block) {
+                audio.clear();
+                owner.processBlock(audio, midi);
+                midi.clear();
+                pump();
+            }
+            expect(owner.getFilterMotionMidiNote() == note, "the plug-in read the incoming MIDI note number");
+            const float shift = owner.getFilterMotionOffsets(fixture.slot)[fixture.type == NodeType::spatialEq ? 1 : 0];
+            if (note == 48) firstShift = shift;
+            else expect(std::abs(shift - firstShift - 24.f) < .02f, "at 100% keytrack, two MIDI octaves move the target by 24 semitones");
+           #if JUCE_WINDOWS
+            auto* tone = fixture.type == NodeType::spatialEq ? dynamic_cast<ToneEffectPanel*>(effect) : nullptr;
+            if (tone) tone->setRoutingDragPreview(true);
+           #endif
+            const auto response = rack.createComponentSnapshot(plotArea);
+            writeSnapshot(rack, output, "midi-" + juce::String(fixture.name) + "-" + juce::String(note));
+           #if JUCE_WINDOWS
+            if (tone) tone->setRoutingDragPreview(false);
+           #endif
+            expect(response.isValid(), "capture the displayed response");
+            if (note == 48) first = response;
+            else {
+                int changed = 0;
+                for (int y = 0; y < response.getHeight(); ++y)
+                    for (int x = 0; x < response.getWidth(); ++x) {
+                        const auto a = first.getPixelAt(x, y), b = response.getPixelAt(x, y);
+                        if (std::abs(a.getRed() - b.getRed()) + std::abs(a.getGreen() - b.getGreen())
+                                + std::abs(a.getBlue() - b.getBlue()) > 60) ++changed;
+                    }
+                expect(changed > 100, (juce::String(fixture.name) + " response pixels follow the MIDI pitch").toRawUTF8());
+                std::cout << "MIDI " << fixture.name << ": note 48 to 72 shifted +24 st; "
+                          << changed << " response pixels changed\n";
+            }
+        }
+    }
+    std::cout << "Filter motion rack UI passed; PNGs: " << output.getFullPathName() << '\n';
+}
+
 void waveshaperVolumeMatchRecall() {
     auto original = std::make_unique<Processor>();
     auto graph = mainBusFx::add(defaultGraph(), NodeType::delay);
@@ -1272,6 +1819,7 @@ void run(const juce::File& output) {
     stackRackGeometry();
     editorHitTestedWheelRegressions();
     tabbedInspectorsAndScreenshots(owner, output);
+    filterMotionScreenshots(output);
     std::cout << "Main Bus FX rack UI/bindings/recall tests passed\n";
 }
 }
@@ -1282,12 +1830,15 @@ int main(int argc, char** argv) {
         std::cout << "Rack PNGs use offscreen component rendering, not a physical framebuffer capture\n";
         if (argc == 2 && juce::String(argv[1]) == "--geometry") { stackRackGeometry(); return 0; }
         const bool multibandPhase = argc > 1 && juce::String(argv[1]) == "--multiband-phase-screenshots";
+        const bool filterMotion = argc > 1 && juce::String(argv[1]) == "--filter-motion-screenshots";
         if (multibandPhase) expect(argc <= 3, "Usage: --multiband-phase-screenshots [output-directory]");
-        const int outputArg = multibandPhase ? 2 : 1;
+        if (filterMotion) expect(argc <= 3, "Usage: --filter-motion-screenshots [output-directory]");
+        const int outputArg = (multibandPhase || filterMotion) ? 2 : 1;
         const auto output = juce::File::getCurrentWorkingDirectory().getChildFile(
             argc > outputArg ? argv[outputArg] : "mainbus-rack-screenshots");
         expect(output.createDirectory().wasOk(), "create rack screenshot directory");
         if (multibandPhase) { multibandPhaseScreenshots(output); return 0; }
+        if (filterMotion) { filterMotionScreenshots(output); return 0; }
         waveshaperVolumeMatchRecall();
         std::cout << "Waveshaper Volume Match recall passed" << std::endl;
         run(output);

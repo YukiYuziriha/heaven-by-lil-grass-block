@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <clap-juce-extensions/clap-juce-extensions.h>
 #include "VocalEngine.h"
+#include "FilterMotionState.h"
 #include "MeterBridge.h"
 #include "VoiceBridge.h"
 #include "FxMonitor.h"
@@ -434,6 +435,7 @@ public:
     bool hasEditor() const override { return true; }
     const juce::String getName() const override { return JucePlugin_Name; }
     bool acceptsMidi() const override { return true; }
+    bool supportsNoteDialectClap(bool isInput) override { return isInput; }
     bool producesMidi() const override { return false; }
 
     int getNumPrograms() override { return 1; }
@@ -537,6 +539,11 @@ public:
     bool isFlash() const noexcept { return getSkin() == 1; }
     void setFlash(bool enabled);
     // Message/control thread: snapshots include a retained trim even while Off.
+    FilterMotionSettings getFilterMotion(size_t slot) const;
+    void setFilterMotion(size_t slot, const FilterMotionSettings&);
+    std::array<float, 8> getFilterMotionOffsets(size_t slot) const noexcept;
+    FilterMotionEnvelopeSnapshot getFilterMotionEnvelope(size_t slot, size_t lane) const noexcept;
+    int getFilterMotionMidiNote() const noexcept { return filterMotionMidiNote.load(std::memory_order_relaxed); }
     VolumeMatchSnapshot getFxVolumeMatchSnapshot(size_t slot) const noexcept;
     VolumeMatchSnapshot getMasterGainMatchSnapshot() const noexcept;
     void requestFxVolumeMatchRelearn(size_t slot) noexcept;
@@ -567,6 +574,19 @@ private:
     bool latencyDiffers(const ProcessingRequirements&) const noexcept;
     RoutingValidation applyProcessingGraph(const Graph&, const ProcessingRequirements&);
     void updateModulationValues();
+    void writeFilterMotion(size_t slot, const FilterMotionSettings&);
+    void resetFilterMotionRuntime() noexcept;
+    std::array<FilterMotionSettings, 16> filterMotionState{}, audioFilterMotion{};
+    std::array<FilterMotionMailbox, 16> filterMotionMailbox{};
+    std::array<unsigned, 16> filterMotionRevisions{};
+    std::array<std::atomic<NodeType>, 16> filterMotionTypes{};
+    std::array<FilterMotionVoice, 16> filterMotionVoices{};
+    std::array<std::array<float, 8>, 16> smoothedFilterMotion{};
+    std::array<std::array<std::atomic<float>, 8>, 16> filterMotionOffsets{};
+    std::array<std::array<FilterMotionEnvelopeMailbox, 9>, 16> filterMotionEnvelopes{};
+    FilterMotionInput filterMotionInput;
+    std::atomic<int> filterMotionMidiNote{-1};
+    bool filterMotionWasDetecting = false;
     void timerCallback() override;
     friend class RoutingPanel;
     struct FxSlotOwner {

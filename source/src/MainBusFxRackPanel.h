@@ -5,6 +5,7 @@
 
 #include "MainBusFxRack.h"
 #include "ToneEffectPanel.h"
+#include "FilterMotionPanel.h"
 #include "CreativeEffectPanel.h"
 #include "UtilityEffectPanel.h"
 #include "SpectralMorphVisual.h"
@@ -112,7 +113,10 @@ public:
             card->remove.setEnabled(segment.editable() && bool(commitGraph));
             card->canReorder = segment.editable() && bool(commitGraph);
             card->syncTabState();
-            if (card->isVisible()) card->syncBands(graph);
+            if (card->isVisible()) {
+                card->syncBands(graph);
+                card->syncMotion();
+            }
             card->remove.setTooltip(segment.editable() ? "Remove this routing node (Undo in Routing)" : juce::String(segment.unavailable));
             const auto operation = card->canReorder ? juce::String("Select FX; drag to reorder") : juce::String(reason);
             card->handle.setTooltip(!showLatency ? operation : (samples < 0 ? juce::String("Not active") : time + " of node latency")
@@ -305,17 +309,19 @@ private:
                         if (model.type == NodeType::stereo) panel->bindMonoAuditionParameter(stereoMonoParameterId(size_t(slot)));
                         fullPanel = std::move(panel);
                     }
-                    else {
-                        fullPanel = std::make_unique<ToneEffectPanel>(rack.owner, size_t(slot), model.type, true);
+                    else fullPanel = std::make_unique<ToneEffectPanel>(rack.owner, size_t(slot), model.type, true);
+                    fullPanel->setComponentID("mainBusFxFullPanel");
+                    if (FilterMotionPanel::supports(model.type)) {
+                        // Both pages share the inspector's existing scroll surface.
+                        addAndMakeVisible(*fullPanel);
+                        setupMotion(size_t(slot));
+                    } else if (dynamic_cast<ToneEffectPanel*>(fullPanel.get())) {
                         bodyViewport.setComponentID("mainBusFxBodyViewport");
                         addAndMakeVisible(bodyViewport);
                         bodyViewport.setViewedComponent(&controls, false);
                         bodyViewport.setScrollBarsShown(true, false);
-
-                    }
-                    fullPanel->setComponentID("mainBusFxFullPanel");
-                    if (dynamic_cast<ToneEffectPanel*>(fullPanel.get())) controls.addAndMakeVisible(*fullPanel);
-                    else addAndMakeVisible(*fullPanel);
+                        controls.addAndMakeVisible(*fullPanel);
+                    } else addAndMakeVisible(*fullPanel);
                 }
             } else {
                 enabled.setEnabled(false);
@@ -337,6 +343,11 @@ private:
                 }
         int preferredHeightForWidth(int cardWidth) {
             const int width = juce::jmax(1, cardWidth - 2 * cardInset);
+            if (motionPanel) {
+                if (auto* tone = dynamic_cast<ToneEffectPanel*>(fullPanel.get()))
+                    return 2 * cardInset + tone->preferredRackHeightForWidth(width);
+                return 2 * cardInset + static_cast<UtilityEffectPanel&>(*fullPanel).preferredRackHeightForWidth(width);
+            }
             if (auto* tone = dynamic_cast<ToneEffectPanel*>(fullPanel.get()))
                 return 2 * cardInset + matchHeight() + toneContentHeight(*tone, width);
             if (!fullPanel)
@@ -372,11 +383,15 @@ private:
         }
         void resized() override {
             auto area = getLocalBounds().reduced(cardInset);
-            if (volumeMatch) volumeMatch->setBounds(area.removeFromTop(matchHeight()).withWidth(juce::jmin(320, area.getWidth())));
             auto header = tab.getLocalBounds().reduced(1);
             if (remove.isVisible()) remove.setBounds(header.removeFromRight(22));
             enabled.setBounds(header.removeFromRight(30));
             handle.setBounds(header);
+            if (motionPanel) {
+                fullPanel->setBounds(area);
+                return;
+            }
+            if (volumeMatch) volumeMatch->setBounds(area.removeFromTop(matchHeight()).withWidth(juce::jmin(320, area.getWidth())));
             if (fullPanel && !dynamic_cast<ToneEffectPanel*>(fullPanel.get())) fullPanel->setBounds(area);
             else {
                 bodyViewport.setBounds(area);
@@ -421,6 +436,12 @@ private:
             if (auto* panel = dynamic_cast<CreativeEffectPanel*>(fullPanel.get())) panel->setNeon(neon);
             if (auto* panel = dynamic_cast<UtilityEffectPanel*>(fullPanel.get())) panel->setNeon(neon);
             if (auto* panel = dynamic_cast<ToneEffectPanel*>(fullPanel.get())) panel->setNeon(neon);
+            if (motionPanel) {
+                modulationui::styleButton(effectTab, p);
+                modulationui::styleButton(motionTab, p);
+                motionPanel->setNeon(neon);
+                resized();
+            }
             if (bandRacks[0]) {
                 for (auto& button : bandButtons) {
                     button.setColour(juce::TextButton::buttonColourId, p.inset);
@@ -471,9 +492,13 @@ private:
         void showSelected(bool selected) {
             if (!selected && isVisible()) cancelEditing();
             setVisible(selected);
-            if (volumeMatch) volumeMatch->setVisible(selected);
+            if (volumeMatch) volumeMatch->setVisible(selected && !showMotion);
+            if (selected) syncMotion();
             handle.setToggleState(selected, juce::dontSendNotification);
             tab.repaint();
+        }
+        void syncMotion() {
+            if (showMotion) motionPanel->sync();
         }
         RoutingNode model;
         bool canReorder = false;
@@ -486,7 +511,69 @@ private:
                 if (auto* viewport = dynamic_cast<juce::Viewport*>(child)) return viewport;
             return nullptr;
         }
-        static constexpr int bandTabsHeight = 32;
+        static constexpr int bandTabsHeight = 32, pageTabsHeight = 30;
+        void setupMotion(size_t slot) {
+            motionPanel = std::make_unique<FilterMotionPanel>(rack.owner, slot, model.type);
+            motionPanel->onPreferredHeightChanged = [this] {
+                fullPanel->resized();
+                rack.notifyPreferredHeightChanged();
+            };
+            parameterPages.addChildComponent(*motionPanel);
+            if (volumeMatch) parameterPages.addAndMakeVisible(*volumeMatch);
+            effectTab.setButtonText("Effect");
+            effectTab.setComponentID("mainBusFxEffectTab");
+            motionTab.setButtonText("Keytrack / Envelope");
+            motionTab.setComponentID("mainBusFxFilterMotionTab");
+            effectTab.setToggleable(true);
+            motionTab.setToggleable(true);
+            effectTab.setToggleState(true, juce::dontSendNotification);
+            effectTab.onClick = [this] { selectPage(false); };
+            motionTab.onClick = [this] { selectPage(true); };
+            parameterPages.addAndMakeVisible(effectTab);
+            parameterPages.addAndMakeVisible(motionTab);
+            parameterPages.setInterceptsMouseClicks(false, true);
+            detail::passiveControl(parameterPages);
+            const auto height = [this](int width) {
+                return pageTabsHeight + (showMotion ? motionPanel->preferredHeightForWidth(width) : matchHeight());
+            };
+            if (auto* tone = dynamic_cast<ToneEffectPanel*>(fullPanel.get())) {
+                tone->useRackPages(parameterPages, [this, height](int width, ToneEffectPanel::RackPageColumns columns, bool place) {
+                    const int keyTop = juce::jmax(0, columns.keytrackTop - pageTabsHeight);
+                    if (place && (columns.splitX != motionColumnX || keyTop != motionKeyTop)) {
+                        motionColumnX = columns.splitX;
+                        motionKeyTop = keyTop;
+                        layoutPages(parameterPages.getLocalBounds());
+                    }
+                    return showMotion && columns.splitX > 0
+                        ? pageTabsHeight + motionPanel->preferredHeightForWidth(width, columns.splitX, keyTop) : height(width);
+                });
+                if (model.type == NodeType::spatialEq)
+                    tone->onRackSpatialBandSelected([this](size_t band) { motionPanel->setSelectedBand(band); });
+            } else static_cast<UtilityEffectPanel&>(*fullPanel).useRackPages(parameterPages, height);
+        }
+        void layoutPages(juce::Rectangle<int> area) {
+            auto tabs = area.removeFromTop(pageTabsHeight).reduced(0, 2);
+            tabs.removeFromLeft(motionColumnX);
+            effectTab.setBounds(tabs.removeFromLeft(juce::jmin(84, tabs.getWidth() / 3)));
+            tabs.removeFromLeft(tabGap);
+            motionTab.setBounds(tabs.removeFromLeft(182));
+            if (showMotion) motionPanel->setPageBounds(area, motionColumnX, motionKeyTop);
+            else if (volumeMatch) volumeMatch->setBounds(area.withWidth(juce::jmin(320, area.getWidth())));
+        }
+        void selectPage(bool motion) {
+            if (showMotion == motion) return;
+            cancelEditing();
+            showMotion = motion;
+            effectTab.setToggleState(!motion, juce::dontSendNotification);
+            motionTab.setToggleState(motion, juce::dontSendNotification);
+            if (volumeMatch) volumeMatch->setVisible(!motion);
+            motionPanel->setVisible(motion);
+            if (auto* tone = dynamic_cast<ToneEffectPanel*>(fullPanel.get())) tone->setRackMotionPageVisible(motion);
+            else static_cast<UtilityEffectPanel&>(*fullPanel).setRackMotionPageVisible(motion);
+            syncMotion();
+            layoutPages(parameterPages.getLocalBounds());
+            rack.notifyPreferredHeightChanged();
+        }
         int bandBodyHeight(int width) const {
             return bandRacks[size_t(selectedBand)]->preferredHeightForWidth(width);
         }
@@ -551,7 +638,16 @@ private:
         PassiveViewport bodyViewport;
 
         std::vector<std::unique_ptr<ParameterKnob>> knobs;
+        std::unique_ptr<FilterMotionPanel> motionPanel;
+        juce::TextButton effectTab, motionTab;
+        struct ParameterPages final : juce::Component {
+            explicit ParameterPages(Card& c) : card(c) {}
+            void resized() override { card.layoutPages(getLocalBounds()); }
+            Card& card;
+        } parameterPages{*this};
         std::unique_ptr<juce::Component> fullPanel;
+        int motionColumnX = 0, motionKeyTop = 0;
+        bool showMotion = false;
         int selectedBand = 0;
         std::array<juce::TextButton, 3> bandButtons;
         std::array<std::unique_ptr<MainBusFxRackPanel>, 3> bandRacks;

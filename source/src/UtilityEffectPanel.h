@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -229,10 +230,13 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
                 ? "Input and final post-Mix output are measured stereo RMS in dBFS. Correction is the signed controller gain before Mix and Output Trim. The 4-second graph shows measured output/input RMS change including Mix and trim; gaps have no valid ratio. The graph clips at +/-24 dB, not in audio."
                 : panel.kind == UtilityKind::gain
                 ? "Measured stereo input and final output RMS. Utility Gain spans exact mute to +24 dB; global Output range is unchanged."
-                : "Filter: drag horizontally for cutoff, vertically for resonance. Curve uses effective modulation targets, not live smoothed DSP state. PRE/POST FFT is stereo power, Hann-normalized peak dBFS; it is not the response curve. Synth curves are cached, finite-impulse small-signal estimates, not exact nonlinear transfer functions. Comb delay is frozen.");
+                : "Filter: drag horizontally for cutoff, vertically for resonance. The coloured curve is the untracked response; the bright solid curve and diamond show the live Filter Motion response and cutoff. Neither shows per-sample DSP smoothing. PRE/POST FFT is stereo power, Hann-normalized peak dBFS; it is not the response curve. Synth curves are cached, finite-impulse small-signal estimates, not exact nonlinear transfer functions. Comb delay is frozen.");
         }
         ~Visual() override {
-            if (curveScheduler) curveScheduler->cancel(curveTicket);
+            if (curveScheduler) {
+                curveScheduler->cancel(curveTicket);
+                curveScheduler->cancel(motionTicket);
+            }
             finishDrag();
         }
         bool responseReady() const {
@@ -252,7 +256,25 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
                 mix = mixTarget.read(next, 100);
                 ready = true;
             }
-            if (panel.kind == UtilityKind::synthFilter && ready) updateSynthCurve();
+            if (panel.isFilter() && ready) {
+                const auto offset = monitorOwner.getFilterMotionOffsets(monitorSlot).front();
+                motionOffset = enabled && std::isfinite(offset) ? offset : 0.f;
+                if (panel.kind == UtilityKind::synthFilter) {
+                    updateSynthCurve();
+                    if (const auto hz = motionCutoff(responseSampleRate())) {
+                        auto request = curveRequest();
+                        request.targets[UtilityParameter::synthCutoff] = *hz;
+                        updateCurve(request, motionCurve, motionTicket, motionFailed, nextMotionUpdate, motionRevision);
+                    } else if (motionTicket) {
+                        curveScheduler->cancel(motionTicket);
+                        motionTicket.reset();
+                        motionCurve = {};
+                        motionFailed = false;
+                        nextMotionUpdate = {};
+                        ++motionRevision;
+                    }
+                }
+            }
             repaint();
         }
         void paint(juce::Graphics& g) override {
@@ -265,13 +287,31 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
             const bool cached = !synth || (!synthCurve.bins.empty() && synthCurve.request.rate == rate);
             const bool updating = synth && (!cached || !(synthCurve.request == curveRequest()));
             const bool approximate = synth || UtilityEffect::response(rate, UtilityKind::xpFilter, 1000, settings).approximate;
+            const auto trackedHz = motionCutoff(rate);
+            auto motionTargets = settings;
+            bool motionCached = false, motionUpdating = false;
+            if (trackedHz) {
+                motionTargets.values[panel.cutoffField()] = *trackedHz;
+                if (synth) {
+                    auto request = curveRequest();
+                    request.targets[UtilityParameter::synthCutoff] = *trackedHz;
+                    motionUpdating = motionCurve.bins.empty() || !(motionCurve.request == request);
+                    // A recent cutoff measurement is usable only with the same model and rate.
+                    request.targets[UtilityParameter::synthCutoff] = motionCurve.request.targets[UtilityParameter::synthCutoff];
+                    motionCached = !motionCurve.bins.empty() && motionCurve.request == request;
+                }
+            }
             g.setColour(c.text);
             g.drawText(!ready ? "Waiting for coherent targets" : synth && !cached
                 ? (curveFailed ? "Curve unavailable / retrying" : "Calculating small-signal curve...")
                 : updating ? "Approximate cached curve / updating..." : approximate
                 ? "Approximate / frozen small-signal model" : "Exact frozen, settled linear response", b.removeFromTop(15), juce::Justification::centredLeft);
             g.setColour(c.muted);
-            g.drawText(enabled ? "Effective targets | wet response (before Mix)" : "BYPASS | stored wet response (not audible)", b.removeFromTop(15), juce::Justification::centredLeft);
+            g.drawText(!enabled ? "BYPASS | stored wet response (not audible)"
+                : trackedHz ? (motionUpdating ? (motionCached ? "Tracked response (updating...)" : "Calculating tracked response...")
+                                              : "Bright: tracked | colour: original")
+                            : "Effective targets | wet response (before Mix)", b.removeFromTop(15), juce::Justification::centredLeft);
+            const bool showMotionResponse = trackedHz && (!synth || motionCached);
             const auto plot = plotBounds();
             for (float hz : {20.f, 100.f, 1000.f, 10000.f, 20000.f}) {
                 const float x = plot.getX() + plot.getWidth() * float(std::log(hz / 20) / std::log(1000.0));
@@ -299,19 +339,33 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
                 if (pathSettings.values != settings.values || pathRate != rate || pathBounds != plot
                     || pathRevision != curveRevision) {
                     responsePath.clear();
-                    const int steps = juce::jlimit(64, 1600, int(plot.getWidth()) * 3);
-                    for (int i = 0; i <= steps; ++i) {
-                        const double hz = 20 * std::pow(1000., double(i) / steps);
-                        if (hz >= rate * .5 || !cached) break;
-                        const double magnitude = synth ? synthMagnitude(hz)
-                            : UtilityEffect::response(rate, UtilityKind::xpFilter, hz, settings).magnitude;
-                        const double db = 20 * std::log10(std::max(1.e-12, magnitude));
-                        const float x = plot.getX() + plot.getWidth() * float(i) / float(steps), y = responseY(plot, db);
-                        if (i == 0) responsePath.startNewSubPath(x, y); else responsePath.lineTo(x, y);
-                    }
+                    if (cached) responsePath = makeResponsePath(plot, rate, settings, synth ? &synthCurve : nullptr);
                     pathSettings = settings; pathRate = rate; pathBounds = plot; pathRevision = curveRevision;
                 }
-                g.setColour(c.accent.withAlpha(enabled ? 1.f : .45f)); g.strokePath(responsePath, juce::PathStrokeType(1.8f));
+                g.setColour(c.accent.withAlpha(!enabled ? .45f : showMotionResponse ? .65f : 1.f));
+                g.strokePath(responsePath, juce::PathStrokeType(1.8f));
+                if (showMotionResponse) {
+                    if ((!synth && motionPathTargets.values != motionTargets.values) || motionPathRate != rate
+                        || motionPathBounds != plot || motionPathRevision != motionRevision) {
+                        // For Synth, only a new render (not a new cutoff request) changes the trace.
+                        const auto renderedTargets = synth ? motionCurve.request.targets : motionTargets;
+                        motionPath = makeResponsePath(plot, rate, renderedTargets, synth ? &motionCurve : nullptr);
+                        motionPathTargets = renderedTargets;
+                        motionPathBounds = plot;
+                        motionPathRate = rate;
+                        motionPathRevision = motionRevision;
+                    }
+                    g.setColour(c.text);
+                    g.strokePath(motionPath, juce::PathStrokeType(2.f));
+                    const float markerHz = motionPathTargets.values[panel.cutoffField()];
+                    const float markerX = plot.getX() + plot.getWidth() * float(std::log(markerHz / 20) / std::log(1000.0));
+                    constexpr float radius = 4.f;
+                    const float markerY = plot.getBottom() - radius;
+                    juce::Path marker;
+                    marker.addQuadrilateral(markerX, markerY - radius, markerX + radius, markerY,
+                                            markerX, markerY + radius, markerX - radius, markerY);
+                    g.fillPath(marker);
+                }
                 const float cutoff = settings.values[panel.cutoffField()];
                 const float x = plot.getX() + plot.getWidth() * float(std::log(cutoff / 20) / std::log(1000.0));
                 const float y = plot.getBottom() - settings.values[panel.resonanceField()] * .01f * plot.getHeight();
@@ -499,35 +553,64 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
             return request;
         }
         void updateSynthCurve() {
+            updateCurve(curveRequest(), synthCurve, curveTicket, curveFailed, nextCurveUpdate, curveRevision);
+        }
+        void updateCurve(const CurveRequest& request, SynthCurve& curve, std::shared_ptr<CurveScheduler::Ticket>& ticket,
+                         bool& failed, std::chrono::steady_clock::time_point& retry, size_t& revision) {
             // Never replace a current cache with an older in-flight completion (A/B/A).
-            const auto request = curveRequest();
-            if (curveTicket) {
+            if (ticket) {
                 SynthCurve completed;
-                if (curveScheduler->poll(curveTicket, completed, curveFailed) && !curveFailed
-                    && (completed.request == request || synthCurve.bins.empty() || !(synthCurve.request == request))) {
-                    synthCurve = std::move(completed);
-                    ++curveRevision;
+                if (curveScheduler->poll(ticket, completed, failed) && !failed
+                    && (completed.request == request || curve.bins.empty() || !(curve.request == request))) {
+                    curve = std::move(completed);
+                    ++revision;
                 }
             }
-            if (!synthCurve.bins.empty() && synthCurve.request == request) {
-                if (curveTicket) curveScheduler->discardPending(curveTicket);
+            if (!curve.bins.empty() && curve.request == request) {
+                if (ticket) curveScheduler->discardPending(ticket);
                 return;
             }
             const auto now = std::chrono::steady_clock::now();
             // Coalesce every UI tick, not every 100 ms. A queued ticket keeps its
             // FIFO position and an active render is never cancelled by new targets.
             // Only failures back off; ordinary edits must not reset a debounce clock.
-            if (curveFailed && now < nextCurveUpdate) return;
-            if (curveFailed) nextCurveUpdate = now + std::chrono::milliseconds(250);
+            if (failed && now < retry) return;
+            if (failed) retry = now + std::chrono::milliseconds(250);
             try {
                 if (!curveScheduler) curveScheduler = CurveScheduler::shared();
-                if (!curveTicket) curveTicket = std::make_shared<CurveScheduler::Ticket>();
-                curveScheduler->submit(curveTicket, request);
-            } catch (...) { curveFailed = true; }
+                if (!ticket) ticket = std::make_shared<CurveScheduler::Ticket>();
+                curveScheduler->submit(ticket, request);
+            } catch (...) { failed = true; }
         }
-        double synthMagnitude(double hz) const {
-            const auto& bins = synthCurve.bins;
-            const double bin = std::clamp(hz / synthCurve.request.rate * double((bins.size() - 1) * 2),
+        std::optional<float> motionCutoff(double rate) const {
+            if (motionOffset == 0.f) return std::nullopt;
+            const auto field = panel.cutoffField();
+            const auto& limit = utilityParameters[field];
+            const auto base = double(settings.values[field]);
+            // Both response models sanitize the utility parameter first, then apply the cutoff ceiling.
+            const auto upper = std::min(double(limit.max), rate * .45);
+            const auto shifted = float(std::clamp(base * std::exp2(double(motionOffset) / 12.), double(limit.min), upper));
+            if (shifted == float(std::min(base, upper))) return std::nullopt;
+            return shifted;
+        }
+        juce::Path makeResponsePath(juce::Rectangle<float> plot, double rate, const UtilitySettings& targets,
+                                    const SynthCurve* synth) const {
+            juce::Path path;
+            const int steps = juce::jlimit(64, 1600, int(plot.getWidth()) * 3);
+            for (int i = 0; i <= steps; ++i) {
+                const double hz = 20 * std::pow(1000., double(i) / steps);
+                if (hz >= rate * .5) break;
+                const double magnitude = synth ? synthMagnitude(hz, *synth)
+                    : UtilityEffect::response(rate, UtilityKind::xpFilter, hz, targets).magnitude;
+                const double db = 20 * std::log10(std::max(1.e-12, magnitude));
+                const float x = plot.getX() + plot.getWidth() * float(i) / float(steps), y = responseY(plot, db);
+                if (i == 0) path.startNewSubPath(x, y); else path.lineTo(x, y);
+            }
+            return path;
+        }
+        static double synthMagnitude(double hz, const SynthCurve& curve) {
+            const auto& bins = curve.bins;
+            const double bin = std::clamp(hz / curve.request.rate * double((bins.size() - 1) * 2),
                                           0., double(bins.size() - 1));
             const auto lo = static_cast<size_t>(bin), hi = std::min(lo + 1, bins.size() - 1);
             return bins[lo].magnitude + (bin - double(lo)) * (bins[hi].magnitude - bins[lo].magnitude);
@@ -743,7 +826,16 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
         bool curveFailed = false;
         std::chrono::steady_clock::time_point nextCurveUpdate{};
         std::shared_ptr<CurveScheduler> curveScheduler;
-        std::shared_ptr<CurveScheduler::Ticket> curveTicket;
+        std::shared_ptr<CurveScheduler::Ticket> curveTicket, motionTicket;
+        SynthCurve motionCurve;
+        juce::Path motionPath;
+        UtilitySettings motionPathTargets;
+        juce::Rectangle<float> motionPathBounds;
+        double motionPathRate = 0;
+        size_t motionRevision = 0, motionPathRevision = 0;
+        bool motionFailed = false;
+        std::chrono::steady_clock::time_point nextMotionUpdate{};
+        float motionOffset = 0;
         bool enabled = true, ready = false, dragging = false;
         float mix = 100;
         juce::RangedAudioParameter* cutoff = nullptr;
@@ -873,6 +965,21 @@ public:
             background.paint(g, {0, -viewport.getViewPositionY(), content.getWidth(), content.getHeight()}, palette.panel, palette.accent, fluidAnimationSeconds(*this));
         }
     void setInspectorLayout(bool enabled) { inspectorLayout = enabled; resized(); }
+    void useRackPages(juce::Component& pages, std::function<int(int)> height) {
+        jassert(isFilter());
+        rackPages = &pages;
+        rackPagesHeight = std::move(height);
+        content.addAndMakeVisible(pages);
+        content.addAndMakeVisible(rackParameters);
+        for (auto& row : rows) rackParameters.addChildComponent(*row);
+        rackParameters.setInterceptsMouseClicks(false, true);
+        detail::passiveControl(rackParameters);
+    }
+    void setRackMotionPageVisible(bool motion) {
+        rackParameters.setVisible(!motion);
+        resized();
+    }
+    int preferredRackHeightForWidth(int width) { return layoutContent(width, false); }
     static constexpr int compactGainHeight = 16 + 2 * fxui::mixHeight + fxui::gap;
     void useCompactRoutingGainLayout() {
         jassert(kind == UtilityKind::gain && rows.size() == 2);
@@ -895,26 +1002,57 @@ public:
             return;
         }
         const int width = juce::jmax(1, getWidth() - viewport.getScrollBarThickness());
+        const int height = layoutContent(getWidth(), true);
+        content.setSize(width, juce::jmax(getHeight(), height));
+        if (rackPages) rackParameters.setBounds(content.getLocalBounds());
+        viewport.setViewPosition(position);
+    }
+private:
+    int layoutContent(int panelWidth, bool place) {
+        const int width = juce::jmax(1, panelWidth - viewport.getScrollBarThickness());
         const int inner = juce::jmax(1, width - 16);
-        const bool wide = getWidth() >= 620;
+        const bool wide = panelWidth >= 620;
         const int visualWidth = wide ? inner * 44 / 100 : inner;
-        const int controlX = wide ? 8 + visualWidth + 6 : 8;
-        const int controlWidth = wide ? inner - visualWidth - 6 : inner;
-        mixRow->setBounds(8, 8, inner, fxui::mixHeight);
-        const int top = mixRow->getBottom() + 6;
+        const bool sideControls = wide && !rackPages;
+        const int controlX = sideControls ? 8 + visualWidth + 6 : 8;
+        const int controlWidth = sideControls ? inner - visualWidth - 6 : inner;
+        const auto bounds = [place](juce::Component& child, int x, int y, int w, int h) {
+            if (place) child.setBounds(x, y, w, h);
+        };
+        constexpr int mixSpace = fxui::mixHeight + 6;
+        const int top = 8 + (rackPages ? 0 : mixSpace);
+        if (!rackPages) bounds(*mixRow, 8, 8, inner, fxui::mixHeight);
         int y = top;
         const int visualHeight = isFilter() ? 238 : kind == UtilityKind::gate ? 292
             : kind == UtilityKind::autoLevel ? 202 : kind == UtilityKind::stereo ? 188 : 84;
-        visual.setBounds(8, y, visualWidth, visualHeight); y += visualHeight + 6;
+        bounds(visual, 8, y, visualWidth, visualHeight); y += visualHeight + 6;
         juce::AttributedString descriptionText;
         descriptionText.append(overview.getText(), themeFont(overview, 11.5f));
         juce::TextLayout descriptionLayout;
         descriptionLayout.createLayout(descriptionText, float(juce::jmax(1, visualWidth - 10)));
         const int overviewHeight = juce::jmax(54, int(std::ceil(descriptionLayout.getHeight())) + 8);
-        overview.setBounds(8, y, visualWidth, overviewHeight); y += overviewHeight + 6;
-        const int visualBottom = y;
-        if (wide) y = top;
-        if (kind == UtilityKind::stereo) { monoAudition.setBounds(controlX, y, controlWidth, 28); y += 34; }
+        int visualBottom = y;
+        const auto finish = [&](int bottom) {
+            if (rackPages && !wide) {
+                bounds(overview, 8, bottom, visualWidth, overviewHeight);
+                bottom += overviewHeight + 6;
+            }
+            return juce::jmax(bottom, visualBottom) + 8;
+        };
+        if (rackPages) {
+            if (wide) bounds(overview, 8 + visualWidth + 6, top, inner - visualWidth - 6, overviewHeight);
+            const int pagesHeight = rackPagesHeight(inner);
+            bounds(*rackPages, 8, y, inner, pagesHeight);
+            y += pagesHeight;
+            if (!rackParameters.isVisible()) return finish(y);
+            bounds(*mixRow, 8, y, inner, fxui::mixHeight);
+            y += mixSpace;
+        } else {
+            bounds(overview, 8, y, visualWidth, overviewHeight); y += overviewHeight + 6;
+            visualBottom = y;
+            if (wide) y = top;
+        }
+        if (kind == UtilityKind::stereo) { bounds(monoAudition, controlX, y, controlWidth, 28); y += 34; }
         const auto density = inspectorLayout ? fxui::Density::routing : fxui::Density::stack;
         const auto cell = fxui::knobCell(density, kind == UtilityKind::gain ? fxui::KnobSize::medium : fxui::KnobSize::large);
         constexpr int knobGap = fxui::gap, toggleHeight = 28;
@@ -925,7 +1063,7 @@ public:
         for (const auto& row : rows) {
             if (row.get() == manualActivityRow) {
                 flush();
-                advanced.setBounds(controlX, y, juce::jmin(advanced.widthToFit(), controlWidth), 28);
+                bounds(advanced, controlX, y, juce::jmin(advanced.widthToFit(), controlWidth), 28);
                 y += 30;
             }
             if (!row->isVisible() || row.get() == mixRow) continue;
@@ -934,7 +1072,7 @@ public:
                 flush();
                 // Mix's editable value and name are overlaid inside the track.
                 const int height = row->combo.isVisible() ? 48 : fxui::mixHeight;
-                row->setBounds(controlX, y, controlWidth, height); y += height + knobGap;
+                bounds(*row, controlX, y, controlWidth, height); y += height + knobGap;
             } else {
                 const bool toggle = row->toggle.isVisible();
                 const auto dial = kind == UtilityKind::autoLevel
@@ -948,16 +1086,14 @@ public:
                 const int cellHeight = toggle ? toggleHeight : dial.height;
                 // Keep switches out of tall knob rows, but let adjacent switches share a row.
                 if (rowHeight != 0 && ((rowHeight == toggleHeight) != toggle || x + cellWidth > controlX + controlWidth)) flush();
-                row->setBounds(x, y, juce::jmin(controlWidth, cellWidth), cellHeight);
+                bounds(*row, x, y, juce::jmin(controlWidth, cellWidth), cellHeight);
                 x += cellWidth + knobGap;
                 rowHeight = juce::jmax(rowHeight, cellHeight);
             }
         }
         flush();
-        content.setSize(width, juce::jmax(getHeight(), juce::jmax(y, visualBottom) + 8));
-        viewport.setViewPosition(position);
+        return finish(y);
     }
-private:
     static bool isAutoLevelAdvanced(size_t field) {
         using P = UtilityParameter;
         return field == size_t(P::autoLevelManualActivity) || field == size_t(P::autoLevelAmount)
@@ -1030,7 +1166,9 @@ private:
     bool neon = false, editing = false, inspectorLayout = false, compactRoutingGain = false;
     FluidBackground background;
     Visual visual;
-    juce::Component content;
+    juce::Component content, rackParameters;
+    juce::Component* rackPages = nullptr;
+    std::function<int(int)> rackPagesHeight;
     PassiveViewport viewport;
     juce::Label overview;
     std::vector<std::unique_ptr<Row>> rows;

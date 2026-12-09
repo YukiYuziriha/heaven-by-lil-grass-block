@@ -4,8 +4,17 @@
 #include <stdexcept>
 
 namespace vocalstack::guiTestDisplay {
+// Opt-in override for fixtures wider than the second monitor: set HEAVEN_GUI_TEST_DISPLAY=primary.
+// The default stays the non-primary display, and enumerate() reports the override.
+inline bool primaryRequested() {
+    return juce::SystemStats::getEnvironmentVariable("HEAVEN_GUI_TEST_DISPLAY", {}).equalsIgnoreCase("primary");
+}
 inline const juce::Displays::Display& selected() {
     const auto& displays = juce::Desktop::getInstance().getDisplays();
+    if (primaryRequested()) {
+        if (const auto* primary = displays.getPrimaryDisplay()) return *primary;
+        throw std::runtime_error("No primary display available for native GUI fixture");
+    }
     for (const auto& display : displays.displays) if (!display.isMain) return display;
     if (const auto* primary = displays.getPrimaryDisplay()) return *primary;
     throw std::runtime_error("No connected display available for native GUI fixture");
@@ -17,7 +26,8 @@ inline void enumerate() {
             << " work=" << display.userArea.toString() << " dpi=" << display.dpi
             << " scale=" << display.scale << '\n';
     const auto& display = selected();
-    std::cout << "NATIVE selected " << (display.isMain ? "PRIMARY FALLBACK" : "non-primary second monitor")
+    std::cout << "NATIVE selected " << (primaryRequested() ? "PRIMARY (HEAVEN_GUI_TEST_DISPLAY=primary override)"
+                                        : display.isMain ? "PRIMARY FALLBACK" : "non-primary second monitor")
               << " work=" << display.userArea.toString() << '\n';
 }
 inline void attach(juce::Component& component) {

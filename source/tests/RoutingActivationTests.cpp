@@ -3,6 +3,7 @@
 #include "Routing.h"
 #if JUCE_MODULE_AVAILABLE_juce_audio_processors
 #include "PluginProcessor.h"
+#include "PresetManager.h"
 #include <future>
 #include <thread>
 #endif
@@ -353,6 +354,150 @@ void multibandPhaseActivation() {
     restored->releaseResources();
 }
 
+void checkFilterMotion(const FilterMotionSettings& actual, const FilterMotionSettings& expected) {
+    const auto sameTrack = [](const auto& a, const auto& b) {
+        return a.enabled == b.enabled && a.offset == b.offset && a.tracking == b.tracking;
+    };
+    const auto sameEnvelope = [](const auto& a, const auto& b) {
+        return a.enabled == b.enabled && a.amount == b.amount && a.attack == b.attack
+            && a.hold == b.hold && a.decay == b.decay && a.sustain == b.sustain && a.release == b.release;
+    };
+    check(actual.keytrack == expected.keytrack && actual.audioPitch == expected.audioPitch
+          && actual.keytrackPerBand == expected.keytrackPerBand && actual.envelopePerBand == expected.envelopePerBand
+          && actual.offset == expected.offset, "Filter Motion mode or offset did not match");
+    check(sameTrack(actual.track, expected.track) && sameEnvelope(actual.envelope, expected.envelope),
+          "Filter Motion global controls did not match");
+    for (size_t band = 0; band < expected.bandTracks.size(); ++band)
+        check(sameTrack(actual.bandTracks[band], expected.bandTracks[band])
+              && sameEnvelope(actual.bandEnvelopes[band], expected.bandEnvelopes[band]),
+              "Filter Motion band controls did not match");
+}
+
+void filterMotionStateRecall() {
+    auto processor = std::make_unique<Processor>();
+    Graph graph{{{1, NodeType::lead}, {100, NodeType::equalizer}, {101, NodeType::spatialEq}, {13, NodeType::output}},
+                {{1, 100, 0}, {100, 101, 0}, {101, 13, 0}}};
+    juce::String error;
+    check(processor->setRoutingGraph(graph, error), "Filter Motion state fixture rejected");
+    for (size_t slot : {1u, 2u})
+        checkFilterMotion(processor->getFilterMotion(slot), {});
+
+    const auto legacy = processor->settingsText();
+    const auto xml = juce::parseXML(legacy);
+    check(xml && !xml->getChildByName("FilterMotion"), "Default state should omit the Filter Motion section");
+
+    FilterMotionSettings a;
+    a.keytrack = a.audioPitch = a.keytrackPerBand = true;
+    a.offset = 1.5f;
+    a.track = {true, 4.f, 75.f}; // Dormant in per-band keytrack mode.
+    a.bandTracks[0] = {true, -2.5f, 125.f};
+    a.bandTracks[7] = {false, 10.f, 25.f};
+    a.envelope = {true, -6.f, 7.5f, 10.25f, 21.5f, 40.f, 88.75f};
+    a.bandEnvelopes[7] = {true, 12.f, 5.f, 6.f, 7.f, 80.f, 90.f}; // Dormant in global envelope mode.
+    FilterMotionSettings b;
+    b.keytrack = b.envelopePerBand = true;
+    b.offset = -3.f;
+    b.track = {true, 3.25f, 50.f};
+    b.bandTracks[2] = {true, 8.f, 175.f};
+    b.envelope = {false, -4.f, 11.f, 12.f, 13.f, 50.f, 99.f};
+    b.bandEnvelopes[2] = {true, 8.f, 1.f, 2.f, 3.f, 75.f, 24.f};
+    processor->setFilterMotion(1, a);
+    processor->setFilterMotion(2, b);
+
+    juce::MemoryBlock hostState;
+    processor->getStateInformation(hostState);
+    const auto preferences = juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getNonexistentChildFile("vocalstack-filter-motion-test", ".settings");
+    PresetManager presets(*processor, preferences);
+    const auto preset = presets.captureText("Filter Motion round trip");
+    const auto restoreLegacy = [&] {
+        check(processor->pasteSettings(legacy), "Legacy patch without Filter Motion was rejected");
+        checkFilterMotion(processor->getFilterMotion(1), {});
+        checkFilterMotion(processor->getFilterMotion(2), {});
+    };
+    restoreLegacy();
+    processor->setStateInformation(hostState.getData(), int(hostState.getSize()));
+    checkFilterMotion(processor->getFilterMotion(1), a);
+    checkFilterMotion(processor->getFilterMotion(2), b);
+    restoreLegacy();
+    const auto result = presets.loadText(preset);
+    if (result.failed())
+        throw std::runtime_error("Filter Motion preset recall failed: " + result.getErrorMessage().toStdString());
+    checkFilterMotion(processor->getFilterMotion(1), a);
+    checkFilterMotion(processor->getFilterMotion(2), b);
+}
+
+void filterMotionMidiResponse() {
+    constexpr size_t slot = 1;
+    constexpr int blockSize = 137;
+    constexpr double sampleRate = 48000.;
+    auto processor = std::make_unique<Processor>();
+    for (const auto* id : {"levelOn", "doubleOn", "formantOn", "bypass", "outputGain", masterGainMatchParameterId})
+        parameter(*processor, id, 0.f);
+    parameter(*processor, "leadOn", 1.f);
+    parameter(*processor, "globalMix", 100.f);
+    Graph graph{{{1, NodeType::lead}, {100, NodeType::xpFilter}, {13, NodeType::output}},
+                {{1, 100, 0}, {100, 13, 0}}};
+    graph.nodes[1].utility[UtilityParameter::xpCutoff] = 440.f;
+    juce::String error;
+    check(processor->setRoutingGraph(graph, error), "Filter Motion audio fixture rejected");
+    processor->prepareToPlay(sampleRate, blockSize);
+    const int latency = processor->getLatencySamples();
+
+    juce::AudioBuffer<float> audio(2, blockSize);
+    juce::MidiBuffer midi;
+    int frame = 0;
+    const auto render = [&](int blocks = 1) {
+        for (int block = 0; block < blocks; ++block) {
+            for (int i = 0; i < blockSize; ++i, ++frame) {
+                const float x = float(.1 * std::sin(juce::MathConstants<double>::twoPi * 800. * frame / sampleRate));
+                audio.setSample(0, i, x);
+                audio.setSample(1, i, x);
+            }
+            processor->processBlock(audio, midi);
+            midi.clear();
+            check(processor->getLatencySamples() == latency && !processor->routingRestartPending(),
+                  "Filter Motion changed latency or requested reactivation");
+        }
+        return processor->getFilterMotionOffsets(slot)[0];
+    };
+    midi.addEvent(juce::MidiMessage::noteOn(1, 93, 1.f), 0);
+    midi.addEvent(juce::MidiMessage::noteOff(1, 93), 1);
+    check(render(20) == 0.f, "MIDI moved the default XP Filter cutoff");
+    const float baseline = audio.getRMSLevel(0, 0, blockSize);
+    processor->reset();
+
+    FilterMotionSettings motion;
+    motion.keytrack = motion.track.enabled = motion.envelope.enabled = true;
+    motion.envelope.amount = 6.f;
+    motion.envelope.release = 20.f;
+    processor->setFilterMotion(slot, motion);
+    check(std::abs(render()) < .001f, "Enabling Filter Motion without a note moved the cutoff");
+
+    // A4 is the 440 Hz reference. A5 contributes +12 st, plus +6 st from the envelope.
+    // With only five post-event samples, cutoff smoothing has barely started.
+    constexpr int lateEvent = blockSize - 5;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 81, 1.f), lateEvent);
+    const float lateAttack = render();
+    check(lateAttack > .4f && lateAttack < .9f, "Late MIDI note-on did not start at its sample offset");
+    check(std::abs(render(14) - 18.f) < .02f, "Held A5 did not settle to tracking plus envelope");
+    const float tracked = audio.getRMSLevel(0, 0, blockSize);
+    check(std::isfinite(baseline) && std::isfinite(tracked) && baseline > .005f && tracked > 1.8f * baseline,
+          "Tracked XP cutoff did not pass more of the 800 Hz test tone");
+
+    midi.addEvent(juce::MidiMessage::noteOn(2, 93, 1.f), 0);
+    check(std::abs(render(14) - 30.f) < .02f, "Newest held MIDI note did not take priority");
+    midi.addEvent(juce::MidiMessage::noteOn(2, 93, juce::uint8(0)), 0);
+    check(std::abs(render(14) - 18.f) < .02f, "Velocity-zero note-off did not fall back to the held note");
+
+    midi.addEvent(juce::MidiMessage::noteOff(1, 81), lateEvent);
+    check(std::abs(render() - 18.f) < .03f, "Late note-off started envelope release too early");
+    const float releasing = render(4);
+    check(releasing > 13.f && releasing < 17.5f, "Envelope did not release gradually after the final note-off");
+    check(std::abs(render(20) - 12.f) < .02f, "Release did not clear the envelope and retain the last tracked note");
+    processor->releaseResources();
+}
+
 void hostActivationNotifications() {
     int failures = 0;
     for (auto edit : {Edit::reset, Edit::add, Edit::remove}) {
@@ -384,6 +529,8 @@ int main() {
         pocketLatency();
         multibandRecombinationLatency();
         multibandPhaseActivation();
+        filterMotionMidiResponse();
+        filterMotionStateRecall();
         std::cout << "Host activation notification tests passed\n";
 #endif
         std::cout << "Routing activation tests passed\n";

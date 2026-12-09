@@ -447,14 +447,16 @@ private:
                     return fail("Non-finite or out-of-range preset parameter: " + id);
             } else {
                 const auto type = child.getType().toString();
-                if (type != "RoutingGraph" && type != "ActiveRoutingGraph" && type != "RoutingLayout" && type != "Modulation") return fail("Unknown preset section: " + type);
+                if (type != "RoutingGraph" && type != "ActiveRoutingGraph" && type != "RoutingLayout" && type != "Modulation"
+                    && type != "FilterMotion") return fail("Unknown preset section: " + type);
                 if (!sections.insert(type).second) return fail("Duplicate preset section: " + type);
             }
         }
         for (auto* base : processor.getParameters())
             if (const auto* p = dynamic_cast<juce::RangedAudioParameter*>(base))
                 if (ids.count(p->paramID) == 0) return fail("Incomplete preset: missing parameter " + p->paramID);
-        if (sections.size() != 4) return fail("Incomplete preset: both graphs, layout and modulation are required.");
+        for (const auto* required : {"RoutingGraph", "ActiveRoutingGraph", "RoutingLayout", "Modulation"})
+            if (sections.count(required) == 0) return fail("Incomplete preset: both graphs, layout and modulation are required.");
         for (const auto* type : {"RoutingGraph", "ActiveRoutingGraph"}) {
             Graph graph;
             if (!processorRouting::decode(patch.getChildWithName(type), graph)) return fail("Malformed or unsupported routing graph. Integrate the matching effect types first.");
