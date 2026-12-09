@@ -4,12 +4,13 @@
 #include <array>
 #include <cmath>
 #include "VisualTheme.h"
+#include "AlignSession.h"
 
 namespace vocalstack {
 
-// UI PROTOTYPE ONLY: fake data, no DSP, no parameters, no state. It exists so the
-// Align placement can be judged with the real skins, fonts and components.
-class AlignPanel final : public juce::Component {
+// Align tab. With a session it shows the real capture/alignment; without one (UI preview tool)
+// it shows fake demo data.
+class AlignPanel final : public juce::Component, private juce::Timer {
     // Thick Mix rail in the same visual language as the shared Mix slider (prototype stand-in).
     struct MixLook final : juce::LookAndFeel_V4 {
         void drawLinearSlider(juce::Graphics& g, int x, int y, int w, int h, float pos, float, float,
@@ -31,10 +32,10 @@ class AlignPanel final : public juce::Component {
         }
     };
 public:
-    ~AlignPanel() override { mix.setLookAndFeel(nullptr); }
+    ~AlignPanel() override { stopTimer(); mix.setLookAndFeel(nullptr); }
     enum class Layout { tab, tabSide, stackStrip, routingStrip };
 
-    explicit AlignPanel(Layout l) : layout(l) {
+    explicit AlignPanel(Layout l, heaven::align::Session* s = nullptr) : layout(l), session(s) {
         setComponentID("alignPanel");
         for (auto* b : {&capture, &clear, &import, &ab, &rerun, &exportWav, &reset}) {
             addAndMakeVisible(*b);
@@ -91,7 +92,67 @@ public:
             original[size_t(i)] = envelope(i / 900.0, -0.016);
             aligned[size_t(i)] = envelope(i / 900.0, 0.002);
         }
+        if (session) wireSession();
     }
+
+    void wireSession() {
+        guide.fill(0.f); original.fill(0.f); aligned.fill(0.f);
+        capture.onClick = [this] { session->arm(); refresh(); };
+        clear.onClick = [this] { session->clear(); refresh(); };
+        rerun.onClick = [this] { session->rerun(); refresh(); };
+        ab.onClick = [this] {
+            session->setUseAligned(ab.getToggleState());
+            ab.setButtonText(ab.getToggleState() ? "A/B Aligned" : "A/B Original");
+            repaint();
+        };
+        mix.onValueChange = [this] { session->setMix(float(mix.getValue() / 100.0)); };
+        mix.setValue(double(session->getMix()) * 100.0, juce::dontSendNotification);
+        ab.setToggleState(session->getUseAligned(), juce::dontSendNotification);
+        ab.setButtonText(session->getUseAligned() ? "A/B Aligned" : "A/B Original");
+        import.setEnabled(false);
+        exportWav.setEnabled(false);
+        reset.setEnabled(false);
+        for (auto& k : knobs) { k.setEnabled(false); k.setTooltip("Not in the first version: the engine runs the original VoxSync default preset"); }
+        import.setTooltip("Not in the first version");
+        exportWav.setTooltip("Not in the first version");
+        reset.setTooltip("Not in the first version");
+        startTimerHz(10);
+        refresh();
+    }
+
+    void refresh() {
+        using S = heaven::align::Session;
+        const auto st = session->state();
+        const auto t = session->take();
+        const bool hasTake = t != nullptr && (st == S::State::ready || st == S::State::working || st == S::State::captured);
+        if (hasTake) {
+            for (size_t i = 0; i < 900; ++i) { guide[i] = t->envGuide[i]; original[i] = t->envDub[i]; aligned[i] = t->envAligned[i]; }
+        } else if (st == S::State::empty) {
+            guide.fill(0.f); original.fill(0.f); aligned.fill(0.f);
+        }
+        rulerSeconds = t ? std::max(1.0, t->seconds) : 48.0;
+        takeText = t ? juce::String(t->seconds, 1) + " s / " + juce::String(t->sampleRate / 1000.0, 1) + " kHz" : "no take";
+        capture.setButtonText(st == S::State::armed ? "Armed..." : st == S::State::capturing ? "Stop" : "Capture");
+        const bool busy = st == S::State::working || st == S::State::captured || st == S::State::capturing;
+        clear.setEnabled(!busy);
+        rerun.setEnabled(st == S::State::ready || st == S::State::failed);
+        statusText = st == S::State::empty ? "EMPTY" : st == S::State::armed ? "ARMED" : st == S::State::capturing ? "CAPTURING"
+            : st == S::State::captured || st == S::State::working ? "ALIGNING" : st == S::State::ready ? "ALIGNED" : "FAILED";
+        if (st == S::State::ready && t) {
+            stats = {{{"Mean shift", juce::String(t->meanShiftMs, 1) + " ms"}, {"Max shift", juce::String(juce::roundToInt(t->maxShiftMs)) + " ms"},
+                      {"Voiced frames", juce::String(juce::roundToInt(t->voicedPercent)) + " %"}, {"Latency added", "0 samples"}}};
+            warp = t->map; warpHop = t->hop;
+        } else if (st == S::State::empty || st == S::State::failed) {
+            stats = {{{"Mean shift", "-"}, {"Max shift", "-"}, {"Voiced frames", "-"}, {"Latency added", "0 samples"}}};
+            warp.clear();
+        }
+        hint = st == S::State::armed ? "Press play: capture starts with the transport." :
+               st == S::State::capturing ? "Capturing... stop the transport or press Stop." :
+               st == S::State::empty ? "Route the guide to this plugin's sidechain, arm Capture, then play the section." :
+               (st == S::State::ready && !session->sidechainWasHeard()) ? "No guide signal was heard on the sidechain." : "";
+        repaint();
+    }
+    void timerCallback() override { refresh(); }
 
     static int stripHeight(Layout l) { return l == Layout::stackStrip ? 176 : 156; }
 
@@ -131,21 +192,21 @@ public:
             head("CAPTURE", captureR.withTrimmedLeft(14).withHeight(26).translated(0, 6), p.accent);
             small("Dub: track / Guide: SC", captureR.withTrimmedLeft(14).withHeight(18).translated(0, 30), p.muted);
             small("TAKE", {takeX, captureR.getY() + 8, 160, 16}, p.muted);
-            small("48.3 s / 48 kHz", {takeX, captureR.getY() + 26, 170, 18}, p.text, juce::Justification::centredLeft, true);
+            small(session ? takeText : "48.3 s / 48 kHz", {takeX, captureR.getY() + 26, 170, 18}, p.text, juce::Justification::centredLeft, true);
             small("STATUS", {statusX, captureR.getY() + 8, 100, 16}, p.muted);
-            badge("ALIGNED 94 %", {statusX, captureR.getY() + 26, 104, 20});
+            badge(session ? statusText : "ALIGNED 94 %", {statusX, captureR.getY() + 26, 104, 20});
             card(analysisR, p.accent);
             head("ANALYSIS", analysisR.withTrimmedLeft(14).withHeight(28), p.accent);
             drawLegend(g, p, amber, analysisR);
-            drawLane(g, p, beforeR, original, p.accent, true, true);
-            drawLane(g, p, afterR, aligned, amber, false, true);
+            drawLane(g, p, beforeR, original, p.accent, true, !session);
+            drawLane(g, p, afterR, aligned, amber, false, !session);
             small("BEFORE", beforeR.withTrimmedLeft(6).withHeight(16).translated(0, 14), p.muted);
             small("AFTER", afterR.withTrimmedLeft(6).withHeight(16), p.muted);
             drawWarp(g, p, warpR);
-            small("TIME WARP / offset +-1.2 s", warpR.withTrimmedLeft(6).withHeight(16), p.muted);
-            const std::array<std::pair<const char*, const char*>, 4> stats{{
-                {"Matched", "94 % voiced"}, {"Low confidence", "3 regions, 1.8 s"},
+            small(session ? "TIME WARP / guide time to dub time" : "TIME WARP / offset +-1.2 s", warpR.withTrimmedLeft(6).withHeight(16), p.muted);
+            if (!session) stats = {{{"Matched", "94 % voiced"}, {"Low confidence", "3 regions, 1.8 s"},
                 {"Max shift used", "148 ms"}, {"Latency added", "0 samples"}}};
+            if (session && hint.isNotEmpty()) small(hint, analysisR.withTrimmedLeft(14).withTrimmedRight(14).removeFromBottom(20), p.muted);
             for (size_t i = 0; i < stats.size(); ++i) {
                 const int y = statsR.getY() + int(i) * 17;
                 small(stats[i].first, {statsR.getX(), y, 110, 16}, p.muted);
@@ -276,7 +337,7 @@ private:
         item(p.secondary, "Guide", true);
         item(p.accent, "Dub original", false);
         item(amber, "Dub aligned", false);
-        item(amber, "Low confidence", true);
+        if (!session) item(amber, "Low confidence", true);
     }
 
     void drawKnobNames(juce::Graphics& g, const ThemePalette& p, int) const {
@@ -309,7 +370,8 @@ private:
             g.drawVerticalLine(x, float(top), float(r.getBottom()));
             if (ruler && i < 12) {
                 g.setColour(p.muted);
-                g.drawText(juce::String::formatted("00:%02d", i * 4), x + 3, r.getY(), 40, 12, juce::Justification::centredLeft, false);
+                const int sec = int(rulerSeconds * i / 12.0);
+                g.drawText(juce::String::formatted("%02d:%02d", sec / 60, sec % 60), x + 3, r.getY(), 40, 12, juce::Justification::centredLeft, false);
                 g.setColour(p.border.withAlpha(.6f));
             }
         }
@@ -341,6 +403,20 @@ private:
         g.drawRect(r);
         g.drawLine(float(r.getX()), float(r.getBottom()), float(r.getRight()), float(r.getY()));
         juce::Path path;
+        if (session) {
+            if (warp.size() < 2) return;
+            const double top = double(warp.size() - 1);
+            for (int x = 0; x <= r.getWidth(); ++x) {
+                const double pos = double(x) / r.getWidth() * top;
+                const size_t k = std::min(size_t(pos), warp.size() - 2);
+                const double m = warp[k] + (warp[k + 1] - warp[k]) * (pos - double(k));
+                const float y = float(r.getBottom()) - float(juce::jlimit(0.0, 1.0, m / top)) * float(r.getHeight());
+                if (x == 0) path.startNewSubPath(float(r.getX()), y); else path.lineTo(float(r.getX() + x), y);
+            }
+            g.setColour(p.secondary);
+            g.strokePath(path, juce::PathStrokeType(1.5f));
+            return;
+        }
         for (int x = 0; x <= r.getWidth(); ++x) {
             const double t = double(x) / r.getWidth();
             const double off = std::sin(t * 19) * 0.012 + std::sin(t * 5.3) * 0.02;
@@ -352,6 +428,12 @@ private:
     }
 
     Layout layout;
+    heaven::align::Session* session = nullptr;
+    juce::String takeText = "no take", statusText = "EMPTY", hint;
+    std::array<std::pair<juce::String, juce::String>, 4> stats{{{"Mean shift", "-"}, {"Max shift", "-"}, {"Voiced frames", "-"}, {"Latency added", "0 samples"}}};
+    std::vector<float> warp;
+    size_t warpHop = 480;
+    double rulerSeconds = 48.0;
     juce::TextButton capture, clear, import, ab, rerun, exportWav, reset;
     std::array<juce::Slider, 5> knobs;
     juce::Slider mix;

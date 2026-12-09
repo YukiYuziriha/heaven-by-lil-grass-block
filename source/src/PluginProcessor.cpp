@@ -511,7 +511,8 @@ bool Processor::isBusesLayoutSupported(const BusesLayout& layout) const {
             && (layout.inputBuses[1].isDisabled() || valid(layout.inputBuses[1]));
 }
 
-void Processor::prepareToPlay(double sampleRate, int) {
+void Processor::prepareToPlay(double sampleRate, int maxBlock) {
+    align.prepare(sampleRate, maxBlock);
     const std::lock_guard<std::recursive_mutex> lock(controlMutex);
     processingSampleRate = sampleRate;
     filterMotionInput.prepare(sampleRate);
@@ -697,6 +698,14 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
     const int auxiliaryChannels = getChannelCountOfBus(true, 1);
     auto auxiliary = getBusBuffer(audio, true, 1);
     sidechainChannels.store(auxiliaryChannels, std::memory_order_relaxed);
+    // Align: capture dub (main input) + guide (sidechain); play the aligned dub in front of the graph.
+    const float* alignDub[2] = {mainInput.getReadPointer(0), mainInput.getReadPointer(std::min(1, mainInput.getNumChannels() - 1))};
+    const float* alignGuide[2] = {auxiliaryChannels > 0 ? auxiliary.getReadPointer(0) : nullptr,
+        auxiliaryChannels > 0 ? auxiliary.getReadPointer(std::min(1, auxiliaryChannels - 1)) : nullptr};
+    const float* alignedL = nullptr;
+    const float* alignedR = nullptr;
+    const bool alignActive = !hostBypass && align.process(alignDub, std::min(2, mainInput.getNumChannels()),
+        alignGuide, std::min(2, auxiliaryChannels), samples, playing && hasSamplePosition, samplePosition, alignedL, alignedR);
     const bool modulationIdle = modulation.isIdle();
     const auto blockBaseSettings = settings();
     std::array<NodeType, 16> motionTypes{};
@@ -742,7 +751,8 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
         int count = modulationIdle ? samples - offset : std::min(modulation.samplesUntilTick(), samples - offset);
         if (event != midi.end()) count = std::min(count, std::max(1, (*event).samplePosition - offset));
         if (motionActive) count = std::min(count, 32);
-        const float* input[2] = {mainInput.getReadPointer(0, offset), mainInput.getReadPointer(std::min(1, mainInput.getNumChannels() - 1), offset)};
+        const float* input[2] = {alignActive ? alignedL + offset : mainInput.getReadPointer(0, offset),
+            alignActive ? alignedR + offset : mainInput.getReadPointer(std::min(1, mainInput.getNumChannels() - 1), offset)};
         const float* donor[2] = {auxiliaryChannels > 0 ? auxiliary.getReadPointer(0, offset) : nullptr,
             auxiliaryChannels > 0 ? auxiliary.getReadPointer(std::min(1, auxiliaryChannels - 1), offset) : nullptr};
         float* output[2] = {mainOutput.getWritePointer(0, offset), mainOutput.getWritePointer(std::min(1, mainOutput.getNumChannels() - 1), offset)};
@@ -894,6 +904,8 @@ juce::ValueTree Processor::copyState() {
     const std::lock_guard<std::recursive_mutex> lock(controlMutex);
     auto state = parameters.copyState();
     state.setProperty("skin", getSkin(), nullptr);
+    state.setProperty("alignMix", align.getMix(), nullptr);
+    state.setProperty("alignAligned", align.getUseAligned(), nullptr);
     state.setProperty("motionPercent", getMotionPercent(), nullptr);
     state.setProperty(themeProperty, isFlash(), nullptr);
     state.setProperty("advancedVisible", isAdvancedVisible(), nullptr);
@@ -1310,6 +1322,8 @@ bool Processor::restoreState(const juce::XmlElement& xml) {
         || static_cast<bool>(restored.getProperty("advancedInitialized", hasAdvancedState));
     skin.store(std::clamp(int(restored.getProperty("skin",
         static_cast<bool>(restored.getProperty(themeProperty, false)) ? 1 : 0)), 0, 3), std::memory_order_relaxed);
+    align.setMix(std::clamp(float(double(restored.getProperty("alignMix", 1.0))), 0.f, 1.f));
+    align.setUseAligned(bool(restored.getProperty("alignAligned", true)));
     const double motion = double(restored.getProperty("motionPercent", defaultMotionPercent));
     motionPercent.store(std::isfinite(motion) ? std::clamp(motion, 0.0, 100.0) : defaultMotionPercent, std::memory_order_relaxed);
     advancedVisible.store(static_cast<bool>(restored.getProperty("advancedVisible", false)), std::memory_order_relaxed);

@@ -9,6 +9,7 @@
 #include "FxMonitor.h"
 #include "Modulation.h"
 #include "ProcessorRoutingState.h"
+#include "AlignSession.h"
 #include <map>
 #include <mutex>
 #include <string_view>
@@ -522,6 +523,7 @@ public:
         if (!valid) out = {};
         return valid;
     }
+    heaven::align::Session& alignSession() noexcept { return align; }
     int externalSidechainChannels() const noexcept { return sidechainChannels.load(std::memory_order_relaxed); }
     float getCreativeGainReduction(size_t slot) const noexcept { return fxMonitor.gainReduction(slot); }
         bool readGrainSnapshot(size_t slot, RoutingGrainFrame& out) const noexcept;
@@ -653,6 +655,7 @@ private:
     SpectralMorphBridge spectralBridge;
     VocalEngine engine;
     std::atomic<int> sidechainChannels{0};
+    heaven::align::Session align;
     ProcessingRequirements activeRequirements;
     LatencyReadout activeLatencyReadout;
     bool restartPending = false;

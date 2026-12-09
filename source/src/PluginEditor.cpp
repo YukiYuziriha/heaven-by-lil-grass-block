@@ -306,10 +306,16 @@ Editor::Editor(Processor& processor)
     fxOnlyTab.onClick = [this] { openView(View::fxOnly); };
     for (auto* button : {&stackTab, &routingTab, &fxOnlyTab}) layoutCanvas.addAndMakeVisible(*button);
     alignProto = SystemStats::getEnvironmentVariable("HEAVEN_ALIGN_PROTO", {}).trim().toUpperCase();
-    if (alignProto.isNotEmpty()) {
+    const bool alignLive = alignProto.endsWith("LIVE"); // preview tool: real panel, empty session
+    if (alignLive) alignProto = alignProto.dropLastCharacters(4);
+    const bool alignPreview = alignProto.isNotEmpty() && !alignLive; // preview tool: fake data, no session
+    if (alignProto.isEmpty()) alignProto = "D";
+    {
         using L = AlignPanel::Layout;
         alignPanel = std::make_unique<AlignPanel>(alignProto == "B" ? L::stackStrip : alignProto == "C" ? L::routingStrip
-                                                  : alignProto == "D" ? L::tabSide : L::tab);
+                                                  
+                                                  : alignProto == "D" ? L::tabSide : L::tab,
+                                                  alignPreview ? nullptr : &owner.alignSession());
         layoutCanvas.addChildComponent(*alignPanel);
         if (alignProto == "A" || alignProto == "D") {
             alignTab.setButtonText("Align");

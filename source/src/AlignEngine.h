@@ -37,6 +37,7 @@ struct Result
 {
     std::vector<float> output;
     std::vector<float> map;
+    std::vector<bool> guideSilent;
     size_t hop = 0;
 };
 
@@ -351,6 +352,7 @@ inline bool process(const std::vector<float>& guide, const std::vector<float>& d
     if (cancel && cancel->load()) return false;
     const auto da = analyze(dub, sr);
     r.hop = ga.hop;
+    r.guideSilent = ga.silent;
     if (! timeMap(ga, da, s, r.map, cancel)) return false;
     if (! wsola(dub, r.map, ga.hop, guide.size(), sr, s.renderQuality, r.output, cancel)) return false;
     if (s.softLimiting)
