@@ -60,10 +60,33 @@ fn read_wav(path: &str) -> (u32, Vec<f32>) {
     let mono = v.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
     (sp.sample_rate, mono)
 }
-fn run(g: &[f32], d: &[f32], sr: u32) -> dsp::Result {
-    let cancel = AtomicBool::new(false); let prog = AtomicU32::new(0);
-    dsp::process(g, d, sr, &settings::Settings::default(), &cancel, &prog).unwrap()
+fn parse_settings(spec: &str) -> settings::Settings {
+    let mut s = settings::Settings::default();
+    let rng = |v: f32| match v as i32 { 1 => settings::PitchRange::High, 2 => settings::PitchRange::Low, _ => settings::PitchRange::Default };
+    for kv in spec.split_whitespace() {
+        let (k, v) = kv.split_once('=').unwrap();
+        let f: f32 = v.parse().unwrap();
+        let b = f != 0.0;
+        match k {
+            "time_align" => s.time_align = b, "tight_align" => s.tightness_alignment = f, "smart" => s.smart_align = b,
+            "fewer" => s.fewer_edits = b, "pitch_in_align" => s.use_pitch_in_alignment = b, "protect" => s.protect_transients = b,
+            "sens" => s.sensitivity_transients = f, "maxshift" => s.max_time_shift = f, "dub_range" => s.dub_range = rng(f),
+            "guide_range" => s.guide_range = rng(f), "pitch_edit" => s.pitch_edit = b, "tight_pitch" => s.tightness_pitch = f,
+            "strength_pitch" => s.strength_pitch = f, "offset_pitch" => s.offset_pitch = f, "variation" => s.variation = f,
+            "filter" => s.filter_length = f as u32, "formants" => s.formants_editing = b, "formant_shift" => s.formant_shift = f,
+            "level_edit" => s.level_edit = b, "tight_level" => s.tightness_level = f, "gain_offset" => s.level_gain_offset = f,
+            "attack" => s.attack_level = f, "decay" => s.decay_level = f, "strength_level" => s.strength_level = f,
+            "dub_avg" => s.use_dub_for_average_level = b, "quality" => s.render_quality = f as u32, "limiter" => s.soft_limiting = b,
+            _ => panic!("unknown key {}", k),
+        }
+    }
+    s
 }
+fn run_with(g: &[f32], d: &[f32], sr: u32, s: &settings::Settings) -> dsp::Result {
+    let cancel = AtomicBool::new(false); let prog = AtomicU32::new(0);
+    dsp::process(g, d, sr, s, &cancel, &prog).unwrap()
+}
+fn run(g: &[f32], d: &[f32], sr: u32) -> dsp::Result { run_with(g, d, sr, &settings::Settings::default()) }
 fn dump(dir: &str, name: &str, sr: u32, g: &[f32], d: &[f32]) {
     std::fs::create_dir_all(dir).unwrap();
     let r = run(g, d, sr);
@@ -83,6 +106,23 @@ fn main() {
             for (name, sr, secs, sps) in [("s48_10s", 48000u32, 10.0f32, 3.0f32), ("s44_8s", 44100, 8.0, 5.0), ("s96_6s", 96000, 6.0, 4.0), ("s48_20s_dense", 48000, 20.0, 8.0)] {
                 let (g, d) = make(sr, secs, sps);
                 dump(dir, name, sr, &g, &d);
+            }
+        }
+        // align-oracle variants <dir> <variants.txt> <pair>...: every settings variant on pairs already in <dir>
+        Some("variants") => {
+            let dir = &a[2];
+            let text = std::fs::read_to_string(&a[3]).unwrap();
+            for pair in &a[4..] {
+                let (sg, g) = read_wav(&format!("{}/{}_guide.wav", dir, pair));
+                let (_, d) = read_wav(&format!("{}/{}_dub.wav", dir, pair));
+                for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                    let (name, spec) = line.split_once(' ').unwrap_or((line, ""));
+                    let r = run_with(&g, &d, sg, &parse_settings(spec));
+                    write_wav(&format!("{}/{}__{}_aligned.wav", dir, pair, name), sg, &r.output);
+                    let mut f = std::fs::File::create(format!("{}/{}__{}_map.f32", dir, pair, name)).unwrap();
+                    for v in &r.map { f.write_all(&v.to_le_bytes()).unwrap(); }
+                    println!("{}__{} ok", pair, name);
+                }
             }
         }
         // align-oracle run <guide.wav> <dub.wav> <outdir> <name>: any pair of files

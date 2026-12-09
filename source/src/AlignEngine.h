@@ -10,6 +10,8 @@
 #include <complex>
 #include <cstdint>
 #include <limits>
+#include <cstring>
+#include <utility>
 #include <vector>
 
 namespace heaven::align
@@ -17,12 +19,39 @@ namespace heaven::align
 constexpr int kBands = 24;
 using Feature = std::array<float, kBands + 1>;
 
+enum class PitchRange : int { normal = 0, high = 1, low = 2 };
+inline std::pair<float, float> rangeHz(PitchRange r)
+{
+    return r == PitchRange::high ? std::pair<float, float>{150.0f, 1100.0f}
+         : r == PitchRange::low ? std::pair<float, float>{45.0f, 450.0f}
+                                : std::pair<float, float>{60.0f, 850.0f};
+}
+
+// Same fields and defaults as the original ("Default Tightest Timing").
 struct Settings
 {
-    float maxTimeShiftSeconds = 5.0f;
+    bool timeAlign = true;
+    float tightnessAlignment = 0.0f;
     bool smartAlign = true;
+    bool fewerEdits = false;
+    bool usePitchInAlignment = false;
+    bool protectTransients = false;
+    float sensitivityTransients = 72.0f;
+    float maxTimeShiftSeconds = 5.0f;
+    PitchRange dubRange = PitchRange::normal, guideRange = PitchRange::normal;
+    bool pitchEdit = false;
+    float tightnessPitch = 2.0f, strengthPitch = 100.0f, offsetPitch = 0.0f, tuningStrength = 99.871094f,
+          variation = 100.0f;
+    unsigned filterLength = 49;
+    bool formantsEditing = true;
+    float formantShift = 0.0f;
+    bool levelEdit = false;
+    float tightnessLevel = 0.0f, levelGainOffset = 0.0f, attackLevel = 0.010f, decayLevel = 0.030f,
+          strengthLevel = 100.0f;
+    bool useDubForAverageLevel = false;
     unsigned renderQuality = 10;
     bool softLimiting = true;
+    bool operator==(const Settings& o) const { return std::memcmp(this, &o, sizeof(Settings)) == 0; }
 };
 
 struct Analysis
@@ -31,6 +60,7 @@ struct Analysis
     std::vector<Feature> feats;
     std::vector<float> db;
     std::vector<bool> silent;
+    std::vector<float> flux, pitch;
 };
 
 struct Result
@@ -85,7 +115,66 @@ inline void fft(std::vector<std::complex<float>>& a)
 
 inline size_t hopFor(unsigned sr) { return std::max<size_t>(sr / 100, 1); }
 
-inline Analysis analyze(const std::vector<float>& x, unsigned sr)
+inline std::vector<float> yinTrack(const std::vector<float>& x, unsigned sr, size_t hop, size_t frames,
+                                   std::pair<float, float> range, const std::vector<bool>& silent)
+{
+    const size_t dec = 4;
+    const float dsr = (float) sr / (float) dec;
+    std::vector<float> y;
+    for (size_t i = 0; i < x.size(); i += dec)
+    {
+        const size_t e = std::min(i + dec, x.size());
+        float sum = 0.0f;
+        for (size_t k = i; k < e; ++k) sum += x[k];
+        y.push_back(sum / (float) (e - i));
+    }
+    const size_t maxLag = std::max<size_t>((size_t) (dsr / range.first), 4);
+    const size_t minLag = std::max<size_t>((size_t) (dsr / range.second), 2);
+    const size_t w = maxLag;
+    std::vector<float> d(maxLag + 1, 0.0f), out(frames, 0.0f), cmnd(maxLag + 1);
+    for (size_t f = 0; f < frames; ++f)
+    {
+        if (silent[f]) continue;
+        const size_t c = f * hop / dec;
+        if (c < w / 2 || c + w / 2 + maxLag + 1 >= y.size()) continue;
+        const size_t s = c - w / 2;
+        for (size_t tau = 1; tau <= maxLag; ++tau)
+        {
+            float acc = 0.0f;
+            for (size_t i = 0; i < w; ++i) { const float a = y[s + i] - y[s + i + tau]; acc += a * a; }
+            d[tau] = acc;
+        }
+        float run = 0.0f;
+        size_t best = 0;
+        std::fill(cmnd.begin(), cmnd.end(), 1.0f);
+        for (size_t tau = 1; tau <= maxLag; ++tau)
+        {
+            run += d[tau];
+            cmnd[tau] = run > 0.0f ? d[tau] * (float) tau / run : 1.0f;
+        }
+        for (size_t tau = minLag; tau < maxLag; ++tau)
+            if (cmnd[tau] < 0.15f)
+            {
+                size_t t = tau;
+                while (t + 1 < maxLag && cmnd[t + 1] < cmnd[t]) ++t;
+                best = t;
+                break;
+            }
+        if (best == 0) continue;
+        const float a = cmnd[best - 1], b = cmnd[best], cc = cmnd[std::min(best + 1, maxLag)];
+        const float den = a - 2.0f * b + cc;
+        const float shift = std::fabs(den) > 1e-9f ? 0.5f * (a - cc) / den : 0.0f;
+        const float lag = (float) best + std::clamp(shift, -1.0f, 1.0f);
+        out[f] = dsr / lag;
+    }
+    const auto src = out;
+    for (size_t f = 1; f + 1 < frames; ++f)
+        if (src[f] > 0.0f && src[f - 1] == 0.0f && src[f + 1] == 0.0f) out[f] = 0.0f;
+    return out;
+}
+
+inline Analysis analyze(const std::vector<float>& x, unsigned sr, std::pair<float, float> range = {60.0f, 850.0f},
+                        bool needPitch = false)
 {
     using namespace detail;
     Analysis out;
@@ -103,8 +192,9 @@ inline Analysis analyze(const std::vector<float>& x, unsigned sr)
     const float binHz = (float) sr / (float) winLen;
 
     std::vector<std::complex<float>> buf(winLen);
-    std::vector<float> mag(winLen / 2);
+    std::vector<float> mag(winLen / 2), prevMag(winLen / 2, 0.0f);
     out.hop = hop;
+    out.flux.reserve(frames);
     out.feats.reserve(frames);
     out.db.reserve(frames);
     for (size_t f = 0; f < frames; ++f)
@@ -119,8 +209,14 @@ inline Analysis analyze(const std::vector<float>& x, unsigned sr)
             buf[i] = { s * win[i], 0.0f };
         }
         fft(buf);
+        float fl = 0.0f;
         for (size_t i = 0; i < winLen / 2; ++i)
+        {
             mag[i] = std::hypot(buf[i].real(), buf[i].imag());
+            fl += std::max(mag[i] - prevMag[i], 0.0f);
+        }
+        prevMag = mag;
+        out.flux.push_back(fl);
         Feature v {};
         for (int b = 0; b < kBands; ++b)
         {
@@ -161,6 +257,44 @@ inline Analysis analyze(const std::vector<float>& x, unsigned sr)
             v[kBands] = std::max((out.db[f] - peak) / 8.0f, -6.0f);
         }
     }
+    if (needPitch) out.pitch = yinTrack(x, sr, hop, frames, range, out.silent);
+    return out;
+}
+
+inline std::vector<float> movingAverage(const std::vector<float>& v, size_t w)
+{
+    if (w <= 1 || v.empty()) return v;
+    const size_t h = w / 2;
+    std::vector<double> pre(v.size() + 1, 0.0);
+    for (size_t i = 0; i < v.size(); ++i) pre[i + 1] = pre[i] + (double) v[i];
+    std::vector<float> out(v.size());
+    for (size_t i = 0; i < v.size(); ++i)
+    {
+        const size_t a = i > h ? i - h : 0;
+        const size_t b = std::min(i + h + 1, v.size());
+        out[i] = (float) ((pre[b] - pre[a]) / (double) (b - a));
+    }
+    return out;
+}
+
+inline std::vector<size_t> onsets(const Analysis& a, float sensitivity)
+{
+    const size_t n = a.flux.size();
+    std::vector<size_t> out;
+    if (n < 3) return out;
+    float sum = 0.0f;
+    size_t cnt = 0;
+    for (size_t i = 0; i < n; ++i) if (!a.silent[i]) { sum += a.flux[i]; ++cnt; }
+    if (cnt == 0) return out;
+    const float mean = sum / (float) cnt;
+    const float thresh = mean * (1.0f + (100.0f - sensitivity) / 25.0f);
+    size_t last = 0;
+    for (size_t f = 1; f + 1 < n; ++f)
+        if (a.flux[f] > thresh && a.flux[f] >= a.flux[f - 1] && a.flux[f] >= a.flux[f + 1] && (out.empty() || f - last > 5))
+        {
+            out.push_back(f);
+            last = f;
+        }
     return out;
 }
 
@@ -176,7 +310,7 @@ inline bool timeMap(const Analysis& g, const Analysis& d, const Settings& s,
                     std::vector<float>& map, const std::atomic<bool>* cancel = nullptr)
 {
     const size_t ng = g.feats.size(), nd = d.feats.size();
-    if (ng < 2 || nd < 2)
+    if (!s.timeAlign || ng < 2 || nd < 2)
     {
         map.resize(ng);
         for (size_t j = 0; j < ng; ++j) map[j] = std::min((float) j, (float) nd - 1.0f);
@@ -202,7 +336,19 @@ inline bool timeMap(const Analysis& g, const Analysis& d, const Settings& s,
             cur[k] = inf;
             std::ptrdiff_t i = l + (std::ptrdiff_t) k;
             if (i < 0 || i >= (std::ptrdiff_t) nd) continue;
-            const float c = featureCost(g.feats[j], d.feats[(size_t) i]);
+            float c = featureCost(g.feats[j], d.feats[(size_t) i]);
+            if (s.usePitchInAlignment)
+            {
+                const float pa = g.pitch[j], pb = d.pitch[(size_t) i];
+                float pc = 0.0f;
+                if (pa > 0.0f && pb > 0.0f)
+                {
+                    float q = 12.0f * std::log2(pa / pb);
+                    q = q - 12.0f * std::round(q / 12.0f);
+                    pc = std::min(std::fabs(q) / 6.0f, 1.0f);
+                }
+                c = c + pc;
+            }
             const bool voiced = !g.silent[j] && !d.silent[(size_t) i];
             const float w = (s.smartAlign && voiced) ? 1.3f : 1.0f;
             if (j == 0 && i == 0) { cur[k] = c; continue; }
@@ -267,13 +413,22 @@ inline bool timeMap(const Analysis& g, const Analysis& d, const Settings& s,
         map.resize(ng);
         for (size_t q = 0; q < ng; ++q)
             map[q] = cnt[q] > 0 ? sum[q] / (float) cnt[q] : (float) q * ratio;
-        // tightness 0 / fewer_edits off: window 1 -> offset smoothing is identity,
-        // but the Rust code still rebuilds map[j] = j + (map[j] - j) in f32.
-        for (size_t q = 0; q < ng; ++q)
-        {
-            const float off = map[q] - (float) q;
-            map[q] = (float) q + off;
-        }
+        size_t win = 1 + (size_t) (s.tightnessAlignment * 0.6f);
+        if (s.fewerEdits) win += 8;
+        std::vector<float> off(ng);
+        for (size_t q = 0; q < ng; ++q) off[q] = map[q] - (float) q;
+        off = movingAverage(off, win);
+        for (size_t q = 0; q < ng; ++q) map[q] = (float) q + off[q];
+        if (s.protectTransients)
+            for (size_t o : onsets(d, s.sensitivityTransients))
+            {
+                size_t jj = ng;
+                for (size_t q = 0; q < ng; ++q) if (map[q] >= (float) o) { jj = q; break; }
+                if (jj == ng) continue;
+                const float base = map[jj];
+                for (size_t kk = 1; kk <= 3; ++kk)
+                    if (jj + kk < ng) map[jj + kk] = base + (float) kk;
+            }
     }
     auto clampf = [](float v, float lo_, float hi_) { return v < lo_ ? lo_ : (v > hi_ ? hi_ : v); };
     map[0] = clampf(map[0], 0.0f, (float) nd - 1.0f);
@@ -344,17 +499,178 @@ inline bool wsola(const std::vector<float>& x, const std::vector<float>& map, si
     return true;
 }
 
+inline float centsOf(float f) { return 1200.0f * std::log2(f / 440.0f) + 6900.0f; }
+
+inline std::vector<float> pitchRatios(const std::vector<float>& g, const std::vector<float>& dpitch, const Settings& s)
+{
+    const size_t n = std::min(g.size(), dpitch.size());
+    std::vector<float> gc(g.size());
+    for (size_t i = 0; i < g.size(); ++i) gc[i] = g[i] > 0.0f ? centsOf(g[i]) : 0.0f;
+    const size_t fl = std::max<size_t>(s.filterLength, 1);
+    std::vector<float> gs(n, 0.0f), corr(n, 0.0f);
+    for (size_t j = 0; j < n; ++j)
+    {
+        if (gc[j] == 0.0f) continue;
+        const size_t a = j > fl / 2 ? j - fl / 2 : 0;
+        const size_t b = std::min(j + fl / 2 + 1, n);
+        float sum = 0.0f;
+        int c = 0;
+        for (size_t k = a; k < b; ++k) if (gc[k] != 0.0f) { sum += gc[k]; ++c; }
+        gs[j] = sum / (float) c;
+    }
+    for (size_t j = 0; j < n; ++j)
+    {
+        if (gc[j] == 0.0f || dpitch[j] <= 0.0f) continue;
+        const float target = gs[j] + s.variation / 100.0f * (gc[j] - gs[j]) + s.offsetPitch;
+        float c = target - centsOf(dpitch[j]);
+        c -= 1200.0f * std::round(c / 1200.0f);
+        corr[j] = c * s.strengthPitch / 100.0f * s.tuningStrength / 100.0f;
+    }
+    const size_t w = (size_t) ((10.0f - std::clamp(s.tightnessPitch, 0.0f, 10.0f)) * 1.5f + 1.0f);
+    corr = movingAverage(corr, w);
+    std::vector<float> out(corr.size());
+    for (size_t i = 0; i < corr.size(); ++i) out[i] = std::pow(2.0f, corr[i] / 1200.0f);
+    return out;
+}
+
+inline std::vector<float> psola(const std::vector<float>& y, unsigned sr, size_t hop, const std::vector<float>& pitch,
+                                const std::vector<float>& ratio, const Settings& s)
+{
+    const size_t len = y.size();
+    const float pi = 3.14159265358979323846f;
+    auto frameOf = [&](size_t t) { return std::min(t / hop, pitch.empty() ? (size_t) 0 : pitch.size() - 1); };
+    auto pitchAt = [&](size_t fr) { return fr < pitch.size() ? pitch[fr] : 0.0f; };
+    auto period = [&](size_t t) { const float f = pitchAt(frameOf(t)); return f > 0.0f ? (float) sr / f : (float) sr * 0.01f; };
+    std::vector<size_t> marks;
+    size_t a = 0;
+    while (a < len)
+    {
+        marks.push_back(a);
+        const float t = period(a);
+        size_t next = a + (size_t) std::max(t, 2.0f);
+        if (pitchAt(frameOf(a)) > 0.0f)
+        {
+            const size_t q = (size_t) (t / 4.0f);
+            const size_t lo = std::max(next > q ? next - q : 0, a + (size_t) (t / 2.0f));
+            const size_t hi = std::min(next + q, len > 0 ? len - 1 : 0);
+            if (lo < hi)
+            {
+                size_t bestP = lo; // max_by returns the last of equal maxima
+                for (size_t p = lo + 1; p < hi; ++p) if (!(y[bestP] > y[p])) bestP = p;
+                next = bestP;
+            }
+        }
+        a = std::max(next, a + 1);
+    }
+    std::vector<float> out(len, 0.0f), wsum(len, 0.0f);
+    float ts = 0.0f;
+    size_t mi = 0;
+    while ((size_t) ts < len)
+    {
+        const size_t t = (size_t) ts;
+        while (mi + 1 < marks.size() && std::llabs((long long) marks[mi + 1] - (long long) t) <= std::llabs((long long) marks[mi] - (long long) t)) ++mi;
+        const float ta = (float) marks[mi];
+        const size_t fr = frameOf(t);
+        const bool voiced = pitchAt(fr) > 0.0f;
+        const float r = voiced ? (fr < ratio.size() ? ratio[fr] : 1.0f) : 1.0f;
+        const float tp = period(marks[mi]);
+        float phi = std::pow(2.0f, s.formantShift / 12.0f);
+        if (!s.formantsEditing) phi *= r;
+        const float half = std::max(tp / phi, 2.0f);
+        const long long gl = (long long) (2.0f * half);
+        for (long long i = 0; i < gl; ++i)
+        {
+            const long long o = (long long) t - (long long) half + i;
+            if (o < 0 || o >= (long long) len) continue;
+            const float w = 0.5f - 0.5f * std::cos(2.0f * pi * (float) i / (float) gl);
+            const float src = ta + ((float) i - half) * phi;
+            const float k = std::floor(src);
+            if (k < 0.0f || (size_t) k + 1 >= len) continue;
+            const float f = src - k;
+            const float v = y[(size_t) k] * (1.0f - f) + y[(size_t) k + 1] * f;
+            out[(size_t) o] += v * w;
+            wsum[(size_t) o] += w;
+        }
+        ts += std::max(tp / r, 1.0f);
+    }
+    for (size_t i = 0; i < len; ++i)
+        out[i] = wsum[i] > 0.05f ? out[i] / wsum[i] : y[i] * (wsum[i] / 0.05f);
+    return out;
+}
+
+inline std::vector<float> envelopeDb(const std::vector<float>& x, unsigned sr, size_t hop, size_t frames, float attack, float decay)
+{
+    const float ac = std::exp(-1.0f / (std::max(attack, 0.0005f) * (float) sr));
+    const float dc = std::exp(-1.0f / (std::max(decay, 0.0005f) * (float) sr));
+    float e = 0.0f;
+    std::vector<float> out(frames, -120.0f);
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        const float a = std::fabs(x[i]);
+        e = a > e ? ac * e + (1.0f - ac) * a : dc * e + (1.0f - dc) * a;
+        const size_t f = i / hop;
+        if (f < frames) out[f] = std::max(out[f], 20.0f * std::log10(e + 1e-9f));
+    }
+    return out;
+}
+
+inline std::vector<float> levelGain(const std::vector<float>& guide, const std::vector<float>& y, unsigned sr, size_t hop, const Settings& s)
+{
+    const size_t frames = std::max(guide.size(), y.size()) / hop + 1;
+    const auto g = envelopeDb(guide, sr, hop, frames, s.attackLevel, s.decayLevel);
+    const auto d = envelopeDb(y, sr, hop, frames, s.attackLevel, s.decayLevel);
+    std::vector<float> gain(frames, 0.0f), voiced;
+    for (size_t j = 0; j < frames; ++j)
+    {
+        if (d[j] < -60.0f) continue;
+        const float gg = std::max(g[j], -70.0f);
+        gain[j] = std::clamp((gg - d[j]) * s.strengthLevel / 100.0f, -30.0f, 30.0f);
+        if (g[j] > -50.0f) voiced.push_back(gain[j]);
+    }
+    if (s.useDubForAverageLevel && !voiced.empty())
+    {
+        float sum = 0.0f;
+        for (float v : voiced) sum += v;
+        const float m = sum / (float) voiced.size();
+        for (float& v : gain) v -= m;
+    }
+    const size_t w = 1 + (size_t) (s.tightnessLevel * 0.3f);
+    auto out = movingAverage(gain, w);
+    for (float& v : out) v += s.levelGainOffset;
+    return out;
+}
+
 // guide and dub: mono, same sample rate. Output has guide.size() samples.
 inline bool process(const std::vector<float>& guide, const std::vector<float>& dub, unsigned sr,
                     const Settings& s, Result& r, const std::atomic<bool>* cancel = nullptr)
 {
-    const auto ga = analyze(guide, sr);
+    const bool needPitch = s.pitchEdit || s.usePitchInAlignment;
+    const auto ga = analyze(guide, sr, rangeHz(s.guideRange), needPitch);
     if (cancel && cancel->load()) return false;
-    const auto da = analyze(dub, sr);
+    const auto da = analyze(dub, sr, rangeHz(s.dubRange), needPitch);
     r.hop = ga.hop;
     r.guideSilent = ga.silent;
     if (! timeMap(ga, da, s, r.map, cancel)) return false;
     if (! wsola(dub, r.map, ga.hop, guide.size(), sr, s.renderQuality, r.output, cancel)) return false;
+    if (s.pitchEdit)
+    {
+        const auto ya = analyze(r.output, sr, rangeHz(s.dubRange), true);
+        const auto ratios = pitchRatios(ga.pitch, ya.pitch, s);
+        r.output = psola(r.output, sr, ga.hop, ya.pitch, ratios, s);
+    }
+    if (cancel && cancel->load()) return false;
+    if (s.levelEdit)
+    {
+        const auto db = levelGain(guide, r.output, sr, ga.hop, s);
+        for (size_t i = 0; i < r.output.size(); ++i)
+        {
+            const float f = (float) i / (float) ga.hop;
+            const size_t k = std::min((size_t) f, db.size() - 1);
+            const size_t k2 = std::min(k + 1, db.size() - 1);
+            const float v = db[k] + (db[k2] - db[k]) * (f - (float) k);
+            r.output[i] *= std::pow(10.0f, v / 20.0f);
+        }
+    }
     if (s.softLimiting)
         for (float& v : r.output)
         {

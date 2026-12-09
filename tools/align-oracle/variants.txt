@@ -1,0 +1,20 @@
+default
+tight_loose tight_align=33.333336 fewer=1
+fewer_edits fewer=1
+no_gap_absorb tight_align=33.333336 fewer=1 smart=0
+transients protect=1 sens=72
+transients_hi protect=1 sens=95
+pitch_in_align pitch_in_align=1
+maxshift_small maxshift=0.5
+pitch_match pitch_edit=1
+pitch_match_offset pitch_edit=1 offset_pitch=-200 variation=40 strength_pitch=80 tight_pitch=5
+pitch_formant_off pitch_edit=1 formants=0 formant_shift=3
+high_voice dub_range=1 guide_range=1 pitch_edit=1
+low_voice dub_range=2 guide_range=2 pitch_edit=1
+level_match level_edit=1
+level_tuned level_edit=1 strength_level=60 tight_level=40 gain_offset=2 attack=0.02 decay=0.1 dub_avg=1
+quality_low quality=3
+quality_high quality=20
+no_limiter limiter=0
+no_time_align time_align=0 pitch_edit=1 level_edit=1
+everything protect=1 pitch_in_align=1 pitch_edit=1 level_edit=1 tight_align=20 fewer=1
