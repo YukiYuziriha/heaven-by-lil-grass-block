@@ -1018,7 +1018,7 @@ void Processor::getStateInformation(juce::MemoryBlock& data) {
         copyXmlToBinary(*xml, data);
 }
 
-bool Processor::restoreState(const juce::XmlElement& xml) {
+bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake) {
     if (!xml.hasTagName(stateType))
         return false;
     std::unique_lock<std::recursive_mutex> lock(controlMutex);
@@ -1361,16 +1361,24 @@ bool Processor::restoreState(const juce::XmlElement& xml) {
         static_cast<bool>(restored.getProperty(themeProperty, false)) ? 1 : 0)), 0, 3), std::memory_order_relaxed);
     align.setMix(std::clamp(float(double(restored.getProperty("alignMix", 1.0))), 0.f, 1.f));
     align.setUseAligned(bool(restored.getProperty("alignAligned", true)));
-    align.setSettings(heaven::align::settingsFromSpec(restored.getProperty("alignSettings", {}).toString().toStdString()));
-    {
-        const auto take = restored.getChildWithName("AlignTake");
-        if (take.isValid()) {
-            std::vector<float> dub, guide;
-            if (decodeAlignSamples(take.getProperty("dub").toString(), dub) && decodeAlignSamples(take.getProperty("guide").toString(), guide))
-                align.restoreCapture(dub, guide, take.getProperty("start").toString().getLargeIntValue(), unsigned(int(take.getProperty("rate", 48000))));
-            restored.removeChild(take, nullptr);
+    const auto alignSettings = heaven::align::settingsFromSpec(restored.getProperty("alignSettings", {}).toString().toStdString());
+    const auto take = restored.getChildWithName("AlignTake");
+    if (withAlignTake) {
+        std::vector<float> dub, guide;
+        const auto rate = int(take.getProperty("rate", 48000));
+        if (take.isValid() && rate > 0) {
+            if (!decodeAlignSamples(take.getProperty("dub").toString(), dub)
+                || !decodeAlignSamples(take.getProperty("guide").toString(), guide)) {
+                dub.clear();
+                guide.clear();
+            }
         }
+        align.restoreProject(alignSettings, std::move(dub), std::move(guide),
+            take.getProperty("start").toString().getLargeIntValue(), rate > 0 ? unsigned(rate) : 0u);
+    } else {
+        align.setSettings(alignSettings);
     }
+    if (take.isValid()) restored.removeChild(take, nullptr);
     const double motion = double(restored.getProperty("motionPercent", defaultMotionPercent));
     motionPercent.store(std::isfinite(motion) ? std::clamp(motion, 0.0, 100.0) : defaultMotionPercent, std::memory_order_relaxed);
     advancedVisible.store(static_cast<bool>(restored.getProperty("advancedVisible", false)), std::memory_order_relaxed);
@@ -1415,7 +1423,7 @@ bool Processor::restoreState(const juce::XmlElement& xml) {
 
 void Processor::setStateInformation(const void* data, int size) {
     if (auto xml = getXmlFromBinary(data, size))
-        restoreState(*xml);
+        restoreState(*xml, true);
 }
 
 juce::String Processor::settingsText() {
@@ -1424,7 +1432,7 @@ juce::String Processor::settingsText() {
 
 bool Processor::pasteSettings(const juce::String& text) {
     const auto xml = juce::parseXML(text);
-    if (!xml || !restoreState(*xml))
+    if (!xml || !restoreState(*xml, false))
         return false;
     updateHostDisplay(ChangeDetails{}.withProgramChanged(true).withNonParameterStateChanged(true));
     return true;

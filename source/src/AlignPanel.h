@@ -333,6 +333,11 @@ public:
             warp.clear();
         }
         if (!(session->settings() == lastSettings)) loadControls();
+        if (ab.getToggleState() != session->getUseAligned()) {
+            ab.setToggleState(session->getUseAligned(), juce::dontSendNotification);
+            ab.setButtonText(ab.getToggleState() ? "A/B Aligned" : "A/B Original");
+        }
+        mix.setValue(double(session->getMix()) * 100.0, juce::dontSendNotification);
         hint = st == S::State::armed ? "Press play: capture starts with the transport." :
                st == S::State::capturing ? "Capturing... stop the transport or press Stop." :
                st == S::State::empty ? "Route the guide to this plugin's sidechain, arm Capture, then play the section." :

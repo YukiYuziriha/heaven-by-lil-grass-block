@@ -561,7 +561,7 @@ private:
     void parameterChanged(const juce::String&, float) override;
     void setParameterValue(const char* id, float value);
     juce::ValueTree copyState(bool withAlignTake = true);
-    bool restoreState(const juce::XmlElement&);
+    bool restoreState(const juce::XmlElement&, bool withAlignTake);
     void render(juce::AudioBuffer<float>&, juce::MidiBuffer&, bool hostBypass);
     Settings settingsFromValues(const std::array<float, parameterIds.size()>&) const;
     Graph qualitySnapshot(Graph) const;

@@ -22,8 +22,62 @@ static bool readWav(const std::string& path, unsigned& sr, std::vector<float>& o
     return false;
 }
 
+static int checkSession()
+{
+    using namespace heaven::align;
+    constexpr unsigned rate = 48000;
+    constexpr int64_t restoredStart = 480;
+    Session session;
+    session.prepare(rate, 256);
+    std::vector<float> signal(rate * 2, 0.1f);
+    Settings settings;
+    session.restoreProject(settings, signal, signal, 0, rate);
+    session.waitIdle();
+    if (session.state() != Session::State::ready) return 1;
+
+    const float left = 0.25f, right = -0.25f;
+    const float* dry[] = {&left, &right};
+    const float *outL = nullptr, *outR = nullptr;
+    session.setMix(0);
+    if (session.process(dry, 2, nullptr, 0, 1, true, 0, outL, outR)) return 2;
+    session.setMix(0.5f);
+    if (!session.process(dry, 2, nullptr, 0, 1, true, 0, outL, outR)
+        || std::fabs((*outL - *outR) - 0.25f) > 1e-6f) return 3;
+
+    settings.tightnessAlignment = 15;
+    session.setSettings(settings);
+    std::vector<float> dub, guide;
+    int64_t savedStart = -1;
+    unsigned savedRate = 0;
+    if (!session.exportCapture(dub, guide, savedStart, savedRate)
+        || dub != signal || guide != signal || savedStart != 0 || savedRate != rate) return 4;
+    settings.tightnessAlignment = 25;
+    session.restoreProject(settings, signal, signal, restoredStart, rate);
+    session.waitIdle();
+    const auto restored = session.take();
+    if (!restored || restored->startPos != restoredStart || !(session.settings() == settings)) return 5;
+
+    session.arm();
+    session.arm();
+    if (session.state() != Session::State::ready || session.take() != restored
+        || !session.exportCapture(dub, guide, savedStart, savedRate) || savedStart != restoredStart) return 6;
+
+    session.arm();
+    session.process(dry, 2, dry, 2, 1, true, 0, outL, outR);
+    if (session.state() != Session::State::capturing) return 7;
+    session.restoreProject(settings, {}, {}, 0, rate);
+    if (session.state() != Session::State::empty || session.take()
+        || session.exportCapture(dub, guide, savedStart, savedRate)) return 8;
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc == 1) {
+        const int result = checkSession();
+        if (result != 0) std::fprintf(stderr, "Align session regression check %d failed\n", result);
+        return result;
+    }
     if (argc < 3) return 2;
     int bad = 0;
     for (int a = 2; a < argc; ++a)
