@@ -9,12 +9,57 @@
 #include <cmath>
 #include "VisualTheme.h"
 #include "AlignSession.h"
+#include "AlignTakeExport.h"
+#include "AlignReferenceView.h"
 
 namespace vocalstack {
 
 // Align tab. With a session it shows the real capture/alignment; without one (UI preview tool)
 // it shows fake demo data.
 class AlignPanel final : public juce::Component, private juce::Timer {
+    class TakeDragButton final : public juce::TextButton {
+    public:
+        std::function<void()> onDrag;
+        bool startedDrag() const { return started; }
+
+    private:
+        void paintButton(juce::Graphics& g, bool hover, bool down) override {
+            const auto p = themePalette(*this);
+            const auto area = getLocalBounds();
+            const auto fill = isEnabled() ? p.accent.brighter(down ? 0.22f : hover ? 0.11f : 0.0f) : p.inset;
+            g.setColour(fill);
+            g.fillRect(area);
+            g.setColour(isEnabled() ? p.accent : p.border);
+            g.drawRect(area);
+
+            const auto font = themeFont(*this, 13.f, juce::Font::bold);
+            const int labelWidth = juce::jmin(area.getWidth() - 28,
+                juce::GlyphArrangement::getStringWidthInt(font, getButtonText()) + 4);
+            const auto content = area.withSizeKeepingCentre(labelWidth + 18, area.getHeight());
+            g.setColour(isEnabled() ? fill.contrasting(0.9f) : p.muted);
+            for (int row = -1; row <= 1; ++row)
+                for (int col = 0; col < 2; ++col)
+                    g.fillRect(content.getX() + 4 * col, area.getCentreY() + 4 * row - 1, 2, 2);
+            g.setFont(font);
+            g.drawFittedText(getButtonText(), content.withTrimmedLeft(18), juce::Justification::centred, 1);
+        }
+
+        void mouseDown(const juce::MouseEvent& event) override {
+            started = false;
+            juce::TextButton::mouseDown(event);
+        }
+
+        void mouseDrag(const juce::MouseEvent& event) override {
+            if (started || !isEnabled() || !event.mods.isLeftButtonDown()
+                || !event.mouseWasDraggedSinceMouseDown() || !onDrag) return;
+            started = true;
+            setState(buttonNormal);
+            onDrag();
+        }
+
+        bool started = false;
+    };
+
     // Thick Mix rail in the same visual language as the shared Mix slider (prototype stand-in).
     struct MixLook final : juce::LookAndFeel_V4 {
         void drawLinearSlider(juce::Graphics& g, int x, int y, int w, int h, float pos, float, float,
@@ -39,9 +84,15 @@ public:
     ~AlignPanel() override { stopTimer(); mix.setLookAndFeel(nullptr); }
     enum class Layout { tab, tabSide, stackStrip, routingStrip };
 
-    explicit AlignPanel(Layout l, heaven::align::Session* s = nullptr) : layout(l), session(s) {
+    explicit AlignPanel(Layout l, heaven::align::Session* s = nullptr, ReferenceViewCallbacks references = {})
+        : layout(l), session(s) {
         setComponentID("alignPanel");
-        for (auto* b : {&capture, &clear, &import, &ab, &rerun, &exportWav, &reset}) {
+        if (s && references.snapshot && (l == Layout::tab || l == Layout::tabSide)) {
+            reference = std::make_unique<AlignReferenceView>(std::move(references));
+            addAndMakeVisible(*reference);
+        }
+        for (auto* b : {&capture, &clear, &import, &ab, &rerun, &exportWav, &reset,
+                        static_cast<juce::TextButton*>(&dragWav)}) {
             addAndMakeVisible(*b);
             b->setWantsKeyboardFocus(false);
             b->setMouseClickGrabsKeyboardFocus(false);
@@ -52,6 +103,11 @@ public:
         ab.setButtonText("A/B Aligned");
         rerun.setButtonText("Re-run");
         exportWav.setButtonText("Export");
+        dragWav.setComponentID("alignDragWav");
+        dragWav.setButtonText("Drag aligned WAV to DAW");
+        dragWav.setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+        dragWav.setTooltip("Drag onto a DAW track to make an editable clip. Click to show the WAV file.");
+        dragWav.setVisible(false);
         reset.setButtonText("Reset");
         ab.setClickingTogglesState(true);
         ab.setToggleState(true, juce::dontSendNotification);
@@ -80,6 +136,7 @@ public:
             k.updateText();
         }
         mix.setName("Align Mix");
+        mix.setComponentID("alignReferenceMix");
         mix.setSliderStyle(juce::Slider::LinearHorizontal);
         mix.setLookAndFeel(&mixLook);
         mix.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
@@ -106,13 +163,22 @@ public:
         rerun.onClick = [this] { session->rerun(); refresh(); };
         ab.onClick = [this] {
             session->setUseAligned(ab.getToggleState());
-            ab.setButtonText(ab.getToggleState() ? "A/B Aligned" : "A/B Original");
             repaint();
         };
         mix.onValueChange = [this] { session->setMix(float(mix.getValue() / 100.0)); };
         mix.setValue(double(session->getMix()) * 100.0, juce::dontSendNotification);
         ab.setToggleState(session->getUseAligned(), juce::dontSendNotification);
-        ab.setButtonText(session->getUseAligned() ? "A/B Aligned" : "A/B Original");
+        ab.setButtonText("Audition aligned");
+        dragWav.onDrag = [this] {
+            if (const auto file = exportTake(); file.existsAsFile()) {
+                if (!juce::DragAndDropContainer::performExternalDragDropOfFiles({file.getFullPathName()}, false, &dragWav))
+                    exportError = "Drag could not start. Click the button to show the WAV.";
+            }
+        };
+        dragWav.onClick = [this] {
+            if (!dragWav.startedDrag())
+                if (const auto file = exportTake(); file.existsAsFile()) file.revealToUser();
+        };
         for (auto* b : {&import, &exportWav}) b->setVisible(false);
         for (auto& k : knobs) k.setVisible(false);
         reset.setButtonText("Reset");
@@ -306,8 +372,30 @@ public:
         exportWav.setVisible(false);
     }
 
+    juce::File exportTake() {
+        const auto take = session->readyTake();
+        if (!take) return {};
+        exportError.clear();
+        if (exportedTake.lock() == take && exportedFile.existsAsFile()) return exportedFile;
+
+        const auto folder = juce::File::getSpecialLocation(juce::File::userMusicDirectory)
+            .getChildFile("HEAVEN Aligned Takes");
+        if (folder.createDirectory().wasOk()) {
+            const auto time = juce::Time::getCurrentTime().formatted("%Y-%m-%d %H%M%S");
+            const auto file = folder.getChildFile("HEAVEN Aligned " + time + " " + juce::Uuid().toString().substring(0, 8) + ".wav");
+            if (writeAlignedWav(*take, file)) {
+                exportedTake = take;
+                exportedFile = file;
+                return file;
+            }
+        }
+        exportError = "Could not write the aligned WAV to your Music folder.";
+        return {};
+    }
+
     void refresh() {
         using S = heaven::align::Session;
+        if (reference && isShowing()) reference->refresh();
         const auto st = session->state();
         const auto t = session->take();
         const bool hasTake = t != nullptr && (st == S::State::ready || st == S::State::working || st == S::State::captured);
@@ -322,6 +410,9 @@ public:
         const bool busy = st == S::State::working || st == S::State::captured || st == S::State::capturing;
         clear.setEnabled(!busy);
         rerun.setEnabled(st == S::State::ready || st == S::State::failed);
+        ab.setEnabled(st == S::State::ready && t != nullptr);
+        dragWav.setEnabled(st == S::State::ready && t != nullptr);
+        if (st != S::State::ready) exportError.clear();
         statusText = st == S::State::empty ? "EMPTY" : st == S::State::armed ? "ARMED" : st == S::State::capturing ? "CAPTURING"
             : st == S::State::captured || st == S::State::working ? "ALIGNING" : st == S::State::ready ? "ALIGNED" : "FAILED";
         if (st == S::State::ready && t) {
@@ -333,15 +424,14 @@ public:
             warp.clear();
         }
         if (!(session->settings() == lastSettings)) loadControls();
-        if (ab.getToggleState() != session->getUseAligned()) {
+        if (ab.getToggleState() != session->getUseAligned())
             ab.setToggleState(session->getUseAligned(), juce::dontSendNotification);
-            ab.setButtonText(ab.getToggleState() ? "A/B Aligned" : "A/B Original");
-        }
         mix.setValue(double(session->getMix()) * 100.0, juce::dontSendNotification);
         hint = st == S::State::armed ? "Press play: capture starts with the transport." :
                st == S::State::capturing ? "Capturing... stop the transport or press Stop." :
                st == S::State::empty ? "Route the guide to this plugin's sidechain, arm Capture, then play the section." :
-               (st == S::State::ready && !session->sidechainWasHeard()) ? "No guide signal was heard on the sidechain." : "";
+               (st == S::State::ready && !session->sidechainWasHeard() && !session->hasReferenceGuide())
+                    ? "No guide signal was heard on the sidechain." : "";
         repaint();
     }
     void timerCallback() override { refresh(); }
@@ -398,14 +488,17 @@ public:
             small(session ? "TIME WARP / guide time to dub time" : "TIME WARP / offset +-1.2 s", warpR.withTrimmedLeft(6).withHeight(16), p.muted);
             if (!session) stats = {{{"Matched", "94 % voiced"}, {"Low confidence", "3 regions, 1.8 s"},
                 {"Max shift used", "148 ms"}, {"Latency added", "0 samples"}}};
-            if (session && hint.isNotEmpty()) small(hint, analysisR.withTrimmedLeft(14).withTrimmedRight(14).removeFromBottom(20), p.muted);
+            if (session && (hint.isNotEmpty() || exportError.isNotEmpty()))
+                small(exportError.isNotEmpty() ? exportError : hint,
+                    analysisR.withTrimmedLeft(14).withTrimmedRight(14).removeFromBottom(20), p.muted);
             for (size_t i = 0; i < stats.size(); ++i) {
                 const int y = statsR.getY() + int(i) * 17;
                 small(stats[i].first, {statsR.getX(), y, 110, 16}, p.muted);
                 small(stats[i].second, {statsR.getX() + 112, y, statsR.getWidth() - 112, 16}, p.text);
             }
             card(controlsR, p.accent);
-            head("ALIGNMENT", controlsR.withTrimmedLeft(14).withHeight(28), p.accent);
+            if (!session || dropPlacement() != 3)
+                head("ALIGNMENT", controlsR.withTrimmedLeft(14).withHeight(28), p.accent);
             drawKnobNames(g, p, knobCount());
             if (layout == Layout::tab) small("Low-confidence regions keep original timing.",
                 {controlsR.getX() + 330, controlsR.getBottom() - 34, 360, 22}, p.muted);
@@ -436,29 +529,44 @@ public:
         };
         if (layout == Layout::tab || layout == Layout::tabSide) {
             for (auto* c : std::initializer_list<juce::Component*>{&clear, &import, &rerun, &exportWav, &reset}) c->setVisible(true);
-            captureR = {0, 0, W, 56};
+            const int placement = dropPlacement();
+            const auto bodyTop = session && placement == 0 ? 108 : 64;
+            const auto bodyBottom = session && placement == 4 ? H - 46 : H;
+            captureR = {0, 0, W, bodyTop - 8};
             const int cx = 230;
             place(capture, cx, 14, 116, 28);
             place(clear, cx + 124, 14, 84, 28);
             place(import, cx + 216, 14, 96, 28);
             place(ab, cx + 320, 14, 110, 28);
-            takeX = W - 230;
-            statusX = W - 112;
+            takeX = W - 240;
+            statusX = W - 118;
+            if (session) {
+                import.setVisible(false);
+                place(capture, 166, 14, 100, 28);
+                place(clear, 274, 14, 64, 28);
+                place(ab, 346, 14, 132, 28);
+            }
             const int sideW = layout == Layout::tabSide ? 300 : 0;
             const int controlsH = layout == Layout::tab ? 232 : 0;
             if (layout == Layout::tab) {
-                analysisR = {0, 64, W, H - 64 - 8 - controlsH};
-                controlsR = {0, H - controlsH, W, controlsH};
+                analysisR = {0, bodyTop, W, bodyBottom - bodyTop - 8 - controlsH};
+                controlsR = {0, bodyBottom - controlsH, W, controlsH};
             } else {
-                analysisR = {0, 64, W - sideW - 8, H - 64};
-                controlsR = {W - sideW, 64, sideW, H - 64};
+                analysisR = {0, bodyTop, W - sideW - 8, bodyBottom - bodyTop};
+                controlsR = {W - sideW, bodyTop, sideW, bodyBottom - bodyTop};
+            }
+            if (reference) {
+                auto timeline = analysisR.removeFromTop(juce::jmax(172, analysisR.getHeight() - 268));
+                reference->setBounds(timeline);
+                analysisR.removeFromTop(8);
             }
             const int pad = 14, ax = analysisR.getX() + pad, aw = analysisR.getWidth() - 2 * pad;
             const int top = analysisR.getY() + 34, warpH = 64;
-            const int lanes = analysisR.getHeight() - 34 - warpH - 18;
-            const int laneH = juce::jmax(60, lanes / 2);
+            const int actionRow = session && placement == 2 ? 40 : 0;
+            const int lanes = analysisR.getHeight() - 34 - warpH - actionRow - 38;
+            const int laneH = juce::jmax(reference ? 32 : 60, lanes / 2);
             beforeR = {ax, top, aw, laneH};
-            afterR = {ax, top + laneH + 6, aw, laneH};
+            afterR = {ax, top + laneH + 6 + actionRow, aw, laneH};
             warpR = {ax, afterR.getBottom() + 8, juce::jmin(aw / 2, 430), warpH};
             statsR = {warpR.getRight() + 24, warpR.getY(), analysisR.getRight() - warpR.getRight() - 40, warpH};
             if (layout == Layout::tab) {
@@ -481,9 +589,33 @@ public:
                 place(reset, controlsR.getX() + 198, controlsR.getBottom() - 38, 88, 28);
             }
             layoutSession();
+            dragWav.setVisible(session != nullptr);
+            if (session) {
+                switch (placement) {
+                    case 1: // Inline with capture
+                        place(ab, 306, 14, 124, 28);
+                        place(capture, 151, 14, 86, 28);
+                        place(clear, 243, 14, 57, 28);
+                        place(dragWav, 442, 14, takeX - 454, 28);
+                        break;
+                    case 2: // Above the aligned waveform
+                        place(dragWav, ax, afterR.getY() - 37, aw, 32);
+                        break;
+                    case 3: // At the top of the controls
+                        place(dragWav, controlsR.getX() + pad, controlsR.getY() + 4, controlsR.getWidth() - 2 * pad, 25);
+                        break;
+                    case 4: // Footer
+                        place(dragWav, 0, H - 36, W, 36);
+                        break;
+                    default:
+                        place(dragWav, pad, 56, W - 2 * pad, 32);
+                        break;
+                }
+            }
             return;
         }
         hideAll();
+        dragWav.setVisible(false);
         place(capture, 14, 52, 104, 28);
         place(ab, 14, 86, 104, 28);
         const int nk = knobCount();
@@ -496,6 +628,11 @@ public:
     }
 
 private:
+    int dropPlacement() const {
+        // The offscreen preview harness supplies the alternate placements.
+        return int(getProperties().getWithDefault("alignPreviewDropPlacement", 0));
+    }
+
     int knobCount() const { return layout == Layout::stackStrip ? 3 : layout == Layout::routingStrip ? 2 : 5; }
     int stripKnobIndex(int slot) const { return layout == Layout::stackStrip ? std::array{0, 1, 3}[size_t(slot)] : slot; }
     bool isStripKnob(int i) const {
@@ -629,6 +766,7 @@ private:
 
     Layout layout;
     heaven::align::Session* session = nullptr;
+    std::unique_ptr<AlignReferenceView> reference;
     std::vector<std::unique_ptr<KnobCtl>> ctlKnobs;
     std::vector<std::unique_ptr<ToggleCtl>> ctlToggles;
     std::vector<std::unique_ptr<RangeCtl>> ctlRanges;
@@ -639,11 +777,15 @@ private:
     bool loading = false;
     heaven::align::Settings lastSettings;
     juce::String takeText = "no take", statusText = "EMPTY", hint;
+    juce::String exportError;
+    std::weak_ptr<const heaven::align::Session::Take> exportedTake;
+    juce::File exportedFile;
     std::array<std::pair<juce::String, juce::String>, 4> stats{{{"Mean shift", "-"}, {"Max shift", "-"}, {"Voiced frames", "-"}, {"Latency added", "0 samples"}}};
     std::vector<float> warp;
     size_t warpHop = 480;
     double rulerSeconds = 48.0;
     juce::TextButton capture, clear, import, ab, rerun, exportWav, reset;
+    TakeDragButton dragWav;
     std::array<juce::Slider, 5> knobs;
     juce::Slider mix;
     MixLook mixLook;

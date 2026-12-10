@@ -313,9 +313,9 @@ Editor::Editor(Processor& processor)
     {
         using L = AlignPanel::Layout;
         alignPanel = std::make_unique<AlignPanel>(alignProto == "B" ? L::stackStrip : alignProto == "C" ? L::routingStrip
-                                                  
                                                   : alignProto == "D" ? L::tabSide : L::tab,
-                                                  alignPreview ? nullptr : &owner.alignSession());
+                                                  alignPreview ? nullptr : &owner.alignSession(),
+                                                  alignPreview ? ReferenceViewCallbacks{} : owner.referenceViewCallbacks());
         layoutCanvas.addChildComponent(*alignPanel);
         if (alignProto == "A" || alignProto == "D") {
             alignTab.setButtonText("Align");
@@ -544,10 +544,17 @@ void Editor::resized() {
 
     motion.setBounds(left + 228, 14, 88, 46);
     if (alignTabs) {
-        stackTab.setBounds(left + 322, headerButtonY, 58, headerButtonHeight);
-        routingTab.setBounds(left + 384, headerButtonY, 72, headerButtonHeight);
-        fxOnlyTab.setBounds(left + 460, headerButtonY, 68, headerButtonHeight);
-        alignTab.setBounds(left + 532, headerButtonY, 58, headerButtonHeight);
+        auto views = juce::Rectangle<int>::leftTopRightBottom(motion.getRight() + 10, headerButtonY,
+            theme.getX() - 12, headerButtonY + headerButtonHeight);
+        constexpr int gap = 6;
+        const auto placeView = [&](juce::TextButton& button, int width) {
+            button.setBounds(views.removeFromLeft(width));
+            views.removeFromLeft(gap);
+        };
+        placeView(stackTab, 52);
+        placeView(routingTab, 64);
+        placeView(fxOnlyTab, 62);
+        alignTab.setBounds(views.removeFromLeft(54));
     } else {
         stackTab.setBounds(left + 324, headerButtonY, 66, headerButtonHeight);
         routingTab.setBounds(left + 396, headerButtonY, 80, headerButtonHeight);
@@ -808,11 +815,14 @@ void Editor::restoreViewWindow() {
     const auto layout = owner.getRoutingLayout();
     const int stackHeight = stackWindowHeight(layout);
     const bool routing = view == View::routing;
-    const int minHeight = routing ? stackHeight : minWindowHeight;
-    const int maxWidth = routing ? maxRoutingWidth : editorWidth;
+    const bool align = view == View::align;
+    const int minHeight = routing ? stackHeight : align ? 740 : minWindowHeight;
+    const int maxWidth = routing || align ? maxRoutingWidth : editorWidth;
     const int width = routing ? jlimit(editorWidth, maxWidth, int(layout.getProperty("routingEditorWidth",
-        layout.getProperty("editorWidth", editorWidth)))) : editorWidth;
-    const int height = view == View::align ? 880 : view == View::stack ? stackHeight : jlimit(minHeight, maxWindowHeight,
+        layout.getProperty("editorWidth", editorWidth)))) : align
+        ? jlimit(editorWidth, maxWidth, int(layout.getProperty("alignEditorWidth", editorWidth))) : editorWidth;
+    const int height = align ? jlimit(minHeight, maxWindowHeight, int(layout.getProperty("alignEditorHeight", 880)))
+        : view == View::stack ? stackHeight : jlimit(minHeight, maxWindowHeight,
         int(routing ? layout.getProperty("routingEditorHeight", layout.getProperty("editorHeight", defaultWindowHeight))
                     : layout.getProperty("fxOnlyEditorHeight", layout.getProperty("editorHeight", minWindowHeight))));
     setResizeLimits(editorWidth, minHeight, maxWidth, maxWindowHeight);
@@ -823,7 +833,6 @@ void Editor::restoreViewWindow() {
 
 void Editor::rememberWindow() {
     if (restoringWindow || getWidth() <= 0 || getHeight() <= 0) return;
-    if (view == View::align) { lastWindowSize = {getWidth(), getHeight()}; return; }
     const Point<int> size{getWidth(), getHeight()};
     if (size == lastWindowSize) return;
     auto layout = owner.getRoutingLayout();
@@ -835,10 +844,13 @@ void Editor::rememberWindow() {
     };
     if (view == View::routing && size.x != lastWindowSize.x)
         save("routingEditorWidth", jlimit(editorWidth, maxRoutingWidth, size.x));
+    if (view == View::align && size.x != lastWindowSize.x)
+        save("alignEditorWidth", jlimit(editorWidth, maxRoutingWidth, size.x));
     if (size.y != lastWindowSize.y) {
         const auto* key = view == View::stack ? "stackEditorHeight"
-                         : view == View::routing ? "routingEditorHeight" : "fxOnlyEditorHeight";
-        save(key, jlimit(view == View::routing ? stackWindowHeight(layout) : minWindowHeight,
+                         : view == View::routing ? "routingEditorHeight"
+                         : view == View::align ? "alignEditorHeight" : "fxOnlyEditorHeight";
+        save(key, jlimit(view == View::routing ? stackWindowHeight(layout) : view == View::align ? 740 : minWindowHeight,
                          maxWindowHeight, size.y));
     }
     lastWindowSize = size;

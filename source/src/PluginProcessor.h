@@ -10,6 +10,7 @@
 #include "Modulation.h"
 #include "ProcessorRoutingState.h"
 #include "AlignSession.h"
+#include "AlignReferenceController.h"
 #include <map>
 #include <mutex>
 #include <string_view>
@@ -410,7 +411,7 @@ class Processor final : public juce::AudioProcessor,
                         private juce::AudioProcessorValueTreeState::Listener,
                         private juce::Timer {
 public:
-    Processor();
+    explicit Processor(juce::File alignReferenceStorage = {});
     ~Processor() override;
 
     void prepareToPlay(double, int) override;
@@ -524,6 +525,7 @@ public:
         return valid;
     }
     heaven::align::Session& alignSession() noexcept { return align; }
+    ReferenceViewCallbacks referenceViewCallbacks() { return alignReference.callbacks(); }
     int externalSidechainChannels() const noexcept { return sidechainChannels.load(std::memory_order_relaxed); }
     float getCreativeGainReduction(size_t slot) const noexcept { return fxMonitor.gainReduction(slot); }
         bool readGrainSnapshot(size_t slot, RoutingGrainFrame& out) const noexcept;
@@ -656,6 +658,7 @@ private:
     VocalEngine engine;
     std::atomic<int> sidechainChannels{0};
     heaven::align::Session align;
+    AlignReferenceController alignReference;
     ProcessingRequirements activeRequirements;
     LatencyReadout activeLatencyReadout;
     bool restartPending = false;

@@ -29,6 +29,8 @@ static int checkSession()
     constexpr int64_t restoredStart = 480;
     Session session;
     session.prepare(rate, 256);
+    if (session.getUseAligned()) return 9;
+    session.setUseAligned(true);
     std::vector<float> signal(rate * 2, 0.1f);
     Settings settings;
     session.restoreProject(settings, signal, signal, 0, rate);
@@ -90,6 +92,7 @@ int main(int argc, char** argv)
         const int64_t startPos = 123456;
         heaven::align::Session s;
         s.prepare(sr, 4096);
+        s.setUseAligned(true);
         s.arm();
         const float* o1 = nullptr; const float* o2 = nullptr;
         for (size_t i = 0; i < g.size(); i += (size_t) block)

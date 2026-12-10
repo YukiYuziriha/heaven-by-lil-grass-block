@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -18,6 +19,20 @@ public:
     enum class State : int { empty, armed, capturing, captured, working, ready, failed };
     static constexpr int kEnvelope = 900;
     static constexpr double kMaxCaptureSeconds = 120.0;
+    struct CaptureTiming
+    {
+        double beat = 0.0, beats = 0.0;
+        std::vector<std::pair<double, double>> sourceWarp;
+    };
+
+    struct ReferenceCapture
+    {
+        CaptureTiming timing;
+        unsigned rate = 0;
+        std::shared_ptr<const std::vector<float>> samples;
+    };
+
+    using GuideSource = std::function<std::vector<float>(const CaptureTiming&, unsigned, size_t)>;
 
     struct Take
     {
@@ -42,12 +57,25 @@ public:
     void prepare(double sampleRate, int maxBlock)
     {
         std::lock_guard<std::mutex> lock(control);
+        if (sr != (unsigned) sampleRate)
+        {
+            CapturePause pause(*this);
+            if (state() == State::capturing)
+                finishCapture();
+            else if (state() == State::armed)
+                st.store((int) (current ? State::ready : recording ? State::failed : State::empty));
+        }
         sr = (unsigned) sampleRate;
         scratch.assign((size_t) std::max(maxBlock, 64) * 2, 0.0f);
         scratchCap = (size_t) std::max(maxBlock, 64);
     }
     State state() const { return (State) st.load(std::memory_order_acquire); }
     std::shared_ptr<const Take> take() const { std::lock_guard<std::mutex> l(control); return current; }
+    std::shared_ptr<const Take> readyTake() const
+    {
+        std::lock_guard<std::mutex> lock(control);
+        return state() == State::ready ? current : nullptr;
+    }
 
     void arm()
     {
@@ -93,8 +121,28 @@ public:
         cfg = s;
         rerunLocked();
     }
+    void setReferenceGuide(GuideSource source)
+    {
+        std::lock_guard<std::mutex> lock(control);
+        guideSource = std::move(source);
+        rerunLocked();
+    }
+    bool hasReferenceGuide() const
+    {
+        std::lock_guard<std::mutex> lock(control);
+        return bool(guideSource);
+    }
+
+    ReferenceCapture referenceCapture() const
+    {
+        std::lock_guard<std::mutex> lock(control);
+        if (!recording) return {};
+        return {recording->timing, recording->rate,
+                std::shared_ptr<const std::vector<float>>(recording, &recording->dub)};
+    }
     // Project state: the capture (dub + guide, raw float) so the take re-aligns identically on reload.
-    bool exportCapture(std::vector<float>& dub, std::vector<float>& guide, int64_t& start, unsigned& rate) const
+    bool exportCapture(std::vector<float>& dub, std::vector<float>& guide, int64_t& start, unsigned& rate,
+                       CaptureTiming* timing = nullptr) const
     {
         std::lock_guard<std::mutex> lock(control);
         const State s = state();
@@ -104,6 +152,7 @@ public:
             guide.assign(capGuide.begin(), capGuide.begin() + (std::ptrdiff_t) capLen);
             start = startPos;
             rate = capRate;
+            if (timing) *timing = capturedTiming();
             return true;
         }
         if (!recording) return false;
@@ -111,10 +160,17 @@ public:
         guide = recording->guide;
         start = recording->start;
         rate = recording->rate;
+        if (timing) *timing = recording->timing;
         return true;
     }
     void restoreProject(const Settings& settings, std::vector<float> dub, std::vector<float> guide,
                         int64_t start, unsigned rate)
+    {
+        restoreProject(settings, std::move(dub), std::move(guide), start, rate, {});
+    }
+
+    void restoreProject(const Settings& settings, std::vector<float> dub, std::vector<float> guide,
+                        int64_t start, unsigned rate, CaptureTiming timing)
     {
         std::lock_guard<std::mutex> lock(control);
         CapturePause pause(*this);
@@ -126,7 +182,11 @@ public:
         publish({});
         recording.reset();
         if (rate > 0 && dub.size() == guide.size() && dub.size() >= 2 && dub.size() <= kMaxCaptureSeconds * rate)
-            recording = std::make_shared<Recording>(Recording{std::move(dub), std::move(guide), start, rate});
+        {
+            if (!std::isfinite(timing.beat) || !std::isfinite(timing.beats) || timing.beats <= 0.0)
+                timing = {2.0 * start / rate, 2.0 * dub.size() / rate, {}};
+            recording = std::make_shared<Recording>(Recording{std::move(dub), std::move(guide), start, rate, std::move(timing)});
+        }
         st.store((int) (recording ? State::captured : State::empty), std::memory_order_release);
         cv.notify_one();
     }
@@ -151,7 +211,8 @@ public:
     // dub/guide: up to 2 channel pointers each (guide may be empty: nGuide == 0). Returns true when
     // `outL/outR` (valid for n samples) hold the signal that must replace the main input.
     bool process(const float* const* dub, int nDub, const float* const* guide, int nGuide, int n,
-                 bool playing, int64_t pos, const float*& outL, const float*& outR)
+                 bool playing, int64_t pos, const float*& outL, const float*& outR,
+                 double beat = std::numeric_limits<double>::quiet_NaN(), double bpm = 120.0)
     {
         {
             AudioRead read(captureReading);
@@ -159,7 +220,7 @@ public:
             {
                 const State s = state();
                 if (s == State::armed || s == State::capturing)
-                    capture(dub, nDub, guide, nGuide, n, playing, pos, s);
+                    capture(dub, nDub, guide, nGuide, n, playing, pos, beat, bpm, s);
             }
         }
         const float m = mix.load(std::memory_order_relaxed);
@@ -196,6 +257,7 @@ private:
         std::vector<float> dub, guide;
         int64_t start;
         unsigned rate;
+        CaptureTiming timing;
     };
 
     // The sequentially consistent flags order reader entry against pause/publication.
@@ -237,8 +299,18 @@ private:
         }
     }
 
+    CaptureTiming capturedTiming() const
+    {
+        CaptureTiming result{captureStartBeat, captureEndBeat - captureStartBeat, {}};
+        for (size_t i = 1; i < captureClockSize; ++i)
+            if (captureClock[i].first > 0.0 && captureClock[i].first < result.beats
+                && (result.sourceWarp.empty() || captureClock[i].first > result.sourceWarp.back().first))
+                result.sourceWarp.push_back(captureClock[i]);
+        return result;
+    }
+
     void capture(const float* const* dub, int nDub, const float* const* guide, int nGuide, int n,
-                 bool playing, int64_t pos, State s)
+                 bool playing, int64_t pos, double beat, double bpm, State s)
     {
         const bool stop = stopRequested.load(std::memory_order_relaxed);
         if (!playing || stop)
@@ -250,15 +322,37 @@ private:
         const int64_t gap = pos - nextPos;
         const bool jumped = s == State::capturing && (gap < 0 || gap > (int64_t) (sr * 2));
         if (jumped) { finishCapture(); return; }
+        bpm = std::isfinite(bpm) && bpm > 0.0 ? bpm : 120.0;
+        const double beatsPerSample = bpm / (60.0 * capRate);
+        const double expected = s == State::armed ? pos * beatsPerSample : captureEndBeat + gap * beatsPerSample;
+        if (!std::isfinite(beat) || (s == State::capturing && beat <= captureLastBeat)) beat = expected;
         if (s == State::armed)
         {
             capLen = 0;
             startPos = pos;
+            captureStartBeat = beat;
+            captureClockSize = 0;
             sidechainHeard.store(false, std::memory_order_relaxed);
             st.store((int) State::capturing, std::memory_order_release);
         }
         else if (gap > 0)
-            capLen = std::min(capGuide.size(), capLen + (size_t) gap); // zero-filled (buffers start cleared)
+        {
+            const auto gapThatFits = std::min((size_t) gap, capGuide.size() - capLen);
+            capLen += gapThatFits; // The capture buffers start cleared.
+            if (capLen == capGuide.size())
+            {
+                captureEndBeat += double(gapThatFits) * beatsPerSample;
+                finishCapture();
+                return;
+            }
+        }
+        const auto count = std::min<size_t>(size_t(n), capGuide.size() - capLen);
+        if ((s == State::armed || std::abs(bpm - captureBpm) > 1e-6 || std::abs(beat - expected) > 1e-4)
+            && captureClockSize < captureClock.size() && count != 0)
+            captureClock[captureClockSize++] = {beat - captureStartBeat, double(capLen) / capRate};
+        captureBpm = bpm;
+        captureLastBeat = beat;
+        captureEndBeat = beat + double(count) * beatsPerSample;
         bool heard = false;
         for (int i = 0; i < n; ++i)
         {
@@ -305,6 +399,7 @@ private:
             if (quit.load()) break;
             std::shared_ptr<const Recording> input;
             Settings settings;
+            GuideSource referenceGuide;
             uint64_t jobRevision;
             {
                 std::lock_guard<std::mutex> stateLock(control);
@@ -315,17 +410,22 @@ private:
                     capDub.resize(capLen);
                     capGuide.resize(capLen);
                     recording = std::make_shared<Recording>(
-                        Recording{std::move(capDub), std::move(capGuide), startPos, capRate});
+                        Recording{std::move(capDub), std::move(capGuide), startPos, capRate, capturedTiming()});
                     newCapture = false;
                     publish({});
                 }
                 input = recording;
                 settings = cfg;
+                referenceGuide = guideSource;
                 jobRevision = revision;
                 st.store((int) State::working, std::memory_order_release);
             }
-            const auto& g = input->guide;
             const auto& d = input->dub;
+            std::vector<float> renderedGuide;
+            if (referenceGuide)
+                try { renderedGuide = referenceGuide(input->timing, input->rate, d.size()); }
+                catch (const std::exception&) {} // The job reports an unavailable guide below.
+            const auto& g = referenceGuide ? renderedGuide : input->guide;
             const size_t len = g.size();
             Result r;
             const bool ok = len > 1 && heaven::align::process(g, d, input->rate, settings, r, &quit);
@@ -369,16 +469,20 @@ private:
 
     unsigned sr = 48000;
     std::atomic<int> st{(int) State::empty};
-    std::atomic<bool> stopRequested{false}, sidechainHeard{false}, quit{false}, useAligned{true};
+    std::atomic<bool> stopRequested{false}, sidechainHeard{false}, quit{false}, useAligned{false};
     std::atomic<float> mix{1.0f};
     std::atomic<const Take*> active{nullptr};
     std::atomic<bool> capturePaused{false}, captureReading{false}, takeReading{false};
     std::vector<float> capGuide, capDub, scratch;
     size_t capLen = 0, scratchCap = 0;
     int64_t startPos = 0, nextPos = 0;
+    std::array<std::pair<double, double>, 8192> captureClock{};
+    size_t captureClockSize = 0;
+    double captureStartBeat = 0.0, captureEndBeat = 0.0, captureLastBeat = 0.0, captureBpm = 120.0;
     bool newCapture = false;
     unsigned capRate = 48000;
     Settings cfg;
+    GuideSource guideSource;
     uint64_t revision = 0;
     mutable std::mutex control;
     std::shared_ptr<const Recording> recording;

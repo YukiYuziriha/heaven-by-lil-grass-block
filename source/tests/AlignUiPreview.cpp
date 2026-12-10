@@ -10,13 +10,157 @@ using namespace juce;
 using namespace vocalstack;
 
 namespace {
-void clickButton(Component& root, const String& text) {
+TextButton* findButton(Component& root, const String& text) {
     for (auto* child : root.getChildren()) {
-        if (auto* b = dynamic_cast<TextButton*>(child); b && b->getButtonText() == text && b->isVisible()) { b->onClick(); return; }
-        clickButton(*child, text);
+        if (auto* b = dynamic_cast<TextButton*>(child); b && b->getButtonText().startsWith(text) && b->isVisible())
+            return b;
+        if (auto* b = findButton(*child, text)) return b;
     }
+    return nullptr;
 }
+void clickButton(Component& root, const String& text) {
+    if (auto* button = findButton(root, text)) button->onClick();
+}
+
 void pump(int ms) { for (int i = 0; i < ms / 10; ++i) { Timer::callPendingTimersSynchronously(); Thread::sleep(10); } }
+
+Component* findComponent(Component& root, const String& id) {
+    if (root.getComponentID() == id) return &root;
+    for (auto* child : root.getChildren())
+        if (auto* found = findComponent(*child, id)) return found;
+    return nullptr;
+}
+
+int renderExportLayouts(const File& output) {
+    _putenv_s("HEAVEN_ALIGN_PROTO", "");
+    struct ScratchStore {
+        File path = File::getSpecialLocation(File::tempDirectory).getChildFile("hr-" + Uuid().toString().substring(0, 8));
+        ~ScratchStore() { path.deleteRecursively(); }
+    } scratch;
+    Processor owner(scratch.path);
+    owner.setSkin(1);
+    auto& session = owner.alignSession();
+    constexpr unsigned rate = 48000;
+    session.prepare(rate, 1024);
+    std::vector<float> guide(rate * 8), dub(guide.size());
+    const auto phrase = [](double t) {
+        float sample = 0.0f;
+        const std::array<double, 8> onsets{0.25, 0.76, 1.26, 2.0, 3.25, 4.65, 5.55, 6.4};
+        const std::array<double, 8> lengths{0.31, 0.34, 0.52, 0.85, 1.12, 0.45, 0.61, 1.1};
+        for (size_t i = 0; i < onsets.size(); ++i) {
+            const auto time = t - onsets[i];
+            if (time < 0 || time >= lengths[i]) continue;
+            const double pitch = 145.0 + 13.0 * double(i % 4);
+            const double envelope = std::pow(std::sin(MathConstants<double>::pi * time / lengths[i]), 0.9);
+            sample += float(0.65 * envelope * std::sin(MathConstants<double>::twoPi * pitch * time));
+        }
+        return sample;
+    };
+    for (size_t i = 0; i < guide.size(); ++i) {
+        const auto t = double(i) / rate;
+        guide[i] = phrase(t);
+        dub[i] = 0.85f * phrase((t - 0.15) * 0.97);
+    }
+    session.restoreProject({}, std::move(dub), std::move(guide), 0, rate);
+    session.waitIdle();
+    if (!session.readyTake() || session.getUseAligned()) return 4;
+
+    TemporaryFile testWav(".wav");
+    const auto take = session.readyTake();
+    if (!writeAlignedWav(*take, testWav.getFile())) return 5;
+    WavAudioFormat format;
+    std::unique_ptr<AudioFormatReader> reader(format.createReaderFor(testWav.getFile().createInputStream().release(), true));
+    if (!reader || reader->sampleRate != rate || reader->numChannels != 1
+        || reader->lengthInSamples != int64(take->aligned.size()) || !reader->usesFloatingPointData) return 6;
+    AudioBuffer<float> decoded(1, int(take->aligned.size()));
+    if (!reader->read(&decoded, 0, decoded.getNumSamples(), 0, true, false)
+        || !std::equal(take->aligned.begin(), take->aligned.end(), decoded.getReadPointer(0))) return 7;
+
+    auto references = owner.referenceViewCallbacks();
+    if (!references.setReference() || !references.erase("local", 6.0, 7.5)) return 24;
+    const auto initial = references.snapshot();
+    const auto* local = initial.lanes.empty() ? nullptr : &initial.lanes.front();
+    if (!local || local->id != "local" || local->clips.size() != 2
+        || !references.transfer("local", local->clips.front().id, "shared", 2.0, true)
+        || !references.transfer("local", local->clips.back().id, "shared", 9.0, true)) return 25;
+    session.waitIdle();
+
+    Component peer;
+    Editor editor(owner);
+    editor.getProperties().set(vocalstackAnimationTimeOverrideProperty, 0.0);
+    peer.addAndMakeVisible(editor);
+    peer.setSize(940, 900);
+    clickButton(editor, "Align");
+    editor.setSize(940, 900);
+    auto* panel = findComponent(editor, "alignPanel");
+    if (!panel) return 8;
+    const auto* drag = findComponent(*panel, "alignDragWav");
+    const auto* timeline = findComponent(*panel, "alignReferenceTimeline");
+    if (!drag || !drag->isEnabled() || !timeline || !timeline->isVisible()) return 9;
+    const std::array<const char*, 5> names{"01-capture-banner", "02-capture-toolbar", "03-waveform-action",
+                                           "04-controls-action", "05-footer-action"};
+    for (size_t i = 0; i < names.size(); ++i) {
+        panel->getProperties().set("alignPreviewDropPlacement", int(i));
+        panel->resized();
+        pump(150);
+        const auto path = output.getChildFile(String(names[i]) + ".png");
+        TemporaryFile temporary(path);
+        auto stream = temporary.getFile().createOutputStream();
+        const auto image = editor.createComponentSnapshot(editor.getLocalBounds(), true, 1.0f);
+        if (!stream || !PNGImageFormat().writeImageToStream(image, *stream)) return 10;
+        stream.reset();
+        if (!temporary.overwriteTargetFileWithTemporary()) return 11;
+        std::cout << path.getFullPathName() << " " << image.getWidth() << "x" << image.getHeight() << "\n";
+    }
+    std::cout << "Aligned WAV round trip preserved every sample\n";
+    return 0;
+}
+
+int checkHeaderLayout() {
+    _putenv_s("HEAVEN_ALIGN_PROTO", "");
+    for (int skin = 0; skin < 4; ++skin) {
+        Processor owner;
+        owner.setSkin(skin);
+        Component peer;
+        Editor editor(owner);
+        peer.addAndMakeVisible(editor);
+        peer.setSize(1240, 900);
+        const auto checkViews = [&](int width, bool stack) {
+            editor.setSize(width, 880);
+            int previousRight = 0;
+            for (const auto* name : {"Stack", "Routing", "FX Only", "Align"}) {
+                auto* button = findButton(editor, name);
+                if (!button || button->getX() - previousRight < 6) {
+                    std::cerr << "Header gap for " << name << " on skin " << skin << "\n";
+                    return false;
+                }
+                previousRight = button->getRight();
+                const auto font = button->getLookAndFeel().getTextButtonFont(*button, button->getHeight());
+                if (GlyphArrangement::getStringWidth(font, button->getButtonText())
+                    > float(button->getWidth() - 2 * actionButtonStyle::textInset) + 0.5f) {
+                    std::cerr << "Header label " << name << " on skin " << skin << "\n";
+                    return false;
+                }
+            }
+            auto* next = findButton(editor, stack ? "SKIN" : "BYPASS");
+            return next != nullptr && next->getX() - previousRight >= 12;
+        };
+        if (!checkViews(940, true)) return 12 + skin;
+        clickButton(editor, "Routing");
+        if (!checkViews(940, false) || !checkViews(1240, false)) return 16 + skin;
+        clickButton(editor, "Align");
+        if (!checkViews(940, false)) return 20 + skin;
+        auto* timeline = findComponent(editor, "alignReferenceTimeline");
+        auto* mix = findComponent(editor, "alignReferenceMix");
+        if (!timeline || !mix || !timeline->isVisible()) return 26;
+        const auto firstWidth = timeline->getWidth();
+        const auto settingsWidth = mix->getWidth();
+        if (!checkViews(1240, false) || timeline->getWidth() - firstWidth != 300
+            || mix->getWidth() != settingsWidth) return 28 + skin;
+    }
+    std::cout << "View buttons fit with clearance in all four skins at 940 and 1240 px. Align timeline widens while controls stay fixed.\n";
+    return 0;
+}
 }
 
 static bool readGolden(const std::string& path, unsigned& sr, std::vector<float>& out) {
@@ -37,6 +181,8 @@ int main(int argc, char** argv) {
     ScopedJuceInitialiser_GUI gui;
     const File out = File::getCurrentWorkingDirectory().getChildFile(argc > 1 ? argv[1] : "align-shots");
     out.createDirectory();
+    if (argc > 2 && std::string(argv[2]) == "export-layouts") return renderExportLayouts(out);
+    if (argc > 2 && std::string(argv[2]) == "check-header") return checkHeaderLayout();
     const char* skins[] = {"device", "neon", "spectral", "grass"};
     // live mode: AlignUiPreview <outdir> live <goldenDir> <name>: real panel, session fed with a golden pair
     const bool live = argc > 2 && std::string(argv[2]) == "live";

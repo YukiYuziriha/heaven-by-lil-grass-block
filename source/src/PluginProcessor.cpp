@@ -109,12 +109,14 @@ juce::String eqBandParameterId(size_t slot, size_t band, const char* field) {
     return {};
 }
 
-Processor::Processor()
+Processor::Processor(juce::File alignReferenceStorage)
     : AudioProcessor(BusesProperties()
         .withInput("Vocal In", juce::AudioChannelSet::stereo(), true)
                 .withInput("Sidechain", juce::AudioChannelSet::stereo(), false)
         .withOutput("Stack Out", juce::AudioChannelSet::stereo(), true)),
-      parameters(*this, nullptr, stateType, makeParameters()) {
+      parameters(*this, nullptr, stateType, makeParameters()),
+      alignReference(align, [this] { updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true)); },
+                     std::move(alignReferenceStorage)) {
     engine.setFxMonitor(&fxMonitor);
 
     for (size_t i = 0; i < values.size(); ++i) {
@@ -674,6 +676,12 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
                 if (std::isfinite(bpm) && bpm > 0) hostTempo.store(bpm, std::memory_order_relaxed);
             }
             if (auto beat = position->getPpqPosition()) ppq = *beat;
+            if (const auto signature = position->getTimeSignature(); signature && signature->numerator > 0 && signature->denominator > 0) {
+                const double barLength = 4.0 * signature->numerator / signature->denominator;
+                const auto barStart = position->getPpqPositionOfLastBarStart().orFallback(0.0);
+                const auto barNumber = position->getBarCount().orFallback(int64_t(std::llround(barStart / barLength)));
+                alignReference.observeMeter(signature->numerator, signature->denominator, barStart, barNumber);
+            }
             if (auto sample = position->getTimeInSamples()) { samplePosition = *sample; hasSamplePosition = true; }
             playing = position->getIsPlaying();
         }
@@ -693,6 +701,8 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
     glitchExpectedPpq = ppq + samples * beatPerSample;
     glitchExpectedSamplePosition = hasSamplePosition ? samplePosition + samples : 0;
     const auto uiTriggers = glitchRequests.exchange(0, std::memory_order_relaxed);
+    if (hasSamplePosition)
+        alignReference.observeTransport(ppq, bpm, samplePosition, processingSampleRate, playing);
     auto mainInput = getBusBuffer(audio, true, 0);
     auto mainOutput = getBusBuffer(audio, false, 0);
     const int auxiliaryChannels = getChannelCountOfBus(true, 1);
@@ -705,7 +715,7 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
     const float* alignedL = nullptr;
     const float* alignedR = nullptr;
     const bool alignActive = !hostBypass && align.process(alignDub, std::min(2, mainInput.getNumChannels()),
-        alignGuide, std::min(2, auxiliaryChannels), samples, playing && hasSamplePosition, samplePosition, alignedL, alignedR);
+        alignGuide, std::min(2, auxiliaryChannels), samples, playing && hasSamplePosition, samplePosition, alignedL, alignedR, ppq, bpm);
     const bool modulationIdle = modulation.isIdle();
     const auto blockBaseSettings = settings();
     std::array<NodeType, 16> motionTypes{};
@@ -934,15 +944,26 @@ juce::ValueTree Processor::copyState(bool withAlignTake) {
         std::vector<float> dub, guide;
         int64_t start = 0;
         unsigned rate = 0;
-        if (withAlignTake && align.exportCapture(dub, guide, start, rate)) {
+        heaven::align::Session::CaptureTiming timing;
+        if (withAlignTake && align.exportCapture(dub, guide, start, rate, &timing)) {
             juce::ValueTree take("AlignTake");
             take.setProperty("start", juce::String(start), nullptr);
             take.setProperty("rate", int(rate), nullptr);
             take.setProperty("dub", encodeAlignSamples(dub), nullptr);
             take.setProperty("guide", encodeAlignSamples(guide), nullptr);
+            take.setProperty("beat", timing.beat, nullptr);
+            take.setProperty("beats", timing.beats, nullptr);
+            for (const auto& [beat, seconds] : timing.sourceWarp) {
+                juce::ValueTree anchor("Anchor");
+                anchor.setProperty("beat", beat, nullptr);
+                anchor.setProperty("seconds", seconds, nullptr);
+                take.addChild(anchor, -1, nullptr);
+            }
             state.addChild(take, -1, nullptr);
         }
     }
+    if (withAlignTake)
+        if (auto reference = alignReference.save(); reference.isValid()) state.addChild(reference, -1, nullptr);
     state.setProperty("motionPercent", getMotionPercent(), nullptr);
     state.setProperty(themeProperty, isFlash(), nullptr);
     state.setProperty("advancedVisible", isAdvancedVisible(), nullptr);
@@ -1360,10 +1381,12 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake) {
     skin.store(std::clamp(int(restored.getProperty("skin",
         static_cast<bool>(restored.getProperty(themeProperty, false)) ? 1 : 0)), 0, 3), std::memory_order_relaxed);
     align.setMix(std::clamp(float(double(restored.getProperty("alignMix", 1.0))), 0.f, 1.f));
-    align.setUseAligned(bool(restored.getProperty("alignAligned", true)));
+    align.setUseAligned(bool(restored.getProperty("alignAligned", false)));
     const auto alignSettings = heaven::align::settingsFromSpec(restored.getProperty("alignSettings", {}).toString().toStdString());
     const auto take = restored.getChildWithName("AlignTake");
+    const auto reference = restored.getChildWithName("AlignReference");
     if (withAlignTake) {
+        alignReference.restore(reference);
         std::vector<float> dub, guide;
         const auto rate = int(take.getProperty("rate", 48000));
         if (take.isValid() && rate > 0) {
@@ -1373,12 +1396,26 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake) {
                 guide.clear();
             }
         }
+        heaven::align::Session::CaptureTiming timing;
+        timing.beat = double(take.getProperty("beat", 0.0));
+        timing.beats = double(take.getProperty("beats", 0.0));
+        for (const auto& anchor : take) {
+            if (!anchor.hasType("Anchor") || timing.sourceWarp.size() >= 8192) break;
+            const double beat = double(anchor.getProperty("beat", 0.0));
+            const double seconds = double(anchor.getProperty("seconds", 0.0));
+            if (std::isfinite(beat) && std::isfinite(seconds) && beat > 0.0 && beat < timing.beats && seconds > 0.0
+                && rate > 0 && seconds < double(dub.size()) / rate
+                && (timing.sourceWarp.empty() || (beat > timing.sourceWarp.back().first
+                    && seconds > timing.sourceWarp.back().second)))
+                timing.sourceWarp.emplace_back(beat, seconds);
+        }
         align.restoreProject(alignSettings, std::move(dub), std::move(guide),
-            take.getProperty("start").toString().getLargeIntValue(), rate > 0 ? unsigned(rate) : 0u);
+            take.getProperty("start").toString().getLargeIntValue(), rate > 0 ? unsigned(rate) : 0u, std::move(timing));
     } else {
         align.setSettings(alignSettings);
     }
     if (take.isValid()) restored.removeChild(take, nullptr);
+    if (reference.isValid()) restored.removeChild(reference, nullptr);
     const double motion = double(restored.getProperty("motionPercent", defaultMotionPercent));
     motionPercent.store(std::isfinite(motion) ? std::clamp(motion, 0.0, 100.0) : defaultMotionPercent, std::memory_order_relaxed);
     advancedVisible.store(static_cast<bool>(restored.getProperty("advancedVisible", false)), std::memory_order_relaxed);
@@ -1517,6 +1554,7 @@ void Processor::resetParameters() {
 }
 
 void Processor::timerCallback() {
+    alignReference.tick();
     bool requestActivation = false;
     {
         const std::lock_guard<std::recursive_mutex> lock(controlMutex);
