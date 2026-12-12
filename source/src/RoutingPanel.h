@@ -814,6 +814,7 @@ private:
 
     juce::String nodeLabel(const RoutingNode& n) const {
         if (n.type == NodeType::sidechain) return sidechainLabel();
+        if (n.type == NodeType::output) return n.id == 16 ? "OUT 2" : n.id == 17 ? "OUT 3" : "MAIN OUT";
         if (const auto alias = names.find(n.id); alias != names.end() && !isWetBoundary(n.type)) return alias->second;
         switch (n.type) {
         case NodeType::spectralMorph: return "SPECTRAL MORPH " + juce::String(routingFxSlot(n.id));
@@ -1870,7 +1871,7 @@ private:
             case NodeType::autoLevel:
             case NodeType::synthFilter: p = {710, 30}; break;
             case NodeType::splitter: p = {710, 130}; break;
-            case NodeType::output: p = {930, 30}; break;
+            case NodeType::output: p = {930, n.id == 16 ? 190.0f : n.id == 17 ? 350.0f : 30.0f}; break;
             }
             if (n.id >= 100) p = {270.0f + float(extra % 3) * 220, 460.0f + float(extra / 3) * 140};
             positions[n.id] = compactPositions[n.id] = p; ++extra;
@@ -2597,7 +2598,7 @@ private:
                             mixControl = std::make_unique<ParameterKnob>(owner, "outputGain", "Output trim", "dB");
                                                         mixControl->slider.getProperties().set("vocalstackInspectorRotary", true);
                             inspector.addAndMakeVisible(*mixControl);
-                            info += "\nFinal output trim; meters remain in the main editor. Exactly one Output is required.";
+                            info += "\nOutput trim applies to all output buses. Out 2 and Out 3 can be selected in your DAW as separate stereo outputs.";
                         }
             else if (n->type == NodeType::sidechainBlend)
                 info += "\nUse the canvas knob to set the host-automatable blend: 0% Lead, 100% Sidechain. If the sidechain is unavailable or unwired, Lead passes through. Bus configuration does not indicate whether the host has connected a signal.";

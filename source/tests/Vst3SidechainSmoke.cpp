@@ -245,11 +245,13 @@ struct LatencyHost final : IComponentHandler {
         check(audioConnection->connect(controlConnection) == kResultOk && controlConnection->connect(audioConnection) == kResultOk,
               "callback host controller/processor connection failed");
         const auto arrangement = channels == 1 ? SpeakerArr::kMono : SpeakerArr::kStereo;
-        SpeakerArrangement in[]{arrangement, arrangement}, out[]{arrangement};
-        check(processor->setBusArrangements(in, 2, out, 1) == kResultOk, "callback host layout rejected");
+        SpeakerArrangement in[]{arrangement, arrangement}, out[]{arrangement, SpeakerArr::kStereo, SpeakerArr::kStereo};
+        check(processor->setBusArrangements(in, 2, out, 3) == kResultOk, "callback host layout rejected");
         check(component->activateBus(kAudio, kInput, 0, true) == kResultOk
             && component->activateBus(kAudio, kInput, 1, true) == kResultOk
-            && component->activateBus(kAudio, kOutput, 0, true) == kResultOk, "callback host bus activation failed");
+            && component->activateBus(kAudio, kOutput, 0, true) == kResultOk
+            && component->activateBus(kAudio, kOutput, 1, false) == kResultOk
+            && component->activateBus(kAudio, kOutput, 2, false) == kResultOk, "callback host bus activation failed");
         if (useNoteInput) {
             BusInfo noteInput{};
             check(component->getBusCount(kEvent, kInput) == 1
@@ -692,13 +694,26 @@ void render(IPluginFactory& factory, const TUID cid, double rate, int mainChanne
     check(factory.createInstance(cid,IComponent_iid,reinterpret_cast<void**>(&component)) == kResultOk && component,"VST3 component creation failed");
     check(component->initialize(&host)==kResultOk,"VST3 initialize failed");
     check(component->queryInterface(IAudioProcessor_iid,reinterpret_cast<void**>(&processor))==kResultOk,"VST3 processor query failed");
-    check(component->getBusCount(kAudio,kInput)==2 && component->getBusCount(kAudio,kOutput)==1,"VST3 optional bus not exposed");
+    check(component->getBusCount(kAudio,kInput)==2 && component->getBusCount(kAudio,kOutput)==3,"VST3 optional buses not exposed");
     BusInfo auxiliary{}; check(component->getBusInfo(kAudio,kInput,1,auxiliary)==kResultOk,"VST3 auxiliary metadata unavailable");
     check(auxiliary.busType==kAux,"VST3 auxiliary advertised as main");
     SpeakerArrangement inputs[]{mainChannels==1 ? SpeakerArr::kMono : SpeakerArr::kStereo,
         auxChannels==1 ? SpeakerArr::kMono : auxChannels==2 ? SpeakerArr::kStereo : SpeakerArr::kEmpty};
-    SpeakerArrangement outputs[]{outputChannels==1 ? SpeakerArr::kMono : SpeakerArr::kStereo};
-    check(processor->setBusArrangements(inputs,2,outputs,1)==kResultOk,"VST3 bus arrangements rejected");
+    for (int32 bus = 1; bus < 3; ++bus) {
+        BusInfo info{};
+        check(component->getBusInfo(kAudio, kOutput, bus, info) == kResultOk,
+              "VST3 extra output metadata unavailable");
+        const char* expected = bus == 1 ? "Out 2" : "Out 3";
+        for (size_t i = 0; expected[i]; ++i)
+            check(info.name[i] == expected[i], "VST3 extra output name incorrect");
+        check(info.name[5] == 0 && info.busType == kAux && info.channelCount == 2,
+              "VST3 extra output must be a named stereo auxiliary bus");
+    }
+    SpeakerArrangement outputs[]{outputChannels==1 ? SpeakerArr::kMono : SpeakerArr::kStereo,
+                                 SpeakerArr::kStereo, SpeakerArr::kStereo};
+    check(processor->setBusArrangements(inputs,2,outputs,3)==kResultOk,"VST3 bus arrangements rejected");
+    check(component->activateBus(kAudio,kOutput,1,true)==kResultOk
+        && component->activateBus(kAudio,kOutput,2,true)==kResultOk,"VST3 extra output activation failed");
     check(component->activateBus(kAudio,kInput,0,true)==kResultOk && component->activateBus(kAudio,kOutput,0,true)==kResultOk,"VST3 main activation failed");
     check(component->activateBus(kAudio,kInput,1,auxChannels!=0)==kResultOk,"VST3 auxiliary activation failed");
     ProcessSetup setup{}; setup.processMode=kOffline; setup.symbolicSampleSize=kSample32; setup.maxSamplesPerBlock=512; setup.sampleRate=rate;
@@ -711,12 +726,16 @@ void render(IPluginFactory& factory, const TUID cid, double rate, int mainChanne
     check(processor->setProcessing(true)==kResultOk,"VST3 processing activation failed");
     constexpr int maximum=512;
     std::array<std::array<float,maximum>,2> main{},aux{},out{};
+    std::array<std::array<std::array<float,maximum>,2>,2> extra{};
+    std::array<std::array<float*,2>,2> extraPointers{{{extra[0][0].data(), extra[0][1].data()},
+                                                    {extra[1][0].data(), extra[1][1].data()}}};
     std::array<float*,2> mainPointers{main[0].data(),main[1].data()}, auxPointers{aux[0].data(),aux[1].data()}, outPointers{out[0].data(),out[1].data()};
-    AudioBusBuffers in[2]{},output{};
+    AudioBusBuffers in[2]{},output[3]{};
     in[0].numChannels=mainChannels; in[0].channelBuffers32=mainPointers.data();
     in[1].numChannels=auxChannels; in[1].channelBuffers32=auxPointers.data();
-    output.numChannels=outputChannels; output.channelBuffers32=outPointers.data();
-    ProcessData data{}; data.processMode=kOffline; data.symbolicSampleSize=kSample32; data.numInputs=2; data.numOutputs=1; data.inputs=in; data.outputs=&output;
+    output[0].numChannels=outputChannels; output[0].channelBuffers32=outPointers.data();
+    for (int bus=1; bus<3; ++bus) { output[bus].numChannels=2; output[bus].channelBuffers32=extraPointers[size_t(bus-1)].data(); }
+    ProcessData data{}; data.processMode=kOffline; data.symbolicSampleSize=kSample32; data.numInputs=2; data.numOutputs=3; data.inputs=in; data.outputs=output;
     constexpr std::array<int,7> blocks{1,137,3,511,17,63,257};
     double maximumError=0;
     const int length=int(latency)+16000;
@@ -727,7 +746,11 @@ void render(IPluginFactory& factory, const TUID cid, double rate, int mainChanne
             main[1][size_t(i)]=variant ? (position+i==5 ? -.25f : 0.f) : -.1f;
             aux[0][size_t(i)]=-.04f; aux[1][size_t(i)]=.07f;
         }
+        for (auto& bus : extra) for (auto& channel : bus) std::fill_n(channel.begin(), count, .75f);
         check(processor->process(data)==kResultOk,"VST3 processing failed");
+        for (const auto& bus : extra) for (const auto& channel : bus)
+            for (int i = 0; i < count; ++i)
+                check(std::abs(channel[size_t(i)]) < 1e-6f, "VST3 unconnected output was not silent");
         for(int c=0;c<outputChannels;++c) for(int i=0;i<count;++i) {
             const int t=position+i;
             check(std::isfinite(out[size_t(c)][size_t(i)]),"VST3 nonfinite audio");
@@ -790,7 +813,7 @@ void render(IPluginFactory& factory, const TUID cid, double rate, int mainChanne
         for (int phase = 0; phase < 2; ++phase) {
             const int auxiliary = phase == 0 ? 0 : 2;
             inputs[1] = phase == 0 ? SpeakerArr::kEmpty : SpeakerArr::kStereo;
-            check(processor->setBusArrangements(inputs,2,outputs,1)==kResultOk,"VST3 reconnect arrangement failed");
+            check(processor->setBusArrangements(inputs,2,outputs,3)==kResultOk,"VST3 reconnect arrangement failed");
             check(component->activateBus(kAudio,kInput,1,auxiliary!=0)==kResultOk,"VST3 reconnect activation failed");
             setup.sampleRate = phase == 0 ? 96000 : 44100;
             check(processor->setupProcessing(setup)==kResultOk && component->setActive(true)==kResultOk

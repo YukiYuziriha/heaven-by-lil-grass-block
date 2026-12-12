@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Metering.h"
+#include "AlignPlayback.h"
 #include "DoublerSettings.h"
 #include "Routing.h"
 #include "HarmonyShifter.h"
@@ -76,6 +77,12 @@ public:
                  const Settings&, bool hostBypass = false,
                  const float* const* auxiliary = nullptr, int auxiliaryChannels = 0,
                  Vst3SpatialEqAutomation* spatialAutomation = nullptr, int hostOffset = 0);
+    void setAlignPlayback(const AlignPlayback* playback, uint8_t assigned, double beat, double beatStep, bool playing) noexcept {
+        alignPlayback = playback; alignAssigned = assigned; alignBeat = beat; alignBeatStep = beatStep; alignPlaying = playing;
+    }
+    void setAuxiliaryOutputs(float* out2L, float* out2R, float* out3L, float* out3R) noexcept {
+        extraOutputs = {out2L, out2R, out3L, out3R};
+    }
     int vocalLatency() const noexcept { return latencySamples; }
     int latency() const noexcept { return vocalLatency() + routingReserve; }
     // Active routing plan's longest connected tail, plus source delay/latency.
@@ -180,6 +187,11 @@ private:
                       Vst3SpatialEqAutomation*, int hostOffset);
     float coefficient(double seconds) const;
 
+    std::array<float*, 4> extraOutputs{};
+    const AlignPlayback* alignPlayback = nullptr;
+    double alignBeat = 0.0, alignBeatStep = 0.0;
+    bool alignPlaying = false;
+    uint8_t alignAssigned = 0;
     double rate = 48000.0;
     int inChannels = 1, outChannels = 2, latencySamples = 0, maxDoubleDelay = 0, untilUpdate = 0;
     Settings targets{};

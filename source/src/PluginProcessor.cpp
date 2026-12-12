@@ -113,7 +113,9 @@ Processor::Processor(juce::File alignReferenceStorage)
     : AudioProcessor(BusesProperties()
         .withInput("Vocal In", juce::AudioChannelSet::stereo(), true)
                 .withInput("Sidechain", juce::AudioChannelSet::stereo(), false)
-        .withOutput("Stack Out", juce::AudioChannelSet::stereo(), true)),
+        .withOutput("Stack Out", juce::AudioChannelSet::stereo(), true)
+        .withOutput("Out 2", juce::AudioChannelSet::stereo(), true)
+        .withOutput("Out 3", juce::AudioChannelSet::stereo(), true)),
       parameters(*this, nullptr, stateType, makeParameters()),
       alignReference(align, [this] { updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true)); },
                      std::move(alignReferenceStorage)) {
@@ -137,6 +139,8 @@ Processor::Processor(juce::File alignReferenceStorage)
 
 Processor::~Processor() {
     stopTimer();
+    alignPlaybackGeneration.fetch_add(1, std::memory_order_relaxed);
+    alignPlaybackWorker.removeAllJobs(true, -1);
     for (size_t i = 10; i < 94; ++i)
         if (i < 43 || i >= 46) parameters.removeParameterListener(parameterIds[i], this);
 }
@@ -520,9 +524,11 @@ bool Processor::isBusesLayoutSupported(const BusesLayout& layout) const {
     const auto valid = [](juce::AudioChannelSet channels) {
         return channels == juce::AudioChannelSet::mono() || channels == juce::AudioChannelSet::stereo();
     };
-    return layout.inputBuses.size() == 2 && layout.outputBuses.size() == 1
+    return layout.inputBuses.size() == 2 && layout.outputBuses.size() == 3
             && valid(layout.getMainInputChannelSet()) && valid(layout.getMainOutputChannelSet())
-            && (layout.inputBuses[1].isDisabled() || valid(layout.inputBuses[1]));
+            && (layout.inputBuses[1].isDisabled() || valid(layout.inputBuses[1]))
+            && (layout.outputBuses[1].isDisabled() || layout.outputBuses[1] == juce::AudioChannelSet::stereo())
+            && (layout.outputBuses[2].isDisabled() || layout.outputBuses[2] == juce::AudioChannelSet::stereo());
 }
 
 void Processor::prepareToPlay(double sampleRate, int maxBlock) {
@@ -728,6 +734,11 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
     const float* alignedR = nullptr;
     const bool alignActive = !hostBypass && align.process(alignDub, std::min(2, mainInput.getNumChannels()),
         alignGuide, std::min(2, auxiliaryChannels), samples, playing && hasSamplePosition, samplePosition, alignedL, alignedR, ppq, bpm);
+    const auto* playback = alignPlaybackExchange.acquire();
+    const auto playbackGeneration = alignPlaybackGeneration.load(std::memory_order_acquire);
+    const auto playbackAssigned = alignPlaybackAssigned.load(std::memory_order_acquire);
+    const bool playbackReady = playback && playback->generation == playbackGeneration && hasPpq && std::abs(playback->bpm - bpm) < 1e-6
+        && std::abs(playback->rate - processingSampleRate) < 1e-6;
     const bool modulationIdle = modulation.isIdle();
     const auto blockBaseSettings = settings();
     std::array<NodeType, 16> motionTypes{};
@@ -778,7 +789,18 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
         const float* donor[2] = {auxiliaryChannels > 0 ? auxiliary.getReadPointer(0, offset) : nullptr,
             auxiliaryChannels > 0 ? auxiliary.getReadPointer(std::min(1, auxiliaryChannels - 1), offset) : nullptr};
         float* output[2] = {mainOutput.getWritePointer(0, offset), mainOutput.getWritePointer(std::min(1, mainOutput.getNumChannels() - 1), offset)};
+        float* extra[4]{};
+        for (int bus = 1; bus <= 2; ++bus) {
+            if (getChannelCountOfBus(false, bus) != 2) continue;
+            const int channel = getChannelIndexInProcessBlockBuffer(false, bus, 0);
+            if (channel < 0 || channel + 1 >= audio.getNumChannels()) continue;
+            extra[(bus - 1) * 2] = audio.getWritePointer(channel, offset);
+            extra[(bus - 1) * 2 + 1] = audio.getWritePointer(channel + 1, offset);
+        }
+        engine.setAuxiliaryOutputs(extra[0], extra[1], extra[2], extra[3]);
         engine.setGlitchSpan(ppq + offset * beatPerSample, bpm, playing, offset == 0 && discontinuity, triggers);
+        engine.setAlignPlayback(playbackReady ? playback : nullptr, playbackAssigned,
+                                ppq + offset * beatPerSample, beatPerSample, playbackReady);
         const auto renderSpan = [&](const Settings& base) {
             if (!motionActive) {
                 engine.process(input, output, count, base, hostBypass, donor, auxiliaryChannels, vst3SpatialAutomation, offset);
@@ -815,6 +837,7 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
         processedSamples += uint64_t(count);
         offset += count;
     }
+    alignPlaybackExchange.release();
     filterMotionMidiNote.store(filterMotionInput.mostRecentNote(), std::memory_order_relaxed);
     for (size_t slot = 1; slot < filterMotionEnvelopes.size(); ++slot) {
         const auto type = motionTypes[slot];
@@ -1451,6 +1474,11 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake) {
     // insertion. A new save with the node deliberately removed stays as saved.
     if (migrateSidechainBlend) processorRouting::insertSidechainBlend(active);
     active = removeLegacySumNodes(active);
+    for (const uint32_t id : {16u, 17u}) {
+        if (active.nodes.size() < RoutingExecutor::maxNodes &&
+            std::none_of(active.nodes.begin(), active.nodes.end(), [id](const auto& n) { return n.id == id; }))
+            active.nodes.push_back({id, NodeType::output});
+    }
     if (!processorRouting::validate(active)) active = defaultGraph(true, true);
     routingDraft = active;
     fxSlotOwners = std::move(savedOwners);
@@ -1576,6 +1604,32 @@ void Processor::timerCallback() {
     {
         const std::lock_guard<std::recursive_mutex> lock(controlMutex);
         if (!prepared) return;
+        alignPlaybackExchange.collect();
+        const double playbackTempo = hostTempo.load(std::memory_order_relaxed);
+        if (playbackTempo != alignPlaybackTempo || processingSampleRate != alignPlaybackRate)
+            alignPlaybackRevision = std::numeric_limits<uint64_t>::max();
+        std::array<heaven::align::ReferenceLane, 8> lanes;
+        if (alignReference.copyVoiceLanes(alignPlaybackRevision, lanes)) {
+            alignPlaybackTempo = playbackTempo;
+            alignPlaybackRate = processingSampleRate;
+            const auto generation = alignPlaybackGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
+            uint8_t assigned = 0;
+            for (size_t i = 0; i < lanes.size(); ++i)
+                if (!lanes[i].empty()) assigned |= uint8_t(1u << i);
+            alignPlaybackAssigned.store(assigned, std::memory_order_release);
+            const auto rate = processingSampleRate;
+            alignPlaybackWorker.addJob([this, lanes = std::move(lanes), generation, rate, playbackTempo] {
+                try {
+                    auto result = AlignPlayback::render(lanes, rate, playbackTempo);
+                    if (result && alignPlaybackGeneration.load(std::memory_order_acquire) == generation) {
+                        result->generation = generation;
+                        alignPlaybackExchange.publish(std::move(result));
+                    }
+                } catch (const std::exception&) {
+                    // A failed render leaves assigned voices silent, never stale.
+                }
+            });
+        }
         engine.collectRetiredGraphs();
         const auto graph = processingGraph(routingDraft);
         const auto requirements = processingRequirements(graph);

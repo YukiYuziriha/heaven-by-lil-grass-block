@@ -20,6 +20,7 @@ public:
     void observeTransport(double beat, double bpm, int64_t sample, double rate, bool playing) noexcept;
     void observeMeter(int numerator, int denominator, double barStart, int64_t bar) noexcept;
     void tick();
+    bool copyVoiceLanes(uint64_t&, std::array<ReferenceLane, 8>&);
     ReferenceViewCallbacks callbacks();
     juce::ValueTree save();
     void restore(const juce::ValueTree&);
@@ -35,16 +36,22 @@ private:
     bool setReference();
     bool edit(const std::string&, const std::function<bool(ReferenceLane&)>&);
     bool transfer(const std::string&, const std::string&, const std::string&, double, bool);
-    void render(const std::string&, double, double, std::function<void(juce::File)>);
+    void render(const std::string&, double, double, std::function<void(juce::File)>, const std::string& clipId = {});
     const ReferenceLane* findLane(const std::string&) const;
     bool changeGroup(const juce::String&, bool seed);
 
     Session& session;
     std::function<void()> changed;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
     std::mutex mutex;
     heaven::align::ReferenceStore store;
     heaven::align::ReferenceStore::Snapshot sharedSnapshot;
     ReferenceLane local, lastGuide;
+    std::array<ReferenceLane, 7> voices;
+    struct History { ReferenceLane first; std::array<ReferenceLane, 7> rest; };
+    std::vector<History> history;
+    bool editLane(const std::string&, const std::function<bool(ReferenceLane&)>&);
+    mutable ReferenceLane detailCache;
     std::string activeLane = "local";
     bool shared = false;
     uint64_t revision = 0;

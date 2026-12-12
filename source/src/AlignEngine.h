@@ -441,7 +441,8 @@ inline bool timeMap(const Analysis& g, const Analysis& d, const Settings& s,
 }
 
 inline bool wsola(const std::vector<float>& x, const std::vector<float>& map, size_t hop, size_t outLen,
-                  unsigned sr, unsigned quality, std::vector<float>& out, const std::atomic<bool>* cancel = nullptr)
+                  unsigned sr, unsigned quality, std::vector<float>& out, const std::atomic<bool>* cancel = nullptr,
+                  const std::vector<float>* companion = nullptr, std::vector<float>* companionOut = nullptr)
 {
     using namespace detail;
     const size_t n = std::max<size_t>(nextPow2((size_t) ((float) sr * 0.023f)), 128);
@@ -449,6 +450,7 @@ inline bool wsola(const std::vector<float>& x, const std::vector<float>& map, si
     const auto win = hann(n);
     const std::ptrdiff_t tol = (std::ptrdiff_t) (((float) std::max(quality, 1u) * 25.0f) * (float) sr / 44100.0f);
     out.assign(outLen + n, 0.0f);
+    if (companion && companionOut) companionOut->assign(outLen + n, 0.0f);
     auto at = [&](std::ptrdiff_t p) -> float { return (p >= 0 && (size_t) p < x.size()) ? x[(size_t) p] : 0.0f; };
     auto srcPos = [&](size_t t) -> float
     {
@@ -495,10 +497,15 @@ inline bool wsola(const std::vector<float>& x, const std::vector<float>& map, si
         prev = chosen;
         havePrev = true;
         for (size_t i = 0; i < n; ++i)
-            if (t + i < out.size())
-                out[t + i] += at(chosen + (std::ptrdiff_t) i) * win[i];
+            if (t + i < out.size()) {
+                const auto source = chosen + std::ptrdiff_t(i);
+                out[t + i] += at(source) * win[i];
+                if (companion && companionOut && source >= 0 && size_t(source) < companion->size())
+                    (*companionOut)[t + i] += (*companion)[size_t(source)] * win[i];
+            }
     }
     out.resize(outLen);
+    if (companion && companionOut) companionOut->resize(outLen);
     return true;
 }
 

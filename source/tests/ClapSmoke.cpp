@@ -332,7 +332,7 @@ void checkLayout(const clap_plugin_factory_t& factory, clap_id configId, double 
     Instance instance(factory);
     const auto* plug = instance.plugin;
     const auto& configs = instance.get<clap_plugin_audio_ports_config_t>(CLAP_EXT_AUDIO_PORTS_CONFIG);
-    expect(configs.count(plug) == 9, "Expected three main layouts times sidechain off/mono/stereo");
+    expect(configs.count(plug) == 18, "Expected one- and three-output layouts for each main and sidechain configuration");
     clap_audio_ports_config_t config{};
     expect(configs.get(plug, configId, &config) && configs.select(plug, config.id), "Could not select port configuration");
 
@@ -343,9 +343,15 @@ void checkLayout(const clap_plugin_factory_t& factory, clap_id configId, double 
            outInfo.channel_count == config.main_output_channel_count, "Port layout metadata mismatch");
 
     expect(ports.count(plug, true) == config.input_port_count
-        && ports.count(plug, false) == 1, "Optional port count mismatch");
+        && ports.count(plug, false) == (configId >= 9 ? 3u : 1u), "Optional port count mismatch");
     clap_audio_port_info_t auxiliaryInfo{};
-    const uint32_t auxiliaryChannels = configId / 3;
+    const uint32_t auxiliaryChannels = (configId % 9) / 3;
+    if (configId >= 9) for (uint32_t bus = 1; bus < 3; ++bus) {
+        clap_audio_port_info_t info{};
+        expect(ports.get(plug, bus, false, &info) && info.channel_count == 2
+            && (info.flags & CLAP_AUDIO_PORT_IS_MAIN) == 0 && info.in_place_pair == CLAP_INVALID_ID,
+            "Additional stereo output metadata incorrect");
+    }
     if (auxiliaryChannels) {
         expect(ports.get(plug, 1, true, &auxiliaryInfo), "Missing external sidechain port");
         expect(auxiliaryInfo.channel_count == auxiliaryChannels
@@ -381,13 +387,20 @@ void checkLayout(const clap_plugin_factory_t& factory, clap_id configId, double 
     std::array<clap_audio_buffer_t, 2> inputBuses{{
         {inputPointers.data(), nullptr, inInfo.channel_count, 0, 0},
         {auxiliaryPointers.data(), nullptr, auxiliaryChannels, 0, 0}}};
-    clap_audio_buffer_t outputBus{outputPointers.data(), nullptr, outInfo.channel_count, 0, 0};
+    std::array<std::array<std::array<float, block>, 2>, 2> extraOutput{};
+    std::array<std::array<float*, 2>, 2> extraPointers{{
+        {extraOutput[0][0].data(), extraOutput[0][1].data()},
+        {extraOutput[1][0].data(), extraOutput[1][1].data()}}};
+    std::array<clap_audio_buffer_t, 3> outputBuses{{
+        {outputPointers.data(), nullptr, outInfo.channel_count, 0, 0},
+        {extraPointers[0].data(), nullptr, 2, 0, 0},
+        {extraPointers[1].data(), nullptr, 2, 0, 0}}};
     clap_process_t process{};
     process.frames_count = block;
     process.audio_inputs = inputBuses.data();
-    process.audio_outputs = &outputBus;
+    process.audio_outputs = outputBuses.data();
     process.audio_inputs_count = auxiliaryChannels ? 2 : 1;
-    process.audio_outputs_count = 1;
+    process.audio_outputs_count = configId >= 9 ? 3 : 1;
     process.in_events = &events.input;
     process.out_events = &events.output;
     uint32_t position = 0;
@@ -1023,6 +1036,8 @@ int main(int argc, char** argv) {
         }
         for (clap_id configuration = 0; configuration < 9; ++configuration)
             for (double rate : {44100., 48000., 96000.}) { checkLayout(*factory, configuration, rate); checkSpectralDonor(*factory, configuration, rate); }
+        for (clap_id configuration = 9; configuration < 18; ++configuration)
+            for (double rate : {44100., 48000., 96000.}) checkLayout(*factory, configuration, rate);
         std::cout << "CLAP state, latency, bypass, automation and offline layout checks passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

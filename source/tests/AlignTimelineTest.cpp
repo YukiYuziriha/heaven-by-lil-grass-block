@@ -51,6 +51,15 @@ void testEditing() {
     const auto trimmed = referenceSlice(warped, 2.75, 4.5);
     check(trimmed.sourceWarp.size() == 1 && near(trimmed.sourceWarp[0].first, 0.25)
         && near(sourceSecondsAt(trimmed, 1.5), 2.375), "cropping did not preserve the internal warp");
+    const ReferenceClip linear{"linear", 1.0, 4.0, 0.0, 4.0, rate, source};
+    const auto half = referenceSlice(linear, 2.0, 3.0);
+    const auto restored = resizeReferenceClip(half, 1.0, 5.0);
+    check(validReferenceClip(restored) && restored.samples == source && near(restored.sourceOffset, 0.0)
+        && near(restored.sourceDuration, 4.0) && near(restored.beats, 4.0), "extension did not restore original audio");
+    const auto stretched = stretchReferenceClip(warped, 1.0, 9.0);
+    check(validReferenceClip(stretched) && near(stretched.sourceDuration, 4.0)
+        && near(stretched.sourceWarp[0].first, 2.0) && near(sourceSecondsAt(stretched, 2.0), 0.5),
+        "stretch changed source audio or misplaced a warp marker");
     auto invalid = warped;
     invalid.sourceWarp.emplace_back(3.2, 0.9);
     check(!addReferenceClip(lane, std::move(invalid)), "a nonmonotone source warp was accepted");
@@ -59,6 +68,16 @@ void testEditing() {
 void testSelection() {
     const auto source = tone(rate * 2, 200.0);
     const ReferenceLane lane{{"source", 1.0, 2.0, 0.0, 2.0, rate, source}};
+    auto stereoClip = lane.front();
+    stereoClip.rightSamples = tone(rate * 2, 370.0);
+    const auto stereoSlice = referenceSlice(stereoClip, 1.5, 2.5);
+    check(stereoSlice.rightSamples == stereoClip.rightSamples, "slice lost the right channel");
+    const auto stereo = renderReferenceStereo({stereoClip}, 1.0, 3.0, rate, secondsPerBeat);
+    check(stereo.first == *source && stereo.second == *stereoClip.rightSamples,
+        "stereo rendering changed or discarded a channel");
+    auto broken = stereoClip;
+    broken.rightSamples = tone(3, 100.0);
+    check(!validReferenceClip(broken), "mismatched stereo channel lengths accepted");
     const auto full = renderReference(lane, 0.0, 4.0, rate, secondsPerBeat);
     check(full.size() == size_t(rate * 4), "the export used an incorrect sample count");
     check(std::equal(source->begin(), source->end(), full.begin() + rate), "dry-rate export changed samples");

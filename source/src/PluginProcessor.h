@@ -665,6 +665,12 @@ private:
     std::atomic<int> sidechainChannels{0};
     heaven::align::Session align;
     AlignReferenceController alignReference;
+    AlignPlaybackExchange alignPlaybackExchange;
+    juce::ThreadPool alignPlaybackWorker{1};
+    std::atomic<uint64_t> alignPlaybackGeneration{0};
+    std::atomic<uint8_t> alignPlaybackAssigned{0};
+    uint64_t alignPlaybackRevision = std::numeric_limits<uint64_t>::max();
+    double alignPlaybackTempo = 0.0, alignPlaybackRate = 0.0;
     ProcessingRequirements activeRequirements;
     LatencyReadout activeLatencyReadout;
     bool restartPending = false;

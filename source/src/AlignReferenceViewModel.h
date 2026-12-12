@@ -25,16 +25,25 @@ struct ReferenceViewSnapshot {
 };
 
 struct ReferenceViewCallbacks {
+    std::function<bool(const std::string&, const std::string&, bool, double, double)> fade;
+    std::function<bool(const std::string&, const std::string&)> mute;
+    std::function<bool()> undo;
+    std::function<void(const std::string&, const std::string&, std::function<void(juce::String)>)> alignClip;
+    std::function<bool(const std::string&, const std::string&, bool)> useAligned;
+    std::function<void(const std::string&, const std::string&, std::function<void(juce::File)>)> renderClip;
+    std::function<bool(const std::string&, double, double, const std::string&, const std::string&)> draw;
     std::function<ReferenceViewSnapshot()> snapshot;
     std::function<void(bool)> setShared;
     std::function<bool(const std::string&)> join;
     std::function<bool()> setReference;
     std::function<bool(const std::string&, double, double)> erase;
     std::function<bool(const std::string&, double)> split;
+    std::function<bool(const std::string&, const std::string&, double, double, bool)> resize;
     std::function<bool(const std::string&, const std::string&, const std::string&, double, bool)> transfer;
     std::function<void(const std::string&, double, double, std::function<void(juce::File)>)> render;
     std::function<void()> leaveWithNewGroup;
     std::function<void(const std::string&)> selectReferenceLane;
+    std::function<void(const std::string&, double, juce::StringArray, std::function<void(juce::String)>)> importFiles;
 };
 
 } // namespace vocalstack

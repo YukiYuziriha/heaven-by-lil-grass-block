@@ -9,7 +9,7 @@
 
 namespace vocalstack {
 
-class AlignReferenceView final : public juce::Component {
+class AlignReferenceView final : public juce::Component, public juce::FileDragAndDropTarget {
     class RenderButton final : public juce::TextButton {
     public:
         juce::File file;
@@ -54,15 +54,43 @@ class AlignReferenceView final : public juce::Component {
     };
 
 public:
+    bool isInterestedInFileDrag(const juce::StringArray& files) override {
+        return actions.importFiles && !files.isEmpty();
+    }
+
+    void filesDropped(const juce::StringArray& files, int x, int y) override {
+        const auto* lane = laneAt({x, y});
+        if (!lane || !lane->editable || x < gridBounds.getX() + laneHeaderWidth || !actions.importFiles) {
+            showStatus("Drop audio onto an editable lane");
+            return;
+        }
+        const auto laneId = lane->id;
+        ViewportScope viewport(*this, laneId.rfind("detail/", 0) == 0);
+        const auto beat = snap(atX(x));
+        showStatus("Importing audio...");
+        const SafePointer<AlignReferenceView> self(this);
+        actions.importFiles(laneId, beat, files, [self](juce::String error) {
+            if (!self) return;
+            self->refresh();
+            self->showStatus(error.isEmpty() ? "Audio imported" : error);
+        });
+    }
+
     explicit AlignReferenceView(ReferenceViewCallbacks callbacks) : actions(std::move(callbacks)) {
         setComponentID("alignReferenceTimeline");
-        setWantsKeyboardFocus(false);
+        setWantsKeyboardFocus(true);
         for (auto* button : {&local, &shared, &copyLink, &join, &newGroup, &setReference, &erase, &split,
-                             &zoomOut, &zoomIn, &fit, static_cast<juce::TextButton*>(&render)}) {
+                             &pointerTool, &timeTool, &pencilTool, &sprayTool, &knifeTool, &eraserTool, &alignClipButton, &alignedToggle, &zoomOut, &zoomIn, &fit, static_cast<juce::TextButton*>(&render)}) {
             addAndMakeVisible(*button);
             button->setWantsKeyboardFocus(false);
             button->setMouseClickGrabsKeyboardFocus(false);
         }
+        pointerTool.onClick = [this] { tool = 0; showStatus("Pointer: move or trim clips"); };
+        timeTool.onClick = [this] { tool = 1; showStatus("Time: drag to select a range"); };
+        pencilTool.onClick = [this] { tool = 2; showStatus("Pencil: drag to draw"); };
+        sprayTool.onClick = [this] { tool = 3; showStatus("Spray: drag to repeat the selected clip"); };
+        knifeTool.onClick = [this] { tool = 4; showStatus("Knife: click to split a clip"); };
+        eraserTool.onClick = [this] { tool = 5; showStatus("Eraser: click a clip to delete it"); };
         local.onClick = [this] { changeMode(false); };
         shared.onClick = [this] { changeMode(true); };
         copyLink.onClick = [this] {
@@ -97,6 +125,29 @@ public:
         zoomIn.onClick = [this] { zoom(1.0 / 1.5, 0.5); };
         fit.onClick = [this] { fitTimeline(); };
         render.onClick = [this] { startRender(); };
+        alignClipButton.onClick = [this] {
+            const auto* clip = selectedClip();
+            if (!clip || !selection || !actions.alignClip) return;
+            const auto laneId = selection->lane, clipId = clip->id;
+            alignClipButton.setEnabled(false);
+            showStatus("Aligning selected audio...");
+            const SafePointer<AlignReferenceView> self(this);
+            actions.alignClip(laneId, clipId, [self](juce::String error) {
+                auto done = [self, error] {
+                    if (!self) return;
+                    self->refresh();
+                    self->showStatus(error.isEmpty() ? "Alignment complete" : error);
+                };
+                if (juce::MessageManager::getInstance()->isThisTheMessageThread()) done();
+                else juce::MessageManager::callAsync(std::move(done));
+            });
+        };
+        alignedToggle.onClick = [this] {
+            const auto* clip = selectedClip();
+            if (!clip || !selection || !actions.useAligned) return;
+            if (!actions.useAligned(selection->lane, clip->id, !clip->useAligned)) showStatus("Could not change alignment");
+            refresh();
+        };
         render.setTooltip("Render the selected timeline range, then drag the WAV into the DAW");
         setReference.setTooltip("Place the captured original audio at its project position in the active editable reference");
         split.setTooltip("Split a clip at the start of the selected range");
@@ -109,10 +160,25 @@ public:
         auto next = actions.snapshot();
         const bool changed = next.revision != state.revision;
         state = std::move(next);
+        if (!detailLane.empty()) {
+            const auto* parent = laneById(detailLane);
+            if (parent) {
+                const auto it = std::find_if(parent->clips.begin(), parent->clips.end(), [this](const auto& clip) { return clip.id == detailClip; });
+                if (it != parent->clips.end()) {
+                    ReferenceViewLane detail;
+                    detail.id = "detail/" + detailLane + "/" + detailClip;
+                    detail.name = "Clip contents";
+                    detail.editable = parent->editable;
+                    detail.clips = heaven::align::clipEvents(*it);
+                    state.lanes.push_back(std::move(detail));
+                }
+            }
+        }
         if (changed && (rendering || render.file != juce::File{})) invalidateRender();
         std::erase_if(waves, [](const auto& entry) { return entry.second.pcm.expired(); });
-        const int shown = std::max(1, (gridBounds.getHeight() - rulerHeight) / laneHeight);
-        firstLane = std::min(firstLane, std::max(0, int(state.lanes.size()) - shown));
+        const int shown = std::max(1, (arrangerBottom() - gridBounds.getY() - rulerHeight) / laneHeight);
+        const int projectLanes = int(state.lanes.size()) - (!state.lanes.empty() && state.lanes.back().id.rfind("detail/", 0) == 0 ? 1 : 0);
+        firstLane = std::min(firstLane, std::max(0, projectLanes - shown));
         if (selection && !laneById(selection->lane)) setSelection(std::nullopt);
         const auto* lane = selection ? laneById(selection->lane) : nullptr;
         const auto* active = laneById(state.activeLane);
@@ -122,6 +188,10 @@ public:
         setReference.setEnabled(state.canSetReference && active && active->editable);
         erase.setEnabled(lane && lane->editable && selection->last > selection->first);
         split.setEnabled(lane && lane->editable);
+        const auto* selected = selectedClip();
+        alignClipButton.setEnabled(selected && actions.alignClip);
+        alignedToggle.setEnabled(selected && actions.useAligned && selected->aligned);
+        alignedToggle.setButtonText(selected && selected->useAligned ? "Aligned" : "Original");
         setRenderState();
         repaint();
     }
@@ -136,6 +206,15 @@ public:
         place(join, top, 48);
         place(newGroup, top, 78);
 
+        auto toolRow = body.removeFromTop(25);
+        place(pointerTool, toolRow, 55);
+        place(timeTool, toolRow, 45);
+        place(pencilTool, toolRow, 50);
+        place(sprayTool, toolRow, 48);
+        place(knifeTool, toolRow, 45);
+        place(eraserTool, toolRow, 48);
+        place(alignClipButton, toolRow, 55);
+        place(alignedToggle, toolRow, 82);
         auto bottom = body.removeFromBottom(25);
         place(erase, bottom, 56);
         place(split, bottom, 48);
@@ -168,14 +247,24 @@ public:
             juce::Justification::centredLeft);
         for (int i = firstLane; i < int(state.lanes.size()); ++i) {
             const auto row = laneBounds(i);
-            if (row.getY() >= content.getBottom()) break;
+            if (state.lanes[size_t(i)].id.rfind("detail/", 0) == 0 || row.getY() >= arrangerBottom()) break;
             const auto& lane = state.lanes[size_t(i)];
             paintLane(g, p, row, lane);
+        }
+        if (!detailLane.empty() && !state.lanes.empty() && state.lanes.back().id.rfind("detail/", 0) == 0) {
+            ViewportScope viewport(*this, true);
+            auto detail = detailBounds();
+            juce::Graphics::ScopedSaveState detailClipState(g);
+            g.reduceClipRegion(detail);
+            g.setColour(p.panel);
+            g.fillRect(detail);
+            paintRuler(g, p, detail.withTrimmedLeft(laneHeaderWidth).withHeight(rulerHeight));
+            paintLane(g, p, detail.withTrimmedTop(rulerHeight), state.lanes.back());
         }
         if (state.playheadBeat >= firstBeat && state.playheadBeat <= firstBeat + visibleBeats) {
             const auto x = beatX(state.playheadBeat);
             g.setColour(p.text.withAlpha(0.65f));
-            g.drawVerticalLine(x, float(ruler.getBottom()), float(gridBounds.getBottom()));
+            g.drawVerticalLine(x, float(ruler.getBottom()), float(arrangerBottom()));
         }
     }
 
@@ -183,14 +272,58 @@ public:
         const auto p = themePalette(*this);
         g.setColour(p.muted);
         g.setFont(themeFont(*this, 11.0f));
-        g.drawFittedText(status.isNotEmpty() ? status : "Shift-drag to select | Ctrl-drag to copy",
+        g.drawFittedText(status.isNotEmpty() ? status : "Shift bypasses snap | Ctrl-drag copies | Alt-drag exports",
                          statusBounds, juce::Justification::centredLeft, 1);
+    }
+
+    bool keyPressed(const juce::KeyPress& key) override {
+        if ((key.getModifiers().isCtrlDown() || key.getModifiers().isCommandDown())
+            && (key.getTextCharacter() == 'z' || key.getTextCharacter() == 'Z')) {
+            if (actions.undo && actions.undo()) { refresh(); return true; }
+            return false;
+        }
+        const auto c = key.getTextCharacter();
+        if (c >= '1' && c <= '6') {
+            tool = int(c - '1');
+            static const char* names[] = {"Pointer", "Time", "Pencil", "Spray", "Knife", "Eraser"};
+            showStatus(juce::String(names[tool]) + " tool");
+            return true;
+        }
+        return false;
+    }
+
+    void mouseDoubleClick(const juce::MouseEvent& e) override {
+        const auto* lane = laneAt(e.getPosition());
+        if (!lane || lane->id.rfind("detail/", 0) == 0) return;
+        const auto* clip = clipAt(*lane, atX(e.x));
+        if (!clip) return;
+        grabKeyboardFocus();
+        detailLane = lane->id;
+        detailClip = clip->id;
+        detailFirstBeat = 0.0;
+        detailVisibleBeats = std::max(2.0, clip->beats);
+        refresh();
+        showStatus("Clip contents opened below the project lanes");
+    }
+
+    void mouseMove(const juce::MouseEvent& e) override {
+        const auto* lane = laneAt(e.getPosition());
+        ViewportScope viewport(*this, lane && lane->id.rfind("detail/", 0) == 0);
+        const auto* clip = lane ? clipAt(*lane, atX(e.x)) : nullptr;
+        if (tool == 1) setMouseCursor(juce::MouseCursor::IBeamCursor);
+        else if (tool >= 2) setMouseCursor(juce::MouseCursor::CrosshairCursor);
+        else if (clip && lane->editable && e.x >= gridBounds.getX() + laneHeaderWidth
+                 && (std::abs(e.x - beatX(clip->beat)) <= 5 || std::abs(e.x - beatX(clip->beat + clip->beats)) <= 5))
+            setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+        else if (clip) setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+        else setMouseCursor(juce::MouseCursor::NormalCursor);
     }
 
     void mouseDown(const juce::MouseEvent& e) override {
         if (!e.mods.isLeftButtonDown()) return;
         const auto* lane = laneAt(e.getPosition());
         if (!lane) return;
+        ViewportScope viewport(*this, lane->id.rfind("detail/", 0) == 0);
         if (e.x < gridBounds.getX() + laneHeaderWidth) {
             if (actions.selectReferenceLane) actions.selectReferenceLane(lane->id);
             refresh();
@@ -198,13 +331,56 @@ public:
         }
         const double beat = atX(e.x);
         const auto* clip = clipAt(*lane, beat);
+        if (lane->editable && clip && tool == 4 && actions.split) {
+            if (actions.split(lane->id, e.mods.isShiftDown() ? beat : snap(beat))) invalidateRender();
+            refresh();
+            return;
+        }
+        if (lane->editable && clip && tool == 5 && actions.erase) {
+            if (actions.erase(lane->id, clip->beat, clip->beat + clip->beats)) invalidateRender();
+            refresh();
+            return;
+        }
+        if (clip && tool == 0 && e.mods.isAltDown() && actions.renderClip
+            && std::abs(e.x - beatX(clip->beat)) > 6 && std::abs(e.x - beatX(clip->beat + clip->beats)) > 6) {
+            gesture.reset();
+            setSelection(Selection{lane->id, clip->beat, clip->beat + clip->beats});
+            exportArmed = true;
+            exportFile = {};
+            const auto request = ++exportRequest;
+            const SafePointer<AlignReferenceView> self(this);
+            actions.renderClip(lane->id, clip->id, [self, request](juce::File file) {
+                if (!self || !self->exportArmed || self->exportRequest != request) return;
+                self->exportFile = file;
+                if (file == juce::File{}) self->showStatus("Could not render the clip");
+                else self->tryExportDrag();
+            });
+            return;
+        }
+        if (clip && tool == 0) { seedLane = lane->id; seedClip = clip->id; }
+        if (tool == 1 || tool == 2 || tool == 3) clip = nullptr;
         gesture = Gesture{lane->id, {}, beat, beat};
-        if (clip && !e.mods.isShiftDown()) {
+        if (clip) {
             gesture->clip = clip->id;
             gesture->clipBeat = clip->beat;
             gesture->clipEnd = clip->beat + clip->beats;
             gesture->copy = e.mods.isCtrlDown() || e.mods.isCommandDown();
-            if (lane->editable && !gesture->copy && beatX(gesture->clipEnd) - beatX(clip->beat) >= 24) {
+            const int rowBottom = lane->id.rfind("detail/", 0) == 0 ? detailBounds().getBottom()
+                : gridBounds.getY() + rulerHeight + (1 + (e.y - gridBounds.getY() - rulerHeight) / laneHeight) * laneHeight;
+            const auto leftHandle = beatX(clip->beat + std::max(0.0, clip->fadeIn));
+            const auto rightHandle = beatX(clip->beat + clip->beats - std::max(0.0, clip->fadeOut));
+            if (lane->editable && e.y >= rowBottom - 25 && e.y < rowBottom - 2
+                && std::abs(e.x - beatX(clip->beat)) > 3 && std::abs(e.x - beatX(clip->beat + clip->beats)) > 3) {
+                if (std::abs(e.x - (leftHandle + 5)) <= 5) gesture->fadeEdge = -1;
+                else if (std::abs(e.x - (rightHandle - 5)) <= 5) gesture->fadeEdge = 1;
+                if (gesture->fadeEdge) {
+                    gesture->fadeCurve = e.y < rowBottom - 15;
+                    gesture->fadeStartY = e.y;
+                    gesture->fadeWidth = gesture->fadeEdge < 0 ? std::max(0.0, clip->fadeIn) : std::max(0.0, clip->fadeOut);
+                    gesture->curve = gesture->fadeEdge < 0 ? clip->curveIn : clip->curveOut;
+                }
+            }
+            if (lane->editable && !gesture->fadeEdge && !gesture->copy && beatX(gesture->clipEnd) - beatX(clip->beat) >= 24) {
                 if (e.x - beatX(clip->beat) <= 5) gesture->trimEdge = -1;
                 else if (beatX(gesture->clipEnd) - e.x <= 5) gesture->trimEdge = 1;
             }
@@ -215,15 +391,19 @@ public:
     }
 
     void mouseDrag(const juce::MouseEvent& e) override {
+        if (exportArmed) { tryExportDrag(); return; }
         if (!gesture || !e.mouseWasDraggedSinceMouseDown()) return;
+        ViewportScope viewport(*this, gesture->lane.rfind("detail/", 0) == 0);
         gesture->dragged = true;
         gesture->copy = e.mods.isCtrlDown() || e.mods.isCommandDown();
         const auto beat = atX(e.x);
-        if (gesture->trimEdge != 0) {
-            const auto trim = std::clamp(e.mods.isAltDown() ? beat : snap(beat),
-                                         gesture->clipBeat, gesture->clipEnd);
-            const auto first = gesture->trimEdge < 0 ? gesture->clipBeat : trim;
-            const auto last = gesture->trimEdge < 0 ? trim : gesture->clipEnd;
+        if (gesture->fadeEdge != 0) {
+            hoverBeat = beat;
+            repaint();
+        } else if (gesture->trimEdge != 0) {
+            const auto trim = e.mods.isShiftDown() ? beat : snap(beat);
+            const auto first = gesture->trimEdge < 0 ? std::min(trim, gesture->clipEnd - 0.001) : gesture->clipBeat;
+            const auto last = gesture->trimEdge < 0 ? gesture->clipEnd : std::max(trim, gesture->clipBeat + 0.001);
             setSelection(Selection{gesture->lane, first, last});
         } else if (gesture->clip.empty()) {
             setSelection(Selection{gesture->lane, std::min(gesture->pointerBeat, beat),
@@ -231,17 +411,38 @@ public:
         } else {
             const auto* lane = laneAt(e.getPosition());
             const auto* source = laneById(gesture->lane);
-            hoverLane = lane && lane->editable && (gesture->copy || (source && source->editable))
+            hoverLane = lane && lane->editable && ((lane->id.rfind("detail/", 0) == 0) == (gesture->lane.rfind("detail/", 0) == 0))
+                && (gesture->copy || (source && source->editable))
                 ? lane->id : std::string{};
-            hoverBeat = movedBeat(beat, e.mods.isAltDown());
+            hoverBeat = movedBeat(beat, e.mods.isShiftDown());
             repaint();
         }
     }
 
+    void tryExportDrag() {
+        if (!exportArmed || exportFile == juce::File{} || !juce::ModifierKeys::getCurrentModifiersRealtime().isLeftButtonDown()
+            || getScreenBounds().contains(juce::Desktop::getMousePosition())) return;
+        exportArmed = false;
+        juce::DragAndDropContainer::performExternalDragDropOfFiles({exportFile.getFullPathName()}, false, this);
+    }
+
     void mouseUp(const juce::MouseEvent& e) override {
-        if (gesture && gesture->dragged && gesture->trimEdge != 0 && selection && actions.erase) {
+        exportArmed = false;
+        if (gesture && gesture->dragged && gesture->fadeEdge && actions.fade) {
+            const double width = gesture->fadeCurve ? gesture->fadeWidth : gesture->fadeEdge < 0 ? atX(e.x) - gesture->clipBeat : gesture->clipEnd - atX(e.x);
+            const double curve = gesture->fadeCurve ? std::clamp(gesture->curve + (gesture->fadeStartY - e.y) / 40.0, -1.0, 1.0) : gesture->curve;
+            if (!actions.fade(gesture->lane, gesture->clip, gesture->fadeEdge > 0, std::max(0.0, width), curve))
+                showStatus("Could not adjust fade");
+            refresh();
+        } else if (gesture && gesture->dragged && (tool == 2 || tool == 3) && selection && actions.draw) {
+            const auto first = e.mods.isShiftDown() ? selection->first : snap(selection->first);
+            const auto last = e.mods.isShiftDown() ? selection->last : snap(selection->last);
+            if (!actions.draw(gesture->lane, first, last, tool == 3 ? seedLane : std::string{}, tool == 3 ? seedClip : std::string{}))
+                showStatus("Could not draw here");
+            refresh();
+        } else if (gesture && gesture->dragged && gesture->trimEdge != 0 && selection && actions.resize) {
             if (selection->last > selection->first) {
-                if (actions.erase(selection->lane, selection->first, selection->last)) setSelection(std::nullopt);
+                if (actions.resize(selection->lane, gesture->clip, selection->first, selection->last, e.mods.isAltDown())) setSelection(std::nullopt);
                 else showStatus("Could not trim the clip");
                 refresh();
             }
@@ -261,29 +462,44 @@ public:
     }
 
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
+        const bool inDetail = detailBounds().contains(e.getPosition()) && !detailLane.empty();
+        ViewportScope viewport(*this, inDetail);
         if (e.mods.isCtrlDown() || e.mods.isCommandDown()) {
             zoom(std::pow(2.0, -double(wheel.deltaY)), (atX(e.x) - firstBeat) / visibleBeats);
-        } else if (e.mods.isShiftDown() || wheel.deltaX != 0.0f) {
+        } else if (e.mods.isAltDown() || wheel.deltaX != 0.0f) {
             const double delta = wheel.deltaX != 0.0f ? wheel.deltaX : wheel.deltaY;
             firstBeat -= delta * visibleBeats;
-        } else {
-            const int shown = std::max(1, (gridBounds.getHeight() - rulerHeight) / laneHeight);
-            const int maxOffset = std::max(0, int(state.lanes.size()) - shown);
+        } else if (!inDetail) {
+            const int shown = std::max(1, (arrangerBottom() - gridBounds.getY() - rulerHeight) / laneHeight);
+            const int projectLanes = int(state.lanes.size()) - (!state.lanes.empty() && state.lanes.back().id.rfind("detail/", 0) == 0 ? 1 : 0);
+            const int maxOffset = std::max(0, projectLanes - shown);
             firstLane = std::clamp(firstLane + (wheel.deltaY < 0.0f ? 1 : -1), 0, maxOffset);
         }
         repaint();
     }
 
 private:
+    struct ViewportScope {
+        AlignReferenceView& view;
+        bool detail;
+        ViewportScope(AlignReferenceView& owner, bool isDetail) : view(owner), detail(isDetail) {
+            if (detail) { std::swap(view.firstBeat, view.detailFirstBeat); std::swap(view.visibleBeats, view.detailVisibleBeats); }
+        }
+        ~ViewportScope() {
+            if (detail) { std::swap(view.firstBeat, view.detailFirstBeat); std::swap(view.visibleBeats, view.detailVisibleBeats); }
+        }
+    };
     struct Selection { std::string lane; double first, last; };
     struct Gesture {
         std::string lane, clip;
         double pointerBeat, clipBeat, clipEnd = 0.0;
-        int trimEdge = 0;
+        int trimEdge = 0, fadeEdge = 0, fadeStartY = 0;
+        double fadeWidth = 0.0, curve = 0.0;
+        bool fadeCurve = false;
         bool copy = false, dragged = false;
     };
     struct WaveCache {
-        std::weak_ptr<const std::vector<float>> pcm;
+        std::weak_ptr<const std::vector<float>> pcm, rightPCM;
         std::array<float, 256> peaks{};
     };
 
@@ -336,10 +552,15 @@ private:
 
     void setSelection(std::optional<Selection> next) {
         selection = std::move(next);
+        if (selection && selection->lane.rfind("detail/", 0) != 0) arrangerSelection = selection;
         invalidateRender();
         const auto* lane = selection ? laneById(selection->lane) : nullptr;
         erase.setEnabled(lane && lane->editable && selection->last > selection->first);
         split.setEnabled(lane && lane->editable);
+        const auto* clip = selectedClip();
+        alignClipButton.setEnabled(clip && actions.alignClip);
+        alignedToggle.setEnabled(clip && actions.useAligned && clip->aligned);
+        alignedToggle.setButtonText(clip && clip->useAligned ? "Aligned" : "Original");
         repaint();
     }
 
@@ -378,12 +599,34 @@ private:
         });
     }
 
+    const heaven::align::ReferenceClip* selectedClip() const {
+        if (!selection) return nullptr;
+        const auto* lane = laneById(selection->lane);
+        if (!lane) return nullptr;
+        const auto it = std::find_if(lane->clips.begin(), lane->clips.end(), [this](const auto& clip) {
+            return std::abs(clip.beat - selection->first) < 1e-8 && std::abs(clip.beat + clip.beats - selection->last) < 1e-8;
+        });
+        return it == lane->clips.end() ? nullptr : &*it;
+    }
+
     const ReferenceViewLane* laneById(const std::string& id) const {
         const auto it = std::find_if(state.lanes.begin(), state.lanes.end(), [&](const auto& lane) { return lane.id == id; });
         return it == state.lanes.end() ? nullptr : &*it;
     }
 
+    juce::Rectangle<int> detailBounds() const {
+        if (detailLane.empty()) return {};
+        const int height = std::min(120, std::max(65, gridBounds.getHeight() / 3));
+        return gridBounds.withTop(gridBounds.getBottom() - height);
+    }
+
+    int arrangerBottom() const { return detailLane.empty() ? gridBounds.getBottom() : detailBounds().getY(); }
+
     const ReferenceViewLane* laneAt(juce::Point<int> point) const {
+        const auto detail = detailBounds();
+        if (!detail.isEmpty() && detail.withTrimmedTop(rulerHeight).contains(point)
+            && !state.lanes.empty() && state.lanes.back().id.rfind("detail/", 0) == 0) return &state.lanes.back();
+        if (point.y >= arrangerBottom()) return nullptr;
         if (!gridBounds.withTrimmedTop(rulerHeight).contains(point)) return nullptr;
         const int row = firstLane + (point.y - gridBounds.getY() - rulerHeight) / laneHeight;
         return row < int(state.lanes.size()) ? &state.lanes[size_t(row)] : nullptr;
@@ -445,15 +688,18 @@ private:
 
     const auto& peaksFor(const heaven::align::ReferenceClip& clip) {
         auto& entry = waves[clip.samples.get()];
-        if (entry.pcm.lock() != clip.samples) {
+        if (entry.pcm.lock() != clip.samples || entry.rightPCM.lock() != clip.rightSamples) {
             entry.pcm = clip.samples;
+            entry.rightPCM = clip.rightSamples;
             const auto& samples = *clip.samples;
             for (size_t i = 0; i < entry.peaks.size(); ++i) {
                 const auto start = i * samples.size() / entry.peaks.size();
                 const auto end = (i + 1) * samples.size() / entry.peaks.size();
                 float peak = 0.0f;
-                for (auto j = start; j < end; j += std::max<size_t>(1, (end - start) / 128))
+                for (auto j = start; j < end; j += std::max<size_t>(1, (end - start) / 128)) {
                     peak = std::max(peak, std::abs(samples[j]));
+                    if (clip.rightSamples) peak = std::max(peak, std::abs((*clip.rightSamples)[j]));
+                }
                 entry.peaks[i] = std::clamp(peak, 0.0f, 1.0f);
             }
         }
@@ -505,11 +751,40 @@ private:
             g.fillRect(area);
             g.setColour(lane.editable ? p.secondary : p.muted);
             g.drawRect(area);
-            if (clip.samples && !clip.samples->empty()) {
-                const auto& peaks = peaksFor(clip);
+            if (lane.editable) {
+                const int leftHandle = beatX(clip.beat + std::max(0.0, clip.fadeIn)) + 5;
+                const int rightHandle = beatX(clip.beat + clip.beats - std::max(0.0, clip.fadeOut)) - 5;
+                g.setColour(p.accent.withAlpha(0.5f));
+                for (const int hx : {leftHandle, rightHandle}) {
+                    g.fillRect(hx - 4, area.getBottom() - 10, 8, 8);
+                    g.fillRect(hx - 4, area.getBottom() - 20, 8, 8);
+                    g.setColour(p.panel.withAlpha(0.8f));
+                    g.drawHorizontalLine(area.getBottom() - 6, float(hx - 2), float(hx + 2));
+                    g.drawLine(float(hx - 2), float(area.getBottom() - 18), float(hx + 2), float(area.getBottom() - 14));
+                    g.drawLine(float(hx + 2), float(area.getBottom() - 18), float(hx - 2), float(area.getBottom() - 14));
+                    g.setColour(p.accent.withAlpha(0.5f));
+                }
+            }
+            const auto& audible = clip.useAligned && clip.aligned ? *clip.aligned : clip;
+            if (audible.container) {
+                for (const auto& event : clip.events) {
+                    if (!event.samples || event.samples->empty()) continue;
+                    const auto& peaks = peaksFor(event);
+                    const int start = std::max(area.getX(), beatX(clip.beat + event.beat));
+                    const int end = std::min(area.getRight(), beatX(clip.beat + event.beat + event.beats));
+                    for (int column = start; column < end; ++column) {
+                        const auto sample = heaven::align::sourceSecondsAt(event, atX(column) - clip.beat - event.beat) * event.sampleRate;
+                        const auto bin = size_t(std::clamp(sample * double(peaks.size()) / double(event.samples->size()), 0.0, double(peaks.size() - 1)));
+                        const auto half = peaks[bin] * float(area.getHeight() - 5) * 0.5f;
+                        g.drawVerticalLine(column, float(area.getCentreY()) - half, float(area.getCentreY()) + half);
+                    }
+                }
+            }
+            if (audible.samples && !audible.samples->empty()) {
+                const auto& peaks = peaksFor(audible);
                 for (int column = area.getX() + 1; column < area.getRight() - 1; ++column) {
-                    const double sample = heaven::align::sourceSecondsAt(clip, atX(column) - clip.beat) * clip.sampleRate;
-                    const auto bin = size_t(std::clamp(sample * double(peaks.size()) / double(clip.samples->size()),
+                    const double sample = heaven::align::sourceSecondsAt(audible, atX(column) - clip.beat) * audible.sampleRate;
+                    const auto bin = size_t(std::clamp(sample * double(peaks.size()) / double(audible.samples->size()),
                                                        0.0, double(peaks.size() - 1)));
                     const float half = peaks[bin] * float(area.getHeight() - 5) * 0.5f;
                     const float y = float(area.getCentreY());
@@ -517,10 +792,12 @@ private:
                 }
             }
         }
-        if (selection && selection->lane == lane.id && selection->last >= firstBeat
-            && selection->first <= firstBeat + visibleBeats) {
-            const int x = beatX(std::max(firstBeat, selection->first));
-            const int right = beatX(std::min(firstBeat + visibleBeats, selection->last));
+        const auto* shownSelection = selection && selection->lane == lane.id ? &*selection
+            : arrangerSelection && arrangerSelection->lane == lane.id ? &*arrangerSelection : nullptr;
+        if (shownSelection && shownSelection->last >= firstBeat
+            && shownSelection->first <= firstBeat + visibleBeats) {
+            const int x = beatX(std::max(firstBeat, shownSelection->first));
+            const int right = beatX(std::min(firstBeat + visibleBeats, shownSelection->last));
             g.setColour(p.accent.withAlpha(0.35f));
             g.fillRect(x, row.getY(), std::max(1, right - x), row.getHeight());
         }
@@ -531,6 +808,24 @@ private:
                 const int right = beatX(std::min(firstBeat + visibleBeats, end));
                 g.setColour(p.accent.withAlpha(0.35f));
                 g.fillRect(x, row.getY() + 2, std::max(1, right - x), row.getHeight() - 4);
+                const auto* source = laneById(gesture->lane);
+                if (source) {
+                    const auto it = std::find_if(source->clips.begin(), source->clips.end(), [this](const auto& clip) {
+                        return clip.id == gesture->clip;
+                    });
+                    if (it != source->clips.end() && it->samples && !it->samples->empty()) {
+                        const auto& peaks = peaksFor(*it);
+                        g.setColour(p.accent.withAlpha(0.9f));
+                        for (int column = x; column < right; ++column) {
+                            const auto relative = atX(column) - hoverBeat;
+                            const auto sample = heaven::align::sourceSecondsAt(*it, relative) * it->sampleRate;
+                            const auto bin = size_t(std::clamp(sample * double(peaks.size()) / double(it->samples->size()),
+                                                               0.0, double(peaks.size() - 1)));
+                            const auto half = peaks[bin] * float(row.getHeight() - 6) * 0.5f;
+                            g.drawVerticalLine(column, float(row.getCentreY()) - half, float(row.getCentreY()) + half);
+                        }
+                    }
+                }
             }
         }
         g.setColour(p.border);
@@ -539,18 +834,23 @@ private:
 
     ReferenceViewCallbacks actions;
     ReferenceViewSnapshot state;
-    std::optional<Selection> selection;
+    std::optional<Selection> selection, arrangerSelection;
     std::optional<Gesture> gesture;
     std::unordered_map<const std::vector<float>*, WaveCache> waves;
-    std::string hoverLane;
+    std::string hoverLane, seedLane, seedClip, detailLane, detailClip;
     double hoverBeat = 0.0, firstBeat = 0.0, visibleBeats = 16.0;
-    int firstLane = 0;
-    unsigned renderGeneration = 0;
+    double detailFirstBeat = 0.0, detailVisibleBeats = 16.0;
+    int firstLane = 0, tool = 0;
+    unsigned renderGeneration = 0, exportRequest = 0;
+    bool exportArmed = false;
+    juce::File exportFile;
     bool rendering = false;
     juce::Rectangle<int> gridBounds, statusBounds;
     juce::String status;
     juce::TextButton local{"Local"}, shared{"Shared"}, copyLink{"Copy link"}, join{"Join..."}, newGroup{"New group"},
         setReference{"Set as Reference"}, erase{"Delete"}, split{"Split"}, zoomOut{"-"}, zoomIn{"+"}, fit{"Fit"};
+    juce::TextButton pointerTool{"Pointer"}, timeTool{"Time"}, pencilTool{"Pencil"}, sprayTool{"Spray"}, knifeTool{"Knife"}, eraserTool{"Erase"};
+    juce::TextButton alignClipButton{"Align"}, alignedToggle{"Original"};
     RenderButton render;
 };
 

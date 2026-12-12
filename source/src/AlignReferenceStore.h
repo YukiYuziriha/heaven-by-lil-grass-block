@@ -191,12 +191,13 @@ private:
     }
 
     static bool validClip(const ReferenceClip& clip) {
-        return validReferenceClip(clip) && clip.sampleRate >= 8000 && clip.sampleRate <= 384000
-            && clip.samples->size() <= size_t(maxSamples) && clip.sourceWarp.size() <= 20000;
+        return validReferenceClip(clip) && (clip.container || (clip.sampleRate >= 8000 && clip.sampleRate <= 384000
+            && clip.samples && clip.samples->size() <= size_t(maxSamples))) && clip.sourceWarp.size() <= 20000;
     }
 
     template <class StoreAudio>
-    static bool encodeClips(juce::ValueTree& tree, const ReferenceLane& lane, StoreAudio store) {
+    static bool encodeClips(juce::ValueTree& tree, const ReferenceLane& lane, StoreAudio store,
+                            int depth = 0, std::unordered_set<std::string>* sharedWritten = nullptr) {
         std::vector<const ReferenceClip*> clips;
         clips.reserve(lane.size());
         std::unordered_set<std::string> ids;
@@ -209,21 +210,48 @@ private:
             if (clips[i - 1]->beat + clips[i - 1]->beats > clips[i]->beat + 1e-8) return false;
 
         std::unordered_map<const std::vector<float>*, std::string> keys;
-        std::unordered_set<std::string> written;
+        std::unordered_set<std::string> ownWritten;
+        auto& written = sharedWritten ? *sharedWritten : ownWritten;
         for (const auto* entry : clips) {
             const auto& clip = *entry;
-            auto& key = keys[clip.samples.get()];
-            if (key.empty()) key = assetKey(*clip.samples);
-            if (written.insert(key).second && !store(key, *clip.samples)) return false;
-
             juce::ValueTree item("Clip");
             item.setProperty("id", juce::String(clip.id), nullptr);
-            item.setProperty("asset", juce::String(key), nullptr);
+            if (clip.samples) {
+                auto& key = keys[clip.samples.get()];
+                if (key.empty()) key = assetKey(*clip.samples);
+                if (written.insert(key).second && !store(key, *clip.samples)) return false;
+                item.setProperty("asset", juce::String(key), nullptr);
+            }
+            if (clip.rightSamples) {
+                auto& rightKey = keys[clip.rightSamples.get()];
+                if (rightKey.empty()) rightKey = assetKey(*clip.rightSamples);
+                if (written.insert(rightKey).second && !store(rightKey, *clip.rightSamples)) return false;
+                item.setProperty("rightAsset", juce::String(rightKey), nullptr);
+            }
             item.setProperty("beat", clip.beat, nullptr);
             item.setProperty("beats", clip.beats, nullptr);
             item.setProperty("offset", clip.sourceOffset, nullptr);
             item.setProperty("duration", clip.sourceDuration, nullptr);
             item.setProperty("rate", int(clip.sampleRate), nullptr);
+            item.setProperty("container", clip.container, nullptr);
+            item.setProperty("fadeIn", clip.fadeIn, nullptr);
+            item.setProperty("fadeOut", clip.fadeOut, nullptr);
+            item.setProperty("curveIn", clip.curveIn, nullptr);
+            item.setProperty("curveOut", clip.curveOut, nullptr);
+            item.setProperty("muted", clip.muted, nullptr);
+            if (clip.aligned) {
+                if (depth >= 2) return false;
+                juce::ValueTree version("Aligned");
+                version.setProperty("active", clip.useAligned, nullptr);
+                if (!encodeClips(version, {*clip.aligned}, store, depth + 1, &written)) return false;
+                item.appendChild(version, nullptr);
+            }
+            if (!clip.events.empty()) {
+                if (depth != 0 || !clip.container) return false;
+                juce::ValueTree events("Events");
+                if (!encodeClips(events, clip.events, store, depth + 1, &written)) return false;
+                item.appendChild(events, nullptr);
+            }
             for (const auto& [beat, second] : clip.sourceWarp) {
                 juce::ValueTree knot("Warp");
                 knot.setProperty("beat", beat, nullptr);
@@ -236,13 +264,13 @@ private:
     }
 
     template <class LoadAudio>
-    static bool decodeClips(const juce::ValueTree& tree, ReferenceLane& output, LoadAudio load) {
+    static bool decodeClips(const juce::ValueTree& tree, ReferenceLane& output, LoadAudio load, int depth = 0) {
         ReferenceLane next;
         std::unordered_set<std::string> ids;
         for (const auto& item : tree) {
             if (!item.hasType("Clip")) continue;
             const auto key = item["asset"].toString();
-            if (!isAssetKey(key)) return false;
+            if (item.hasProperty("asset") && !isAssetKey(key)) return false;
             ReferenceClip clip;
             clip.id = item["id"].toString().toStdString();
             clip.beat = double(item["beat"]);
@@ -250,9 +278,32 @@ private:
             clip.sourceOffset = double(item["offset"]);
             clip.sourceDuration = double(item["duration"]);
             clip.sampleRate = unsigned(int(item["rate"]));
-            clip.samples = load(key);
-            if (item.getNumChildren() > 20000) return false;
+            if (item.hasProperty("asset")) clip.samples = load(key);
+            if (item.hasProperty("rightAsset")) {
+                const auto rightKey = item["rightAsset"].toString();
+                if (!isAssetKey(rightKey) || !(clip.rightSamples = load(rightKey))) return false;
+            }
+            clip.container = bool(item.getProperty("container", false));
+            clip.fadeIn = double(item.getProperty("fadeIn", -1.0));
+            clip.fadeOut = double(item.getProperty("fadeOut", -1.0));
+            clip.curveIn = double(item.getProperty("curveIn", 0.0));
+            clip.curveOut = double(item.getProperty("curveOut", 0.0));
+            clip.muted = bool(item.getProperty("muted", false));
+            if (item.getNumChildren() > 20001) return false;
             for (const auto& knot : item) {
+                if (knot.hasType("Aligned")) {
+                    ReferenceLane version;
+                    if (depth >= 2 || clip.aligned || !decodeClips(knot, version, load, depth + 1)
+                        || version.size() != 1 || version.front().aligned) return false;
+                    clip.aligned = std::make_shared<ReferenceClip>(std::move(version.front()));
+                    clip.useAligned = bool(knot.getProperty("active", false));
+                    continue;
+                }
+                if (knot.hasType("Events")) {
+                    if (depth != 0 || !clip.container || !clip.events.empty()
+                        || !decodeClips(knot, clip.events, load, depth + 1)) return false;
+                    continue;
+                }
                 if (!knot.hasType("Warp") || !knot.hasProperty("beat") || !knot.hasProperty("second")) return false;
                 clip.sourceWarp.emplace_back(double(knot["beat"]), double(knot["second"]));
             }
@@ -361,8 +412,14 @@ private:
         for (const auto& manifest : dir.findChildFiles(juce::File::findFiles, false, "*.xml")) {
             const auto tree = loadManifest(manifest);
             if (!tree.isValid()) return; // A damaged manifest may still reference its PCM.
-            for (const auto& clip : tree)
-                if (clip.hasType("Clip")) used.insert(clip["asset"].toString().toStdString());
+            std::function<void(const juce::ValueTree&)> collect = [&](const juce::ValueTree& node) {
+                if (node.hasType("Clip")) {
+                    if (node.hasProperty("asset")) used.insert(node["asset"].toString().toStdString());
+                    if (node.hasProperty("rightAsset")) used.insert(node["rightAsset"].toString().toStdString());
+                }
+                for (const auto& child : node) collect(child);
+            };
+            collect(tree);
         }
         for (const auto& asset : dir.findChildFiles(juce::File::findFiles, false, "*.pcm")) {
             const auto key = asset.getFileNameWithoutExtension();

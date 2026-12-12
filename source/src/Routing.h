@@ -139,6 +139,8 @@ inline Graph defaultGraph(bool legacyChorale = true, bool withSidechainBlend = f
     g.nodes.push_back(mix);
     if (legacyChorale) g.nodes.push_back(fx);
     g.nodes.push_back({13, NodeType::output});
+    g.nodes.push_back({16, NodeType::output});
+    g.nodes.push_back({17, NodeType::output});
     for (int i = 0; i < 8; ++i) g.links.push_back({std::uint32_t(i + 2), 11, 1});
     if (withSidechainBlend) {
         g.nodes.push_back({sidechainNodeId, NodeType::sidechain});
@@ -394,12 +396,17 @@ public:
                 }
             }
 
-            if (step.node.type == NodeType::output) plan->output = i;
+            if (step.node.type == NodeType::output) {
+                const int bus = step.node.id == 16 ? 1 : step.node.id == 17 ? 2 : 0;
+                plan->outputs[size_t(bus)] = i;
+                if (bus == 0) plan->output = i;
+                plan->outputDelays[size_t(bus)].data.resize(size_t(reserve - latency.paths[index]));
+            }
         }
 
-        plan->steps[plan->output].connected = true;
+        for (const int output : plan->outputs) if (output >= 0) plan->steps[output].connected = true;
 
-        for (int index = plan->output; index >= 0; --index) {
+        for (int index = plan->count - 1; index >= 0; --index) {
             auto& step = plan->steps[index];
             if (!step.connected) continue;
             if (step.wetResult >= 0) plan->steps[step.wetResult].connected = true;
@@ -416,7 +423,6 @@ public:
                 plan->steps[step.inputs[wire]].connected = true;
         }
 
-        plan->outputDelay.data.resize(size_t(reserve - latency.output));
         plan->revision = grainRevision.fetch_add(1, std::memory_order_acq_rel) + 1;
         delete pending.exchange(plan.release(), std::memory_order_acq_rel);
         // Do not accumulate expired machine identities after repeated editing.
@@ -452,7 +458,7 @@ public:
         size_t used = 0;
         const auto resetPlan = [&](Plan* plan) {
             if (!plan) return;
-            plan->outputDelay.reset();
+            for (auto& delay : plan->outputDelays) delay.reset();
             for (int i = 0; i < plan->count; ++i) {
                 plan->steps[i].mixInitialized = false;
                 plan->steps[i].glitchStamp = 0;
@@ -508,9 +514,10 @@ public:
         return unit(automation ? blendTarget : active->steps[active->sidechainVoiceStep].node.mix, 0) > 0;
     }
 
+    const std::array<StereoSample, 2>& auxiliaryOutputs() const noexcept { return auxiliary; }
     StereoSample process(const RoutingSources& sources, const RoutingControls& controls, bool begin = true) noexcept {
         if (begin) beginSpan();
-        if (!active) return {};
+        if (!active) { auxiliary = {}; return {}; }
         if (tailSamplesUntilUpdate == 0) {
             updateTail(*active, controls);
             tailSamplesUntilUpdate = 2048;
@@ -793,7 +800,11 @@ private:
             const auto& step = active->steps[i];
             if (step.connected && !step.node.wetOwner) processStep(i, renderTopLevelFx);
         }
-        auto out = active->outputDelay.process(values[active->output][0].audio);
+        for (size_t bus = 1; bus < active->outputs.size(); ++bus) {
+            const int output = active->outputs[bus];
+            auxiliary[bus - 1] = output >= 0 ? active->outputDelays[bus].process(values[size_t(output)][0].audio) : StereoSample{};
+        }
+        auto out = active->outputDelays[0].process(values[active->output][0].audio);
         // A short output-offset ramp removes the splice discontinuity without
         // rendering the old graph (which would double-clock shared machines).
         // This is de-clicking, not an old/new spectral crossfade.
@@ -1243,8 +1254,9 @@ private:
     }
 
 
+    std::array<StereoSample, 2> auxiliary{};
     struct Plan {
-        SignalDelay outputDelay;
+        std::array<SignalDelay, 3> outputDelays;
         uint64_t revision = 0;
         unsigned routedVoices = 0x10000u;
         std::array<Step, maxNodes> steps;
@@ -1254,6 +1266,7 @@ private:
         std::array<std::array<RoutedValue<1>, 3>, maxNodes> compactValues{};
         std::array<double, regionCount> boundaries{};
         int regions = 1, count = 0, output = 0;
+        std::array<int, 3> outputs{-1, -1, -1};
         std::array<double, maxNodes> pathTails{};
         int sidechainVoiceStep = -1;
         bool hasCrossover = false;
@@ -1338,7 +1351,9 @@ private:
             plan.pathTails[i] = upstream + localTail;
             if (step.wetResult >= 0) plan.pathTails[i] += plan.pathTails[step.wetResult];
         }
-        reportedTail.store(plan.pathTails[plan.output], std::memory_order_release);
+        double longestTail = 0;
+        for (int output : plan.outputs) if (output >= 0) longestTail = std::max(longestTail, plan.pathTails[output]);
+        reportedTail.store(longestTail, std::memory_order_release);
     }
     void updateRegions(const RoutingControls& controls) noexcept {
         if (!active->hasCrossover) return;
@@ -1380,7 +1395,8 @@ private:
         WetPockets pockets;
         std::array<int, maxNodes> ownedCount{}, lastOwned{}, resultOwner{};
         resultOwner.fill(-1);
-        int outputs = 0, effects = 0;
+        int effects = 0;
+        std::array<bool, 3> outputBuses{};
         for (int i = 0; i < int(g.nodes.size()); ++i) {
             const auto& n = g.nodes[i];
             if (!n.id || find(g, n.id) != i) return {false, "node IDs must be nonzero and unique"};
@@ -1442,7 +1458,12 @@ private:
                 }
                 ++effects; break;
             }
-            case NodeType::output: ++outputs; break;
+            case NodeType::output: {
+                const int bus = n.id == 16 ? 1 : n.id == 17 ? 2 : 0;
+                if (outputBuses[size_t(bus)]) return {false, "duplicate output bus"};
+                outputBuses[size_t(bus)] = true;
+                break;
+            }
             case NodeType::wetInput: case NodeType::wetOutput:
                 if (!n.wetOwner) return {false, "Wet In and Wet Out require a pocket owner"};
                 break;
@@ -1482,7 +1503,7 @@ private:
             resultOwner[pockets.result[i]] = i;
             ++degree[i];
         }
-        if (effects > maxEffects || outputs != 1) return {false, "require one Output and at most 16 effects"};
+        if (effects > maxEffects || !outputBuses[0]) return {false, "require one main Output and at most 16 effects"};
         for (const auto& l : g.links) {
             const int s = find(g, l.source), d = find(g, l.destination);
             if (s < 0 || d < 0 || s == d) return {false, "invalid link endpoint"};
@@ -1549,7 +1570,7 @@ private:
             latency.local[i] = effectLatency(node) + (wetResult >= 0 ? latency.paths[wetResult] : 0);
             path += latency.local[i];
             latency.maximum = std::max(latency.maximum, path);
-            if (node.type == NodeType::output) latency.output = path;
+            if (node.type == NodeType::output) latency.output = std::max(latency.output, path);
         }
         return latency;
     }

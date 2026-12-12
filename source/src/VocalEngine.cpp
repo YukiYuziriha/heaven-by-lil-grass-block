@@ -870,6 +870,19 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
             }
         }
 
+        // Recorded voices replace the generated source at the routing graph input.
+        // Match the vocal engine's algorithmic delay before graph processing.
+        if (alignAssigned && !targets.bypass) {
+            const double beat = alignBeat + double(offset + i - latencySamples) * alignBeatStep;
+            for (size_t slot = 0; slot < sources.voices.size(); ++slot) {
+                if (!(alignAssigned & (1u << slot))) continue;
+                const auto recorded = alignPlayback && alignPlaying ? alignPlayback->sample(slot, beat)
+                                                                    : std::array<float, 2>{};
+                sources.voices[slot] = {recorded[0], recorded[1]};
+                sources.activity[slot] = 1.0f;
+            }
+        }
+
         // The routing mask includes both main and independent taps, so wait
         // conservatively for all requested voices before bringing up the main wet pin.
         mainDoubleWaking = waitingForVoice && mixTarget > 0.0f;
@@ -910,6 +923,12 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
                 wetLeft = float(std::clamp(double(wetLeft) * trim, -limit, limit));
                 wetRight = float(std::clamp(double(wetRight) * trim, -limit, limit));
             }
+        }
+        const auto& aux = routing.auxiliaryOutputs();
+        const float auxGain = outputGain * globalMix * (1.0f - controls.bypass);
+        for (size_t bus = 0; bus < aux.size(); ++bus) {
+            if (extraOutputs[bus * 2]) extraOutputs[bus * 2][offset + i] = aux[bus].left * auxGain;
+            if (extraOutputs[bus * 2 + 1]) extraOutputs[bus * 2 + 1][offset + i] = aux[bus].right * auxGain;
         }
         // Whole-plugin bypass remains untouched, independent of saved global Mix.
         const float finalLeft = controls.bypass == 1.0f ? finalDry[0]

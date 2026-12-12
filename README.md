@@ -8,6 +8,12 @@ HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn
 
 [Download the latest release](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/latest) · [Included FX](#included-fx) · [Routing](#routing-in-neon) · [Install](#download--install) · [First patch](#first-patch)
 
+## Align and separate vocal outputs
+
+Drop a mono or stereo audio file onto a voice in Align. Voice 1 is the initial reference. Click a lane header to choose another reference. Double-click a clip to edit its audio events in the lower pane. Choose **Align** to match the selected clip or event to the reference, then use **Original / Aligned** to switch takes. Alt-drag from the body of a clip outside the editor to export the chosen version as WAV. Alt-dragging an edge stretches the clip.
+
+In Routing, connect your lead, voice, mix or FX nodes to **Main Out**, **Out 2** or **Out 3**. The host sees **Stack Out**, **Out 2** and **Out 3**. In Bitwig, open the device's multi-out chain controls, then choose the desired chain in another track's audio input or in an Audio Receiver.
+
 ## Included FX
 
 ### Tune · new in 1.18.0
