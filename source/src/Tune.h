@@ -2,6 +2,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 namespace heaven {
 
@@ -36,13 +39,16 @@ public:
 
     float detectedPitch() const noexcept { return note < 0 ? 0.f : lastPitch; }
     float ratio() const noexcept { return 1.f + speed; }
+    bool detectsNextSample() const noexcept { return untilUpdate <= 1; }
 
     std::array<float, 2> processStereo(float left, float right, const TuneSettings& settings) noexcept {
         audio[pos & mask] = {left, right};
         const float input = .5f * (left + right);
         sum += input;
         if (++count == stride) {
-            history[++last & 255] = sum / stride;
+            const unsigned index = ++last & 255;
+            history[index] = history[index + 256] = sum / stride;
+            silent = sum == 0 ? std::min(silent + 1, 175) : 0;
             sum = 0;
             count = 0;
         }
@@ -84,7 +90,9 @@ public:
 private:
     static constexpr unsigned mask = 8191;
     std::array<std::array<float, 2>, mask+1> audio{};
-    std::array<float, 256> history{};
+    // Mirrored ring keeps every candidate window contiguous across wraparound.
+    std::array<float, 512> history{};
+    int silent = 175;
     unsigned pos = 0, last = 0;
     int rate = 48000, stride = 8, count = 0, hop = 120, untilUpdate = 0;
     int splice = 96, fadeSize = 96, held = 0;
@@ -112,14 +120,33 @@ private:
         // Normalized squared difference on a decimated copy.
         float cost[100]{};
         int best = 0;
-        for (int lag = 5; lag < 96; ++lag) {
+        const float* newest = history.data() + 256 + (last & 255);
+        for (int lag = 5; silent < 175 && lag < 96; ++lag) {
+#if defined(_M_X64) || defined(__SSE2__)
+            // Four adjacent lags in parallel, preserving the scalar addition
+            // order within each lag and the original early-exit decision.
+            if ((lag & 3) == 1) {
+                auto diff = _mm_setzero_ps(), energy = _mm_setzero_ps();
+                for (int i = 0; i < 80; ++i) {
+                    const auto a = _mm_set1_ps(newest[-i]);
+                    const auto b = _mm_loadu_ps(newest - i - lag - 3);
+                    const auto d = _mm_sub_ps(a, b);
+                    diff = _mm_add_ps(diff, _mm_mul_ps(d, d));
+                    energy = _mm_add_ps(energy, _mm_add_ps(_mm_mul_ps(a, a), _mm_mul_ps(b, b)));
+                }
+                const auto eps = _mm_set1_ps(1.e-7f);
+                const auto c = _mm_div_ps(_mm_add_ps(diff, eps), _mm_add_ps(energy, eps));
+                _mm_storeu_ps(cost + lag, _mm_shuffle_ps(c, c, _MM_SHUFFLE(0, 1, 2, 3)));
+            }
+#else
             float diff = 0, energy = 0;
             for (int i = 0; i < 80; ++i) {
-                float a = history[(last-i)&255], b = history[(last-i-lag)&255];
+                float a = newest[-i], b = newest[-i-lag];
                 diff += (a-b)*(a-b);
                 energy += a*a+b*b;
             }
             cost[lag] = (diff+1.e-7f)/(energy+1.e-7f);
+#endif
             int k = lag-1;
             if (k >= 6 && cost[k] < cost[k-1] && cost[k] <= cost[lag]
                 && cost[k] < (best ? .65f*cost[best] : .32f)) {
