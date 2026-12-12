@@ -3,7 +3,7 @@
 This is an experimental mono renderer. HEAVEN's rack and packaged plug-ins
 are unchanged. The independent C++ engine uses a decimated normalized
 difference detector, a chromatic target with relaxing hysteresis, smoothed
-resampling speed, cubic interpolation and period-length splices. It assumes
+resampling speed, cubic interpolation and period-length splices. By default it uses
 A440, one singer, full correction and no formant preservation.
 
 ## Run
@@ -38,7 +38,7 @@ pwsh -NoProfile -File tools/Invoke-HalfCpu.ps1 cmd.exe /c tools\tune\build.cmd c
 pwsh -NoProfile -File tools/Invoke-HalfCpu.ps1 python tools/tune/compare.py "C:\Program Files\Common Files\VST3\Siren.vst3\Contents\x86_64-win\Siren.vst3" 7 10 11 12 13
 ```
 
-## Results on December 12, 2026
+## Initial results at 2a3b6d6
 
 Siren 1.1.9 Classic, Mix lookahead, chromatic, Auto Reference off, default
 20-cent hold. First six seconds per take with 500 ms separators. Development
@@ -83,7 +83,7 @@ buffering. Its first unflushed call returned 380, 1889 and 76 fewer samples
 in Track, Mix and Live respectively at 48 kHz. Verify in Bitwig before
 drawing conclusions about monitoring latency or callback deadlines.
 
-## What informed the implementation
+## What informed the initial implementation
 
 Targeted local decompilation suggested a median comparison with a six
 semitone threshold and octave folding. Type recovery warnings and unknown
@@ -94,6 +94,58 @@ flat step around A3 supported exponential Classic correction. A rising
 55 cents with 20-cent hold. The relaxing margin is our approximation.
 Natural behaved differently and is outside this comparison.
 
-Next isolate hard transitions over 50 cents, check consonants and splice
-timing, then compare new singers and run blinded listening before rack
-integration. Keep future evaluation singers separate from this now-open set.
+## Classic controls and transition update
+
+Use the renderer options below with any mono WAV. Controls are exposed in
+the offline tool only. Retune is still the third positional argument in ms.
+
+```powershell
+pwsh -NoProfile -File tools/Invoke-HalfCpu.ps1 python tools/tune/render.py dry.wav lead.wav 20 --key D --scale minor --amount 90 --flex 25 --humanize 50
+pwsh -NoProfile -File tools/Invoke-HalfCpu.ps1 python tools/tune/render.py dry.wav push.wav 0 --impact 80 --tail 55
+```
+
+- Key accepts C through B with sharps. Scale accepts chromatic, major,
+  minor and harmonic-minor. The DSP can also take a 12-bit pitch mask.
+- Amount (0–100%) scales correction in semitones. Transpose (±12 semitones)
+  acts independently on voiced audio. Reference sets A4 from 400 to 480 Hz.
+- Hold (0–45 cents) resists note switching. Flex (0–100%) leaves more of the
+  pitch movement near note boundaries. Humanize (0–100%) increases the
+  Retune time on sustained notes and has no effect at 0 ms.
+- Impact (0–200 cents) pushes past the new target in the direction of a note
+  change. Tail (3–200 ms) is its exponential time constant. These are original
+  controls. Impact defaults to zero. Amount, Flex and Retune also affect the
+  added motion. They do not model a specific Siren preset.
+
+Targeted decompilation and inspection of vector instructions indicated a
+pitch history and semitone-domain correction. Some routines were only
+partially recovered. The implementation uses measured behavior. A low-level
+stereo noise probe on a 36-cent sharp A3 indicated two read positions one
+period apart, a wrap near 24 samples of advance at 48 kHz, and roughly
+linear weights over 96 samples. Tune now uses that asymmetric travel, a
+2 ms splice shortened for large shifts and a one-hop speed ramp.
+The absolute phase, onset decisions and unvoiced behavior still differ.
+
+Run check_controls.py with the same Siren module path as compare.py.
+It checks steady offsets, Flex, D minor, C major, reference tuning, transpose,
+Humanize at 40 ms, a 100 ms chromatic slide and accent decay. These synthetic
+tests sample the parameter ranges. Natural mode, formants, tracking controls
+and generated vibrato remain outside this renderer.
+
+Run transients.py with the Siren module path followed by one or more local
+Tune DLL paths. Against the 2a3b6d6 build, on the two five-take sets above,
+the relative errors at hard tune changed as follows. Lower is closer.
+
+| Measure | Tracks 1,2,4,5,6 | Tracks 7,10,11,12,13 |
+|---|---:|---:|
+|20 ms window magnitude spectrum|0.155 → 0.149|0.126 → 0.107|
+|Positive spectral flux|0.417 → 0.407|0.333 → 0.285|
+|Energy above 4 kHz|0.048 → 0.040|0.123 → 0.066|
+|Waveform residual|1.333 → 1.310|1.145 → 1.092|
+
+Both sets have now been used for development. These are descriptive
+measurements and cannot establish perceptual equivalence.
+
+On the second set, Tune median pitch differences at 0, 20 and 400 ms
+fell to 1.83, 2.38 and 1.83 cents. At 0 ms the 95th percentile was 54.79
+cents and 5.39% of frames exceeded 50 cents. Typical offline processing
+cost was about 2.7 ms per audio second with the same 10 ms nominal delay.

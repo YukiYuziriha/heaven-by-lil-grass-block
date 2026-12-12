@@ -5,19 +5,32 @@
 
 namespace heaven {
 
-// Monophonic, chromatic, fixed A440. One instance per independent take.
+struct TuneSettings {
+    float retuneMs = 0, holdCents = 20;
+    float amount = 100, flex = 0, humanize = 0; // percent
+    float referenceHz = 440, transpose = 0;
+    unsigned notes = 0xfff; // absolute pitch classes, bit 0 = C
+    float impact = 0, tailMs = 30; // extra cents on note changes, decay time
+};
+
+// Monophonic. One instance per independent take.
 class Tune {
 public:
     void prepare(int sampleRate) {
         *this = Tune{};
         rate = sampleRate;
         stride = std::max(1, rate / 6000);
-        hop = rate / 400;
+        hop = std::max(1, int(std::round(rate / 400.f)));
+        splice = rate / 500;
     }
 
     int latency() const { return rate * 10 / 1000; }
 
     float process(float input, float milliseconds, float holdCents = 20) {
+        return process(input, TuneSettings{milliseconds, holdCents});
+    }
+
+    float process(float input, const TuneSettings& settings) {
         audio[pos & mask] = input;
         sum += input;
         if (++count == stride) {
@@ -26,28 +39,33 @@ public:
             count = 0;
         }
         if (--untilUpdate <= 0) {
-            detect(holdCents);
+            detect(settings);
+            step = (target - ramp) / hop;
             untilUpdate = hop;
         }
-        milliseconds = std::clamp(milliseconds, 0.f, 400.f);
+        float milliseconds = std::clamp(settings.retuneMs, 0.f, 400.f) * relax;
         if (milliseconds != previous) {
             previous = milliseconds;
             alpha = milliseconds <= 0 ? 1 : -std::expm1(-1000.f / (rate * milliseconds));
         }
-        speed += alpha * (target - speed);
-        // Keep the tap centred by splicing one period at a time.
+        ramp += step;
+        speed += alpha * (ramp - speed);
+        // Keep one period of travel with a small advance at the wrap point.
+        // Shorten the splice when large shifts consume a cycle in under 2 ms.
         offset -= speed;
+        const float advance = rate * .0005f;
         if (!fade && note < 0 && std::abs(offset) > .01f) {
             jump = offset;
-            fade = hop;
-        } else if (!fade && std::abs(offset) > period * .5f) {
+            fade = fadeSize = splice;
+        } else if (!fade && ((speed > 0 && offset < -advance) ||
+                             (speed < 0 && offset > period - advance))) {
             jump = std::copysign(period, offset);
-            fade = hop;
+            fade = fadeSize = std::min(splice, int(.75f * period / std::max(.01f, std::abs(speed))));
         }
         float y = read(offset);
         if (fade) {
-            float t = 1.f - float(fade) / hop;
-            y += t * t * (3 - 2 * t) * (read(offset - jump) - y);
+            float t = 1.f - float(fade) / fadeSize;
+            y += t * (read(offset - jump) - y);
             if (!--fade) offset -= jump;
         }
         ++pos;
@@ -60,9 +78,13 @@ private:
     std::array<float, 256> history{};
     unsigned pos = 0, last = 0;
     int rate = 48000, stride = 8, count = 0, hop = 120, untilUpdate = 0;
+    int splice = 96, fadeSize = 96, held = 0;
+    float relax = 1, accent = 0;
     int crossing = 0;
+    float lastPitch = 0, motion = 0, variation = 0;
     int note = -1, fade = 0;
     float sum = 0, offset = 0, jump = 0, period = 200;
+    float ramp = 0, step = 0;
     float target = 0, speed = 0, alpha = 1, previous = -1;
 
     float read(float extra) const {
@@ -74,7 +96,7 @@ private:
         return b + .5f*t*(c-a+t*(2*a-5*b+4*c-d+t*(3*(b-c)+d-a)));
     }
 
-    void detect(float hold) {
+    void detect(const TuneSettings& s) {
         // Normalized squared difference on a decimated copy.
         float cost[100]{};
         int best = 0;
@@ -97,22 +119,58 @@ private:
             note = -1;
             crossing = 0;
             target = 0;
-            speed = 0;
+            speed = ramp = accent = 0;
+            lastPitch = motion = variation = 0;
+            held = 0;
+            relax = 1;
             return;
         }
         float l = cost[best-1], m = cost[best], r = cost[best+1];
         period = stride * (best + .5f*(l-r)/std::max(1.e-9f, l+r-2*m));
-        float pitch = 69 + 12*std::log2(rate/(440.f*period));
-        // Brief crossings get more hysteresis than sustained slides.
-        float distance = std::abs(note-pitch);
-        crossing = distance > .5f ? std::min(6, crossing+1) : 0;
-        float margin = std::clamp(hold, 0.f, 45.f) * .01f;
-        margin += (std::min(.05f, margin) - margin) * (crossing / 6.f);
-        if (distance > .5f + margin) {
-            note = int(std::round(pitch));
-            crossing = 0;
+        float pitch = 69 + 12*std::log2(rate/(std::clamp(s.referenceHz, 400.f, 480.f)*period));
+        unsigned allowed = s.notes & 0xfff;
+        if (!allowed) allowed = 0xfff;
+        auto enabled = [allowed](int n) { return (allowed & (1u << (n % 12))) != 0; };
+        int nearest = int(std::round(pitch));
+        if (!enabled(nearest)) {
+            int low = nearest, high = nearest;
+            while (!enabled(--low)) {}
+            while (!enabled(++high)) {}
+            nearest = pitch-low < high-pitch ? low : high;
         }
-        target = std::exp2((note-pitch)/12.f) - 1;
+
+        // Distance past the midpoint between the current and proposed notes.
+        float beyond = .5f * (std::abs(note-pitch) - std::abs(nearest-pitch));
+        crossing = beyond > 0 ? std::min(6, crossing+1) : 0;
+        float margin = std::clamp(s.holdCents, 0.f, 45.f) * .01f;
+        margin += (std::min(.05f, margin) - margin) * (crossing / 6.f);
+        // Keep the requested margin through a deliberate, steady glide.
+        float delta = lastPitch ? pitch-lastPitch : 0;
+        lastPitch = pitch;
+        motion += .25f*(delta-motion);
+        variation += .25f*(std::abs(delta-motion)-variation);
+        if (variation < .01f && std::abs(motion) > .009f)
+            margin = std::abs(motion) > .085f ? 0.f : std::clamp(s.holdCents, 0.f, 45.f)*.01f;
+        if (note < 0 || !enabled(note) || beyond > margin) {
+            if (note >= 0)
+                accent = std::copysign(std::clamp(s.impact, 0.f, 200.f)*.01f, float(nearest-note));
+            note = nearest;
+            crossing = held = 0;
+        }
+        held = std::min(rate, held+hop);
+        float sustain = std::clamp((float(held)/rate - .12f)/.2f, 0.f, 1.f);
+        relax = 1 + 3*sustain*std::clamp(s.humanize, 0.f, 100.f)*.01f;
+
+        float error = note-pitch;
+        float strength = std::clamp(s.amount, 0.f, 100.f)*.01f;
+        if (s.flex > 0) {
+            float edge = .55f - .0045f*std::min(s.flex, 100.f);
+            strength *= std::clamp(.5f + (edge-std::abs(error))*10, 0.f, 1.f);
+        }
+        float shift = (error+accent)*strength + std::clamp(s.transpose, -12.f, 12.f);
+        target = std::exp2(shift/12.f) - 1;
+        if (accent != 0)
+            accent *= std::exp(-1000.f*hop/(rate*std::clamp(s.tailMs, 3.f, 200.f)));
     }
 };
 

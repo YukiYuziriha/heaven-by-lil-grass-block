@@ -40,6 +40,16 @@ int main() {
         }
         engine.prepare(rate);
         for (i=0; i<rate; ++i) assert(engine.process(0, 0)==0);
+        heaven::TuneSettings settings;
+        settings.impact = 200;
+        settings.tailMs = 200;
+        for (i=0; i<rate*2; ++i) {
+            settings.transpose = (i/2048)%2 ? 12.f : -12.f;
+            settings.notes = 1u << ((i/4096)%12);
+            float x = float(.5*std::sin(6.283185307179586*820*i/rate));
+            float y = engine.process(x, settings);
+            assert(std::isfinite(y) && std::abs(y)<.75f);
+        }
         std::printf("%d Hz OK\n", rate);
     }
 }
