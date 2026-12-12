@@ -43,8 +43,8 @@ inline Graph graph(NodeType type) {
 inline void parameterContract() {
     auto processor = std::make_unique<Processor>();
     auto& p = *processor;
-    require(p.getParameters().size() == 4079 && parameterIds.size() == 4079 && creativeParameterStart == 1007
-        && legacyCreativeParameterCount == 48 && creativeParameterCount == 68
+    require(p.getParameters().size() == 4259 && parameterIds.size() == 4259 && creativeParameterStart == 1007
+        && legacyCreativeParameterCount == 48 && creativeParameterCount == 80
         && utilityParameterStart == 1772 && legacyUtilityParameterCount == 21,
             "Incorrect host count or appended parameter layout");
     std::unordered_set<std::string> unique;
@@ -65,7 +65,8 @@ inline void parameterContract() {
             const auto index = f < 48 ? 1007 + (slot - 1) * 48 + f
                 : f < 51 ? 1727 + (slot - 1) * 3 + f - 48
                 : f < 62 ? 2087 + (slot - 1) * 11 + f - 51
-                         : 2357 + (slot - 1) * 6 + f - 62;
+                         : f < 68 ? 2357 + (slot - 1) * 6 + f - 62
+                : 4079 + (slot - 1) * 12 + f - 68;
             require(creativeParameterIndex(slot, f) == index, "Creative host index changed");
             require(creativeParameterId(slot, f) == parameterIds[index], "Creative helper offset");
         }

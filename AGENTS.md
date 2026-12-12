@@ -1,5 +1,14 @@
 # Vocal Stack development guidelines
 
+## Context budget
+
+- The user requests subagents for independent parts of substantial tasks.
+  When delegation is available and permitted, give each agent a narrow scope,
+  avoid duplicate investigations, and ask for concise findings and file paths.
+- Use targeted searches and small excerpts. Redirect long builds and test runs
+  to ignored logs and read only failures and summaries. Keep progress updates
+  brief and avoid pasting logs, generated files, or repeated context into chat.
+
 ## Product and design
 
 - Build a useful audio tool, not a feature demo. Favor controls and metering a

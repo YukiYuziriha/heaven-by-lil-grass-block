@@ -42,6 +42,57 @@ void writeSnapshot(juce::Component& component, const juce::File& directory, cons
     stream->setPosition(0); stream->truncate();
     expect(juce::PNGImageFormat().writeImageToStream(image, *stream), "write rack screenshot PNG");
 }
+void tuneSnapshots(const juce::File& output) {
+    auto owner = std::make_unique<Processor>();
+    juce::String error;
+    auto graph = mainBusFx::add(defaultGraph(false), NodeType::tune);
+    expect(graph.changed && owner->setRoutingGraph(graph.graph, error), "install Tune graph");
+    using P = CreativeParameter;
+    const auto id = [](P p) { return creativeParameterId(1, size_t(p)); };
+    MainBusFxRackPanel rack(*owner);
+    rack.setSize(904, 550); rack.sync();
+    auto* body = selectRackNode(rack, 100);
+    expect(find(*body, id(P::tuneRetune)), "Tune tab binds Retune");
+    CreativeEffectPanel panel(*owner, 1, CreativeKind::tune);
+    const auto click = [&](const juce::String& name) {
+        const auto visit = [&](auto&& recurse, juce::Component& root) -> bool {
+            if (auto* b = dynamic_cast<juce::TextButton*>(&root))
+                if (b->getButtonText() == name && b->onClick) { b->onClick(); return true; }
+            for (auto* child : root.getChildren()) if (recurse(recurse, *child)) return true;
+            return false;
+        };
+        expect(visit(visit, panel), "Tune button present");
+    };
+    const auto value = [&](P p) { return owner->parameters.getRawParameterValue(id(p))->load(); };
+    click("Smooth"); expect(value(P::tuneRetune) == 65, "Smooth sets retune");
+    click("Hard"); expect(value(P::tuneRetune) == 0, "Hard sets retune");
+    click("Push"); expect(value(P::tuneImpact) == 80, "Push adds accent");
+    click("C#"); expect(value(P::tuneScale) == 4 && value(P::tuneMask) == 4093, "custom scale gesture");
+    juce::MemoryBlock state; owner->getStateInformation(state);
+    click("Hard"); click("C#");
+    owner->setStateInformation(state.getData(), int(state.getSize()));
+    expect(value(P::tuneImpact) == 80 && value(P::tuneMask) == 4093, "Tune session recall");
+    for (int skin = 0; skin < 4; ++skin) {
+        owner->setSkin(skin); panel.getProperties().set(vocalstackThemeProperty, skin);
+        panel.setNeon(skin == 1);
+        for (int width : {300, 880}) {
+            panel.setInspectorLayout(width < 400);
+            panel.setSize(width, width < 400 ? 920 : 500);
+            click(width < 400 ? "Pitch History" : "Accent Shape");
+            std::vector<juce::Rectangle<int>> occupied;
+            for (size_t p = size_t(P::tuneRetune); p < size_t(P::tuneMask); ++p) {
+                auto* control = find(panel, id(P(p)));
+                expect(control && !control->getBounds().isEmpty(), "Tune parameter has layout");
+                auto bounds = panel.getLocalArea(control, control->getLocalBounds());
+                expect(panel.getLocalBounds().contains(bounds), "Tune control fits its viewport");
+                for (auto previous : occupied)
+                    expect(!bounds.intersects(previous), "Tune controls do not overlap");
+                occupied.push_back(bounds);
+            }
+            writeSnapshot(panel, output, "Tune-" + juce::String(skin) + "-" + juce::String(width));
+        }
+    }
+}
 void pump() {
 #if JUCE_WINDOWS
     const auto until = juce::Time::getMillisecondCounter() + 40;
@@ -1828,6 +1879,11 @@ int main(int argc, char** argv) {
     try {
         guiTestDisplay::enumerate();
         std::cout << "Rack PNGs use offscreen component rendering, not a physical framebuffer capture\n";
+        if (argc == 3 && juce::String(argv[1]) == "--tune") {
+            auto out = juce::File::getCurrentWorkingDirectory().getChildFile(argv[2]);
+            expect(out.createDirectory().wasOk(), "create Tune screenshot directory");
+            tuneSnapshots(out); return 0;
+        }
         if (argc == 2 && juce::String(argv[1]) == "--geometry") { stackRackGeometry(); return 0; }
         const bool multibandPhase = argc > 1 && juce::String(argv[1]) == "--multiband-phase-screenshots";
         const bool filterMotion = argc > 1 && juce::String(argv[1]) == "--filter-motion-screenshots";

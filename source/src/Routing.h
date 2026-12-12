@@ -10,6 +10,7 @@
 #include "LegacyMultiband.h"
 #include "FxMonitor.h"
 #include "CreativeEffects.h"
+#include "TuneEffect.h"
 #include "VocalGlitch.h"
 #include "UtilityFilters.h"
 #include "SpectralMorph.h"
@@ -32,7 +33,7 @@ namespace vocalstack {
 // an effect ID, type or wet owner creates fresh state. FX
 // with an internal Mix also restart when switching between native Mix and a
 // separately rendered wet endpoint.
-enum class NodeType : std::uint8_t { lead = 0, voice = 1, chorale = 2, sum = 3, mix = 4, output = 5, waveshaper = 6, equalizer = 7, crossover = 8, delay = 9, reverb = 10, compressor = 11, bitcrusher = 12, granular = 13, gain = 14, stereo = 15, gate = 16, xpFilter = 17, synthFilter = 18, splitter = 19, convolution = 20, saturator = 21, sidechain = 22, spectralMorph = 23, vocalGlitch = 24, sidechainBlend = 25, wetInput = 26, wetOutput = 27, spatialEq = 28, autoLevel = 29 };
+enum class NodeType : std::uint8_t { lead = 0, voice = 1, chorale = 2, sum = 3, mix = 4, output = 5, waveshaper = 6, equalizer = 7, crossover = 8, delay = 9, reverb = 10, compressor = 11, bitcrusher = 12, granular = 13, gain = 14, stereo = 15, gate = 16, xpFilter = 17, synthFilter = 18, splitter = 19, convolution = 20, saturator = 21, sidechain = 22, spectralMorph = 23, vocalGlitch = 24, sidechainBlend = 25, wetInput = 26, wetOutput = 27, spatialEq = 28, autoLevel = 29, tune = 30 };
 inline constexpr std::uint32_t sidechainNodeId = 14;
 inline constexpr std::uint32_t sidechainBlendNodeId = 15;
 
@@ -54,17 +55,19 @@ inline constexpr EffectInputDeclaration routingInput(NodeType type, int pin) noe
                                  : EffectInputDeclaration{"MAIN", false};
 }
 // Mandatory whole-sample DSP delay only, not creative timing or filter phase.
-inline constexpr int routingDeclaredLatency(NodeType type) noexcept {
+inline constexpr int routingDeclaredLatency(NodeType type, double sr = 48000) noexcept {
+    if (type == NodeType::tune) return int(sr) / 100;
     static_assert(SpatialEq::latencySamples == 0);
     return type == NodeType::spectralMorph ? SpectralMorph::latencySamples : 0;
 }
 inline constexpr bool isCreativeEffect(NodeType type) noexcept {
     return (type >= NodeType::delay && type <= NodeType::granular)
-        || type == NodeType::convolution || type == NodeType::saturator || type == NodeType::vocalGlitch;
+        || type == NodeType::convolution || type == NodeType::saturator || type == NodeType::vocalGlitch || type == NodeType::tune;
 }
 inline constexpr CreativeKind creativeKind(NodeType type) noexcept {
     if (type == NodeType::convolution) return CreativeKind::convolution;
     if (type == NodeType::saturator) return CreativeKind::saturator;
+    if (type == NodeType::tune) return CreativeKind::tune;
     if (type == NodeType::vocalGlitch) return CreativeKind::vocalGlitch;
     return static_cast<CreativeKind>(int(type) - int(NodeType::delay));
 }
@@ -90,7 +93,7 @@ struct RoutingNode {
     NodeType type = NodeType::lead;
     int voiceSlot = 0; // zero-based, stable 0..7
     bool enabled = true; // effect bypass; crossover bypass routes full-band to port zero
-    float mix = isUtilityEffect(type) ? 1.0f : type == NodeType::sidechainBlend ? 0.0f : 0.25f, motion = 0.35f;
+    float mix = isUtilityEffect(type) || type == NodeType::tune ? 1.0f : type == NodeType::sidechainBlend ? 0.0f : 0.25f, motion = 0.35f;
     bool mainControls = false; // Mix: main Mix; Chorale: legacy Chorale controls
     float referencePower = 1.0f; // legacy Sum only; main Mix wet pin has a 2-voice budget
     int latencySamples = 0; // nonzero is unsupported, rejected rather than misaligned
@@ -107,9 +110,9 @@ struct RoutingNode {
     int crossoverSlope = 0;
     bool crossoverLinearPhase = false;
 };
-inline constexpr int routingDeclaredLatency(const RoutingNode& node) noexcept {
+inline constexpr int routingDeclaredLatency(const RoutingNode& node, double sr = 48000) noexcept {
     if (node.type == NodeType::crossover && node.crossoverLinearPhase) return Multiband::latencySamples;
-    return routingDeclaredLatency(node.type);
+    return routingDeclaredLatency(node.type, sr);
 }
 inline constexpr bool routingUsesInput(const RoutingNode& node, int pin) noexcept {
     return node.enabled || !routingInput(node.type, pin).auxiliary;
@@ -301,7 +304,7 @@ public:
     // user-authored latencySamples remains unsupported; known module latency
     // is compiled from effect declarations and cannot be overridden by state.
     static constexpr int integerLatencySamples = Waveshaper::latencySamples;
-    static constexpr int maximumLatencySamples = SpectralMorph::latencySamples + (maxEffects - 1) * Multiband::latencySamples;
+    static constexpr int maximumLatencySamples = SpectralMorph::latencySamples + (maxEffects - 1) * 3840; // 10 ms at 384 kHz
     int additionalLatencySamples() const noexcept { return reserve; }
     // Legacy finite graph allowance, NOT a cap on creative tails (Freeze can
     // report infinity). IIR allowances do not truncate audio.
@@ -344,7 +347,7 @@ public:
         auto result = orderGraph(g, order, &pockets);
         if (!result) return result;
         if (!(rate > 0)) return {false, "prepare must precede requestGraph"};
-        const auto latency = measureLatency(g, order, pockets, false);
+        const auto latency = measureLatency(g, order, pockets, false, false, rate);
         if (latency.output > reserve) return {false, "Routing exceeds the prepared latency reserve"};
         collectRetired();
         auto plan = std::make_unique<Plan>();
@@ -357,7 +360,7 @@ public:
             auto& step = plan->steps[i];
             const int index = order[i];
             step.node = g.nodes[index];
-            const int declared = routingDeclaredLatency(step.node);
+            const int declared = routingDeclaredLatency(step.node, rate);
             const int arrival = latency.paths[index] - latency.local[index];
             const int wetResult = pockets.result[index];
             if (wetResult >= 0) {
@@ -377,7 +380,7 @@ public:
                     && g.nodes[source].type == NodeType::sidechain)
                     step.sidechainVoiceWire = wire;
             }
-            if (isEffect(step.node.type) && (declared == 0 || preparedLatency(step.node) != 0)) {
+            if (isEffect(step.node.type) && (declared == 0 || preparedLatency(step.node, rate) != 0)) {
                 auto& weak = machines[step.node.id];
                 step.fx = weak.lock();
                 const bool splitsWet = wetResult >= 0 && usesInternalWetMix(step.node.type);
@@ -425,7 +428,7 @@ public:
             // A true latency bypass stops the timeline. Start fresh on the
             // next activation rather than replaying pre-bypass FFT/delay data.
             if (!machine || index < 0 || g.nodes[size_t(index)].type != machine->type
-                || (routingDeclaredLatency(machine->type) != 0 && preparedLatency(g.nodes[size_t(index)]) == 0))
+                || (routingDeclaredLatency(machine->type) != 0 && preparedLatency(g.nodes[size_t(index)], rate) == 0))
                 it = machines.erase(it);
             else ++it;
         }
@@ -717,7 +720,7 @@ private:
             case NodeType::chorale: case NodeType::waveshaper: case NodeType::equalizer: case NodeType::spatialEq:
             case NodeType::delay: case NodeType::reverb: case NodeType::compressor:
             case NodeType::bitcrusher: case NodeType::granular: case NodeType::convolution:
-            case NodeType::saturator: case NodeType::vocalGlitch: case NodeType::spectralMorph:
+            case NodeType::saturator: case NodeType::tune: case NodeType::vocalGlitch: case NodeType::spectralMorph:
             case NodeType::gain: case NodeType::stereo: case NodeType::gate:
             case NodeType::xpFilter: case NodeType::synthFilter: case NodeType::autoLevel: {
                 value = input(0); // Only MAIN contributes audible provenance.
@@ -861,6 +864,11 @@ private:
                     legacyCrossover = std::make_unique<LegacyMultiband>(); legacyCrossover->prepare(sr);
                 }
                 break;
+            case NodeType::tune:
+                tune = std::make_unique<TuneEffect>();
+                tune->prepare(int(sr));
+                alignedDry.data.resize(size_t(routingDeclaredLatency(type, sr)));
+                break;
             case NodeType::vocalGlitch: glitch = std::make_unique<VocalGlitch>(); glitch->prepare(sr); break;
             case NodeType::spectralMorph:
                 spectral = std::make_unique<SpectralMorph>(); spectral->prepare(sr);
@@ -879,6 +887,7 @@ private:
             if (crossover) crossover->reset();
             if (legacyCrossover) legacyCrossover->reset();
             if (spectral) { spectral->reset(); alignedDry.reset(); spectralMix = 0; }
+            if (tune) { tune->reset(); alignedDry.reset(); }
             if (glitch) glitch->reset();
             if (spatialEq) spatialEq->reset();
         }
@@ -896,6 +905,7 @@ private:
         std::unique_ptr<LegacyMultiband> legacyCrossover;
         CreativeEffect creative;
         UtilityEffect utility;
+        std::unique_ptr<TuneEffect> tune;
         std::unique_ptr<SpectralMorph> spectral;
         SignalDelay alignedDry;
         float spectralMix = 0, spectralMixStep = 0;
@@ -1066,6 +1076,15 @@ private:
             frame.mix = fx.enabled ? machine.spectralMix : 0.f;
             return frame;
         }
+        case NodeType::tune: {
+            const auto clean = finiteDry();
+            frame.dry = machine.alignedDry.process(clean);
+            const auto wet = machine.tune->process(clean.left, clean.right, fx.creative);
+            frame.wet = {wet[0], wet[1]};
+            frame.mix = updateWetMix(step, fx.enabled ? unit(fx.mix, 1.f) : 0.f, true);
+            frame.hasWet = true;
+            return frame;
+        }
         case NodeType::vocalGlitch: {
             using P = CreativeParameter;
             auto& glitch = *machine.glitch;
@@ -1153,7 +1172,7 @@ private:
         // time-domain storage as diffuse, even at a partially dry Mix.
         const auto profile = step.wetResult >= 0 || type == NodeType::chorale || type == NodeType::delay
             || type == NodeType::reverb || type == NodeType::convolution || type == NodeType::granular
-            || type == NodeType::vocalGlitch || type == NodeType::spectralMorph || type == NodeType::spatialEq
+            || type == NodeType::tune || type == NodeType::vocalGlitch || type == NodeType::spectralMorph || type == NodeType::spatialEq
             || type == NodeType::xpFilter || type == NodeType::synthFilter ? Profile::diffuse
             : type == NodeType::compressor || type == NodeType::gate ? Profile::dynamics : Profile::ordinary;
         const float gain = match.process(in.left, in.right, out.left, out.right,
@@ -1197,13 +1216,14 @@ private:
         const int slot = fxMonitor ? routingFxSlot(step.node.id) : -1;
         if (slot < 0) return out;
         const bool showDynamics = fx.enabled && controls.monitorWetEnabled;
-        if (isCreativeEffect(type) && type != NodeType::vocalGlitch)
+        if (isCreativeEffect(type) && type != NodeType::vocalGlitch && type != NodeType::tune)
             fxMonitor->setGainReduction(size_t(slot), showDynamics ? step.fx->creative.gainReductionDb() : 0.f);
         if (isUtilityEffect(type))
             fxMonitor->setGainReduction(size_t(slot), showDynamics && fx.mix > 0 ? step.fx->utility.gainReductionDb() : 0.f);
         if (fxMonitor->capturing(size_t(slot))) {
-            const bool wetMeter = (type == NodeType::reverb || type == NodeType::convolution
-                || type == NodeType::saturator || type == NodeType::compressor) && showDynamics && fx.mix > 0;
+            const auto* tune = type == NodeType::tune && step.fx && showDynamics ? step.fx->tune.get() : nullptr;
+            const bool wetMeter = tune || ((type == NodeType::reverb || type == NodeType::convolution
+                || type == NodeType::saturator || type == NodeType::compressor) && showDynamics && fx.mix > 0);
             UtilityDynamicsSnapshot dynamics{};
             if (type == NodeType::gate) {
                 dynamics = step.fx->utility.dynamicsSnapshot();
@@ -1216,7 +1236,8 @@ private:
                 showDynamics && (type == NodeType::compressor || type == NodeType::gate), dynamics,
                 type == NodeType::gate || type == NodeType::autoLevel,
                 type == NodeType::bitcrusher && showDynamics && fx.mix > 0
-                    ? std::optional<float>(step.fx->creative.crusherHeldLeft()) : std::nullopt, autoLevel);
+                    ? std::optional<float>(step.fx->creative.crusherHeldLeft()) : std::nullopt, autoLevel,
+                tune ? tune->pitch() : 0.f, tune ? tune->ratio() : 1.f);
         }
         return out;
     }
@@ -1404,7 +1425,7 @@ private:
             }
             case NodeType::delay: case NodeType::reverb: case NodeType::compressor:
             case NodeType::bitcrusher: case NodeType::granular:
-            case NodeType::convolution: case NodeType::saturator: case NodeType::vocalGlitch:
+            case NodeType::convolution: case NodeType::saturator: case NodeType::tune: case NodeType::vocalGlitch:
                 for (size_t p = 0; p < creativeParameterCount; ++p) {
                     const auto& d = creativeParameters[p]; const float x = n.creative.values[p];
                     if (!std::isfinite(x) || x < d.min || x > d.max) return {false, "invalid creative effect controls"};
@@ -1499,8 +1520,8 @@ private:
         if (compiledPockets) *compiledPockets = pockets;
         return {true, {}};
     }
-    static int preparedLatency(const RoutingNode& node) noexcept {
-        return node.enabled || node.type == NodeType::crossover ? routingDeclaredLatency(node) : 0;
+    static int preparedLatency(const RoutingNode& node, double sr) noexcept {
+        return node.enabled || node.type == NodeType::crossover ? routingDeclaredLatency(node, sr) : 0;
     }
 
     struct LatencyPaths {
@@ -1510,11 +1531,11 @@ private:
     // Structural validation still budgets every declared machine and every
     // cable, irrespective of live bypass and whether a branch reaches Output.
     static LatencyPaths measureLatency(const Graph& g, const std::array<int, maxNodes>& order,
-                                       const WetPockets& pockets, bool structural, bool spectralOnly = false) {
+                                       const WetPockets& pockets, bool structural, bool spectralOnly = false, double sr = 48000) {
         LatencyPaths latency;
-        const auto effectLatency = [structural, spectralOnly](const RoutingNode& node) {
+        const auto effectLatency = [structural, spectralOnly, sr](const RoutingNode& node) {
             if (spectralOnly && node.type != NodeType::spectralMorph) return 0;
-            return structural ? routingDeclaredLatency(node) : preparedLatency(node);
+            return structural ? routingDeclaredLatency(node, sr) : preparedLatency(node, sr);
         };
         for (size_t step = 0; step < g.nodes.size(); ++step) {
             const int i = order[step];
@@ -1539,10 +1560,10 @@ public:
     // silence and live automation do not change a prepared plan's latency.
     // The path into Wet Out adds latency even if its owner is locally bypassed.
     // Invalid graphs return an out-of-budget sentinel.
-    static int graphLatency(const Graph& g) {
+    static int graphLatency(const Graph& g, double sr = 48000) {
         std::array<int, maxNodes> order{};
         WetPockets pockets;
-        return orderGraph(g, order, &pockets) ? measureLatency(g, order, pockets, false).output
+        return orderGraph(g, order, &pockets) ? measureLatency(g, order, pockets, false, false, sr).output
                                              : maximumLatencySamples + 1;
     }
 private:

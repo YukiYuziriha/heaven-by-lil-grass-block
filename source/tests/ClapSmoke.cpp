@@ -187,7 +187,7 @@ void checkHostControls(const clap_plugin_factory_t& factory) {
         "Leveler Active", "Doubler Active", "Formant Active", "Bypass", "Output"
     };
     const auto& params = instance.get<clap_plugin_params_t>(CLAP_EXT_PARAMS);
-    expect(params.count(instance.plugin) == 4079, "Expected 4064 existing controls and 15 appended Multiband slope controls");
+    expect(params.count(instance.plugin) == 4259, "Expected 4079 existing controls and 180 appended Tune controls");
     for (uint32_t i = 0; i < params.count(instance.plugin); ++i) {
         clap_param_info_t info{};
         expect(params.get_info(instance.plugin, i, &info), "Host parameter metadata missing");
@@ -236,7 +236,15 @@ void checkHostControls(const clap_plugin_factory_t& factory) {
                 + std::string(fields[offset % fields.size()]);
             expect(expected == info.name, ("Auto Level append order mismatch: " + expected).c_str());
         }
-        if (i >= 4064) {
+        if (i >= 4079) {
+            constexpr std::array<std::string_view, 12> fields{"Retune", "Amount", "Flex", "Humanize",
+                "Note Hold", "Transpose", "Impact", "Tail", "A4", "Key", "Scale", "Custom notes"};
+            const auto offset = i - 4079;
+            const auto expected = "FX " + std::to_string(1 + offset / fields.size()) + " Tune "
+                + std::string(fields[offset % fields.size()]);
+            expect(expected == info.name, ("Tune append order mismatch: " + expected).c_str());
+        }
+        if (i >= 4064 && i < 4079) {
             const auto expected = "FX " + std::to_string(1 + i - 4064) + " Multiband Transition";
             char text[32]{};
             expect(expected == info.name && info.default_value == info.min_value
@@ -281,7 +289,7 @@ void checkHostControls(const clap_plugin_factory_t& factory) {
            "Output remote controls are mapped incorrectly");
     for (size_t i = 2; i < CLAP_REMOTE_CONTROLS_COUNT; ++i)
         expect(page.param_ids[i] == CLAP_INVALID_ID, "An unused Output remote slot is not empty");
-    std::cout << "4079 automatable parameters and two remote pages verified; original indices unchanged\n";
+    std::cout << "4259 automatable parameters and two remote pages verified; original indices unchanged\n";
 }
 
 void checkState(const clap_plugin_factory_t& factory) {

@@ -26,6 +26,74 @@ void expectUnchanged(const rack::Edit& edit, const Graph& original, const char* 
     expect(!edit.changed && !edit.error.empty() && sameLinks(edit.graph, original)
         && edit.graph.nodes.size() == original.nodes.size(), message);
 }
+void testTuneLatency() {
+    expect(rack::add(defaultGraph(), NodeType::tune).changed, "Tune inserts on Stack");
+    expect(tuneMask(2, 2, 0) == 0x6b5, "D minor includes Bb");
+    for (int rate : {44100, 48000, 88200, 96000, 176400, 192000}) {
+        for (bool parallel : {true, false}) {
+            Graph graph;
+            graph.nodes = {{1, NodeType::lead}, {13, NodeType::output}};
+            for (uint32_t id = 100; id < 105; ++id) {
+                graph.nodes.push_back({id, NodeType::tune});
+                graph.links.push_back({parallel || id == 100 ? 1u : id-1, id, 0, 0});
+                if (parallel || id == 104) graph.links.push_back({id,13,0,0});
+            }
+            const int delay = rate/100 * (parallel ? 1 : 5);
+            expect(RoutingExecutor::graphLatency(graph, rate) == delay, "Tune latency follows longest path");
+            RoutingExecutor executor;
+            executor.prepare(rate, delay);
+            expect(bool(executor.requestGraph(graph)), "five Tune instances compile");
+            RoutingControls controls; controls.fxAutomation = true;
+            // Repeating impulses can be detected as a note. Keep the wet pitch at unity for timing.
+            for (auto& fx : controls.fxSettings) {
+                fx.mix = 1.f;
+                fx.creative[CreativeParameter::tuneAmount] = 0.f;
+            }
+            for (int i = 0; i <= 3*delay+10; ++i) {
+                RoutingSources src;
+                if (i % (delay+3) == 0) src.lead = {.5f, -.25f};
+                if (i == delay+3) for (auto& fx : controls.fxSettings) fx.mix = 0.f;
+                if (i == 2*(delay+3)) for (auto& fx : controls.fxSettings) fx.enabled = false;
+                const auto out = executor.process(src, controls);
+                const float expected = i%(delay+3) == delay ? .5f : 0.f;
+                if (std::abs(out.left-expected) >= 1e-5f) std::cerr << rate << " parallel=" << parallel << " sample=" << i << " got=" << out.left << " expected=" << expected << "\n";
+                expect(std::abs(out.left-expected) < 1e-5f && std::abs(out.right+.5f*expected) < 1e-5f,
+                       "Tune aligns wet, dry and live bypass in stereo");
+            }
+        }
+    }
+}
+void testTuneWetPitch() {
+    constexpr int rate = 48000;
+    Graph graph{{{1, NodeType::lead}, {100, NodeType::tune}, {13, NodeType::output}},
+                {{1, 100, 0}, {100, 13, 0}}};
+    RoutingExecutor executor;
+    executor.prepare(rate, rate / 100);
+    expect(bool(executor.requestGraph(graph)), "Tune wet graph compiles");
+    RoutingControls controls;
+    controls.fxAutomation = true;
+    for (int transpose : {0, 2}) {
+        for (auto& fx : controls.fxSettings) {
+            fx.mix = 1.f;
+            fx.creative[CreativeParameter::tuneTranspose] = float(transpose);
+        }
+        // 225 Hz is sharp of A3. Measure the settled audio itself, not the detector.
+        int crossings = 0;
+        float previous = 0.f;
+        for (int i = 0; i < rate; ++i) {
+            const float sample = .2f * std::sin(6.283185307179586 * 225 * i / rate);
+            RoutingSources src;
+            constexpr float balance = .5f; // Keep the delayed history at the same balance across automation.
+            src.lead = {sample, balance * sample};
+            const auto out = executor.process(src, controls);
+            expect(std::abs(out.right - balance * out.left) < 1e-5f, "Tune preserves stereo balance");
+            if (i >= rate / 2 && previous <= 0.f && out.left > 0.f) ++crossings;
+            previous = out.left;
+        }
+        expect(std::abs(2 * crossings - (transpose ? 247 : 220)) <= 3,
+               "Tune corrects a sustained note and follows automated transpose");
+    }
+}
 void testSerialEdits() {
     auto graph = defaultGraph();
     expect(rack::discover(graph).effects == std::vector<uint32_t>{12}, "default main Chorale");
@@ -322,7 +390,7 @@ void testCapacityAndReuse() {
 }
 int main() {
     try {
-        testSerialEdits(); testCustomGraphSafety(); testMorphDonorEdits(); testMorphDefaultDonorSafety();
+        testTuneLatency(); testTuneWetPitch(); testSerialEdits(); testCustomGraphSafety(); testMorphDonorEdits(); testMorphDefaultDonorSafety();
         testMultibandEdits(); testRoutingWiredMultiband(); testDormantMid(); testMultibandUnity();
                 testMultibandLinkCapacity(); testCapacityAndReuse();
     }

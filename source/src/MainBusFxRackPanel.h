@@ -702,9 +702,9 @@ private:
         sync();
     }
     void timerCallback() override { sync(); }
-    inline static constexpr std::array<NodeType, 20> types{NodeType::chorale, NodeType::waveshaper,
+    inline static constexpr std::array<NodeType, 21> types{NodeType::chorale, NodeType::waveshaper,
         NodeType::bitcrusher, NodeType::compressor, NodeType::delay, NodeType::reverb, NodeType::convolution, NodeType::granular, NodeType::vocalGlitch,
-        NodeType::equalizer, NodeType::spatialEq, NodeType::gain, NodeType::stereo, NodeType::gate, NodeType::autoLevel, NodeType::xpFilter, NodeType::synthFilter, NodeType::saturator, NodeType::spectralMorph, NodeType::crossover};
+        NodeType::equalizer, NodeType::spatialEq, NodeType::gain, NodeType::stereo, NodeType::gate, NodeType::autoLevel, NodeType::xpFilter, NodeType::synthFilter, NodeType::saturator, NodeType::spectralMorph, NodeType::crossover, NodeType::tune};
 
     modulationui::PanelStyle panelStyle;
     FluidBackground background;

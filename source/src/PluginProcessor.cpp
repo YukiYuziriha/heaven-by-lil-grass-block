@@ -355,7 +355,7 @@ State::ParameterLayout Processor::makeParameters() {
         layout.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{stereoMonoParameterId(slot), 1},
             "FX " + juce::String(int(slot)) + " Mono Audition", false));
     for (size_t slot = 1; slot < 16; ++slot)
-        for (size_t p = preGlitchCreativeParameterCount; p < creativeParameterCount; ++p) {
+        for (size_t p = preGlitchCreativeParameterCount; p < preTuneCreativeParameterCount; ++p) {
             const auto& d = creativeParameters[p];
             const auto id = creativeParameterId(slot, p);
             const auto name = "FX " + juce::String(int(slot)) + " " + d.label;
@@ -415,6 +415,18 @@ State::ParameterLayout Processor::makeParameters() {
     for (size_t slot = 1; slot < 16; ++slot)
         layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{crossoverSlopeParameterId(slot), 5},
             "FX " + juce::String(int(slot)) + " Multiband Transition", juce::StringArray{"Wide", "Medium", "Narrow"}, 0));
+    for (size_t slot = 1; slot < 16; ++slot)
+        for (size_t p = preTuneCreativeParameterCount; p < creativeParameterCount; ++p) {
+            const auto& d = creativeParameters[p];
+            const auto name = "FX " + juce::String(int(slot)) + " Tune " + d.label;
+            const auto id = creativeParameterId(slot, p);
+            if (p == size_t(CreativeParameter::tuneKey) || p == size_t(CreativeParameter::tuneScale)) {
+                const auto names = p == size_t(CreativeParameter::tuneKey)
+                    ? juce::StringArray{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"}
+                    : juce::StringArray{"Chromatic","Major","Minor","Harmonic minor","Custom"};
+                layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{id, 6}, name, names, 0));
+            } else appendDescriptor(id, name, d, 6);
+        }
     return layout;
 }
 
@@ -1328,7 +1340,12 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake) {
                     if (isUtilityEffect(node.type) && node.type != NodeType::autoLevel && processorRouting::fxSlot(node.id) == int(slot))
                         initial = node.utility.values[field];
             }
-            if (i >= crossoverSlopeParameterStart) {
+            if (i >= tuneParameterStart) {
+                const auto offset = i - tuneParameterStart;
+                for (const auto& node : active.nodes)
+                    if (node.type == NodeType::tune && routingFxSlot(node.id) == int(1 + offset / tuneParameterCount))
+                        initial = node.creative.values[preTuneCreativeParameterCount + offset % tuneParameterCount];
+            } else if (i >= crossoverSlopeParameterStart) {
                 const auto slot = 1 + i - crossoverSlopeParameterStart;
                 for (const auto& node : active.nodes)
                     if (node.type == NodeType::crossover && routingFxSlot(node.id) == int(slot))
@@ -1608,7 +1625,7 @@ Graph Processor::processingGraph(Graph graph, const Graph* previous) const {
 
 Processor::ProcessingRequirements Processor::processingRequirements(const Graph& graph) const {
     ProcessingRequirements result;
-    result.rackLatency = RoutingExecutor::graphLatency(graph);
+    result.rackLatency = RoutingExecutor::graphLatency(graph, processingSampleRate);
     bool leadConnected = false, sidechainVoiceConnected = false;
     std::array<unsigned, RoutingExecutor::maxNodes> visited{};
     const auto visit = [&](auto&& walk, size_t index, bool mainWet) -> void {
@@ -1687,7 +1704,7 @@ RoutingValidation Processor::applyProcessingGraph(const Graph& graph, const Proc
             const auto source = node.type == NodeType::lead || node.type == NodeType::voice
                 || node.type == NodeType::sidechain;
             const int samples = source ? engine.vocalLatency()
-                : node.enabled || node.type == NodeType::crossover ? routingDeclaredLatency(node) : 0;
+                : node.enabled || node.type == NodeType::crossover ? routingDeclaredLatency(node, processingSampleRate) : 0;
             activeLatencyReadout.nodes[i] = {node.id, node.type, samples};
         }
         std::array<NodeType, 16> types{};
@@ -2190,13 +2207,16 @@ bool Processor::setModulationState(const ModulationState& state, juce::String& e
         for (size_t i = 0; i < plan.modulatorCount; ++i) if (plan.modulators[i].id == a.modulatorId) source = i;
         for (size_t i = 0; i < parameterIds.size(); ++i) if (a.targetParameterId == parameterIds[i]) target = i;
         if (source == plan.modulatorCount || target == parameterIds.size()) return fail("Unknown modulation source or parameter ID");
-        if (target >= crossoverSlopeParameterStart) return fail("Multiband transition width is host automation only, not a modulation target");
-        if (target >= fxVolumeMatchParameterStart) return fail("Match switches are host automation only, not modulation targets");
-        if (target >= spatialEqParameterStart) return fail("3D EQ controls are host automation only, not modulation targets");
-        if (target >= sidechainBlendParameterIndex) return fail("Sidechain controls are host automation only, not modulation targets");
-        if (target >= vocalGlitchParameterStart) return fail("Vocal Glitch controls are host automation only, not modulation targets");
-        if (target >= stereoMonoParameterStart) return fail("Mono Audition is host automation only, not a continuous modulation target");
-        if (target >= spectralMorphParameterStart) {
+        if (target >= tuneParameterStart) {
+            if (creativeParameters[preTuneCreativeParameterCount + (target - tuneParameterStart) % tuneParameterCount].discrete)
+                return fail("Discrete Tune controls are host automation only");
+        } else if (target >= crossoverSlopeParameterStart) return fail("Multiband transition width is host automation only, not a modulation target");
+        else if (target >= fxVolumeMatchParameterStart) return fail("Match switches are host automation only, not modulation targets");
+        else if (target >= spatialEqParameterStart) return fail("3D EQ controls are host automation only, not modulation targets");
+        else if (target >= sidechainBlendParameterIndex) return fail("Sidechain controls are host automation only, not modulation targets");
+        else if (target >= vocalGlitchParameterStart) return fail("Vocal Glitch controls are host automation only, not modulation targets");
+        else if (target >= stereoMonoParameterStart) return fail("Mono Audition is host automation only, not a continuous modulation target");
+        else if (target >= spectralMorphParameterStart) {
             const auto field = (target - spectralMorphParameterStart) % spectralMorphParameterCount;
             if (spectralMorphParameters[field].discrete) return fail("Spectral Mode, FFT and Freeze are host automation only, not continuous modulation targets");
         }
@@ -2284,6 +2304,13 @@ void Processor::updateModulationValues() {
 ModulationSnapshot Processor::getModulationSnapshot() const {
     ModulationSnapshot result;
     result.targets.reserve(parameterIds.size());
+    const auto isTarget = [](size_t i) {
+        if (i >= tuneParameterStart)
+            return !creativeParameters[preTuneCreativeParameterCount + (i - tuneParameterStart) % tuneParameterCount].discrete;
+        if (i == 8 || i == 10 || (i >= 86 && i < 94) || i >= stereoMonoParameterStart) return false;
+        return i < spectralMorphParameterStart
+            || !spectralMorphParameters[(i - spectralMorphParameterStart) % spectralMorphParameterCount].discrete;
+    };
     std::array<float, parameterIds.size()> baseRaw{}, effectiveRaw{};
     for (int attempt = 0; attempt < 4; ++attempt) {
         const auto before = modulationSnapshotSequence.load();
@@ -2293,9 +2320,7 @@ ModulationSnapshot Processor::getModulationSnapshot() const {
         result.targets.clear();
         if (!sourcesConsistent) continue;
         for (size_t i = 0; i < values.size(); ++i) {
-            if (i == 8 || i == 10 || (i >= 86 && i < 94)) continue;
-            if (i >= stereoMonoParameterStart) continue;
-            if (i >= spectralMorphParameterStart && spectralMorphParameters[(i - spectralMorphParameterStart) % spectralMorphParameterCount].discrete) continue;
+            if (!isTarget(i)) continue;
             const bool assigned = snapshotTargeted[i].load();
             const float raw = assigned ? snapshotBase[i].load() : values[i]->load(std::memory_order_relaxed);
             baseRaw[i] = raw;
@@ -2305,9 +2330,7 @@ ModulationSnapshot Processor::getModulationSnapshot() const {
         // Finish expensive normalization/String construction only after copying
         // a stable frame; a UI read need not fit those operations between ticks.
         for (size_t i = 0; i < values.size(); ++i) {
-            if (i == 8 || i == 10 || (i >= 86 && i < 94)) continue;
-            if (i >= stereoMonoParameterStart) continue;
-            if (i >= spectralMorphParameterStart && spectralMorphParameters[(i - spectralMorphParameterStart) % spectralMorphParameterCount].discrete) continue;
+            if (!isTarget(i)) continue;
             const float base = rangedParameters[i]->convertTo0to1(baseRaw[i]);
             const float effective = rangedParameters[i]->convertTo0to1(effectiveRaw[i]);
             result.targets.push_back({parameterIds[i], base, effective, effective - base});

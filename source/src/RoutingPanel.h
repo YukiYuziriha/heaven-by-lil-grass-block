@@ -846,7 +846,7 @@ private:
         case NodeType::granular:
         case NodeType::convolution:
         case NodeType::saturator:
-        case NodeType::vocalGlitch:
+        case NodeType::tune: case NodeType::vocalGlitch:
             return CreativeEffectPanel::effectName(creativeKind(n.type)).toUpperCase() + " " + juce::String(routingFxSlot(n.id));
         }
         return {};
@@ -1861,7 +1861,7 @@ private:
             case NodeType::granular:
             case NodeType::convolution:
             case NodeType::saturator:
-            case NodeType::vocalGlitch:
+            case NodeType::tune: case NodeType::vocalGlitch:
             case NodeType::spectralMorph:
             case NodeType::gain:
             case NodeType::stereo:
@@ -2242,6 +2242,7 @@ private:
         {52, NodeType::compressor, "Compressor | stereo dynamics"},
         {53, NodeType::bitcrusher, "Bitcrusher | digital texture"},
         {54, NodeType::granular, "Granular | capture / pitch"},
+        {67, NodeType::tune, "Tune | pitch correction"},
         {58, NodeType::vocalGlitch, "Vocal Glitch | grab / fire"},
         {57, NodeType::spectralMorph, "Spectral Morph | MAIN / DONOR"},
 

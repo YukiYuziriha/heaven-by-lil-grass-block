@@ -31,7 +31,15 @@ public:
     }
 
     float process(float input, const TuneSettings& settings) {
-        audio[pos & mask] = input;
+        return processStereo(input, input, settings)[0];
+    }
+
+    float detectedPitch() const noexcept { return note < 0 ? 0.f : lastPitch; }
+    float ratio() const noexcept { return 1.f + speed; }
+
+    std::array<float, 2> processStereo(float left, float right, const TuneSettings& settings) noexcept {
+        audio[pos & mask] = {left, right};
+        const float input = .5f * (left + right);
         sum += input;
         if (++count == stride) {
             history[++last & 255] = sum / stride;
@@ -62,10 +70,11 @@ public:
             jump = std::copysign(period, offset);
             fade = fadeSize = std::min(splice, int(.75f * period / std::max(.01f, std::abs(speed))));
         }
-        float y = read(offset);
+        auto y = read(offset);
         if (fade) {
             float t = 1.f - float(fade) / fadeSize;
-            y += t * (read(offset - jump) - y);
+            const auto next = read(offset - jump);
+            for (unsigned c = 0; c < 2; ++c) y[c] += t * (next[c] - y[c]);
             if (!--fade) offset -= jump;
         }
         ++pos;
@@ -74,7 +83,7 @@ public:
 
 private:
     static constexpr unsigned mask = 8191;
-    std::array<float, mask+1> audio{};
+    std::array<std::array<float, 2>, mask+1> audio{};
     std::array<float, 256> history{};
     unsigned pos = 0, last = 0;
     int rate = 48000, stride = 8, count = 0, hop = 120, untilUpdate = 0;
@@ -87,13 +96,16 @@ private:
     float ramp = 0, step = 0;
     float target = 0, speed = 0, alpha = 1, previous = -1;
 
-    float read(float extra) const {
-        float delay = latency() + extra;
+    std::array<float, 2> read(float extra) const {
+        float delay = std::clamp(latency() + extra, 2.f, float(mask-2));
         unsigned i = unsigned(delay);
         float t = delay - i;
-        auto at = [&](int j) { return audio[(pos - i - j) & mask]; };
-        const float a = at(-1), b = at(0), c = at(1), d = at(2);
-        return b + .5f*t*(c-a+t*(2*a-5*b+4*c-d+t*(3*(b-c)+d-a)));
+        auto sample = [&](unsigned channel) {
+            auto at = [&](int j) { return audio[(pos - i - j) & mask][channel]; };
+            const float a = at(-1), b = at(0), c = at(1), d = at(2);
+            return b + .5f*t*(c-a+t*(2*a-5*b+4*c-d+t*(3*(b-c)+d-a)));
+        };
+        return {sample(0), sample(1)};
     }
 
     void detect(const TuneSettings& s) {

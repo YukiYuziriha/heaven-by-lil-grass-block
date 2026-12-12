@@ -29,6 +29,7 @@ struct FxMonitorFrame {
     struct HistoryBin {
         float inputMin = 0, inputMax = 0, wetMin = 0, wetMax = 0;
         float inputRms = 0, wetRms = 0;
+        float inputPitch = 0, pitchRatio = 1;
 
     };
     std::array<HistoryBin, historyCount> history{};
@@ -163,7 +164,8 @@ public:
                                   int nodeKind = -1, bool hasGainReduction = false,
                                   UtilityDynamicsSnapshot utilityDynamics = {}, bool hasUtilityDynamics = false,
                                   std::optional<float> crusherHeldLeft = {},
-                                  const std::optional<AutoLevelSnapshot>& autoLevel = std::nullopt) noexcept {
+                                  const std::optional<AutoLevelSnapshot>& autoLevel = std::nullopt,
+                                  float pitch = 0, float ratio = 1) noexcept {
         if (slot >= slotCount) return;
         auto& s = (*slots)[slot];
         if (!s.enabled) return;
@@ -205,6 +207,7 @@ public:
             s.inputPower += (double(inL) * inL + double(inR) * inR) * .5;
             s.wetPower += (double(wetL) * wetL + double(wetR) * wetR) * .5;
             if (++s.partialSamples == historyInterval) {
+                bin.inputPitch = pitch; bin.pitchRatio = ratio;
                 bin.inputRms = float(std::sqrt(s.inputPower / historyInterval));
                 bin.wetRms = float(std::sqrt(s.wetPower / historyInterval));
                 s.staging.history[s.historyPosition] = bin;

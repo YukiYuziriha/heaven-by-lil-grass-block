@@ -190,7 +190,7 @@ public:
             case CreativeKind::bitcrusher: crusher(g, plot, footer, c); break;
             case CreativeKind::convolution: break;
             case CreativeKind::saturator: break;
-            case CreativeKind::vocalGlitch: break; // Compact guide above.
+            case CreativeKind::tune: case CreativeKind::vocalGlitch: break; // Compact guide above.
         }
     }
 private:

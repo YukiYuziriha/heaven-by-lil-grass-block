@@ -169,7 +169,10 @@ inline constexpr size_t preGlitchCreativeParameterCount = size_t(CreativeParamet
 inline constexpr size_t spectralMorphParameterStart = 2252;
 inline constexpr size_t stereoMonoParameterStart = spectralMorphParameterStart + 15 * spectralMorphParameterCount;
 inline constexpr size_t vocalGlitchParameterStart = stereoMonoParameterStart + 15;
-inline constexpr size_t vocalGlitchParameterCount = creativeParameterCount - preGlitchCreativeParameterCount;
+inline constexpr size_t preTuneCreativeParameterCount = size_t(CreativeParameter::tuneRetune);
+inline constexpr size_t tuneParameterStart = 4079;
+inline constexpr size_t tuneParameterCount = creativeParameterCount - preTuneCreativeParameterCount;
+inline constexpr size_t vocalGlitchParameterCount = preTuneCreativeParameterCount - preGlitchCreativeParameterCount;
 static_assert(preGlitchCreativeParameterCount == 62 && vocalGlitchParameterCount == 6);
 static_assert(size_t(CreativeParameter::glitchPattern) == 63 && size_t(CreativeParameter::glitchGrid) == 64
     && size_t(CreativeParameter::glitchLayer) == 65 && size_t(CreativeParameter::glitchAuto) == 66
@@ -177,6 +180,8 @@ static_assert(size_t(CreativeParameter::glitchPattern) == 63 && size_t(CreativeP
 static_assert(newCreativeParameterStart + 15 * (preGlitchCreativeParameterCount - releasedCreativeParameterCount) == spectralMorphParameterStart);
 static_assert(stereoMonoParameterStart == 2342 && vocalGlitchParameterStart == 2357);
 inline constexpr size_t creativeParameterIndex(size_t slot, size_t p) noexcept {
+    if (p >= preTuneCreativeParameterCount)
+        return tuneParameterStart + (slot - 1) * tuneParameterCount + p - preTuneCreativeParameterCount;
     if (p >= preGlitchCreativeParameterCount)
         return vocalGlitchParameterStart + (slot - 1) * vocalGlitchParameterCount + p - preGlitchCreativeParameterCount;
     if (p >= releasedCreativeParameterCount)
@@ -320,7 +325,8 @@ inline const char* crossoverSlopeParameterId(size_t slot) noexcept {
     return slot > 0 && slot < 16 ? crossoverSlopeIdStorage[slot - 1].c_str() : nullptr;
 }
 inline const auto parameterIds = [] {
-    std::array<const char*, crossoverSlopeParameterStart + 15> ids{};
+    static_assert(crossoverSlopeParameterStart + 15 == tuneParameterStart);
+    std::array<const char*, tuneParameterStart + 15 * tuneParameterCount> ids{};
     for (size_t i = 0; i < legacyParameterIds.size(); ++i) ids[i] = legacyParameterIds[i];
     for (size_t i = 0; i < toneParameterIdStorage.size(); ++i)
         ids[legacyParameterIds.size() + i] = toneParameterIdStorage[i].c_str();

@@ -10,6 +10,14 @@ HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn
 
 ## Included FX
 
+### Tune · new in 1.18.0
+
+Add **Tune** to the Stack FX rack or put one on each solo vocal in Routing before combining voices. Stereo channels share one pitch detector. Start with **Hard** for immediate correction, **Smooth** for a gentler pull or **Push** for exaggerated jumps. Tune starts fully wet in C chromatic. Choose a key and scale or tap individual notes to make a custom scale. Changing the key transposes that pattern.
+
+**Retune** ranges from 0 to 400 ms. **Note Hold** sets how far the pitch must cross a note boundary before switching. **Pitch History** shows detected input and the correction applied before Mix. In **Accent Shape**, drag up for more Impact and right for a longer Tail.
+
+Tune adds 10 ms of processing delay per serial stage at standard sample rates. Five parallel instances add 10 ms to the longest path, five in series add 50 ms. Other processing and the audio interface can add delay.
+
 | Category | Effects |
 | --- | --- |
 | Tone & filters | [3D EQ](#3d-eq), EQ8, XP Filter, Synth Filter — all with [Keytrack & Envelope](#keytrack--envelope) |

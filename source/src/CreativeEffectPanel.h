@@ -6,6 +6,7 @@
 #include "ParameterKnob.h"
 #include "ModulationUI.h"
 #include "CreativeEffectVisual.h"
+#include "TuneDisplay.h"
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -247,10 +248,38 @@ public:
         mixRow = groups.back().rows.back().get();
         configureFxMixSlider(mixRow->slider);
         groups.back().heading->setVisible(false);
+        if (kind == CreativeKind::tune) {
+            visual.setVisible(false); overview.setVisible(false);
+            tune = std::make_unique<TuneDisplay>(owner, slot);
+            content.addAndMakeVisible(*tune);
+            tune->onBegin = [this](const auto& id) { if (onBeginEdit) onBeginEdit(id); };
+            tune->onFinish = [this] {
+                if (onValueChanged) onValueChanged();
+                if (onEndEdit) onEndEdit();
+            };
+            const char* names[] = {"Hard", "Smooth", "Push"};
+            for (int i = 0; i < 3; ++i) {
+                auto& b = patches[size_t(i)];
+                b.setButtonText(names[i]);
+                b.onClick = [this, i] { tune->preset(i); };
+                content.addAndMakeVisible(b);
+            }
+            addGroup("");
+            groups.back().heading->setVisible(false);
+            for (size_t i = size_t(CreativeParameter::tuneRetune); i < size_t(CreativeParameter::tuneMask); ++i) {
+                const auto& d = creativeParameters[i];
+                auto id = creativeParameterId(slot, i);
+                juce::StringArray choices;
+                if (auto* cp = dynamic_cast<juce::AudioParameterChoice*>(owner.parameters.getParameter(id)))
+                    choices = cp->choices;
+                addRow(id, CreativeParameter(i) == CreativeParameter::tuneTranspose ? "Shift" : d.label, parameterTip(CreativeParameter(i)), d.unit, false, choices);
+                if (!choices.isEmpty()) groups.back().rows.back()->compactChoiceWidth = 100;
+            }
+        }
         const char* previous = "";
         for (size_t i = 0; i < creativeParameterCount; ++i) {
             const auto& d = creativeParameters[i];
-            if (d.kind != kind) continue;
+            if (tune || d.kind != kind) continue;
             const auto field = static_cast<CreativeParameter>(i);
             const auto* section = groupFor(field);
             if (juce::String(section) != previous) {
@@ -300,6 +329,7 @@ public:
     std::function<void()> onValueChanged;
     static juce::String effectName(CreativeKind k) {
         switch (k) {
+            case CreativeKind::tune: return "Tune";
             case CreativeKind::delay: return "Delay";
             case CreativeKind::reverb: return "Reverb";
             case CreativeKind::compressor: return "Compressor";
@@ -313,6 +343,7 @@ public:
     }
     static juce::String description(CreativeKind k) {
         switch (k) {
+            case CreativeKind::tune: return "Correct a solo vocal to the selected notes.";
             case CreativeKind::delay: return "Stereo repeats with tempo sync, coloured feedback and pitch. Ducking keeps repeats behind the vocal.\nBeats use quarter-note multiples: 0.5 = eighth, 1 = quarter.";
             case CreativeKind::reverb: return "Shape early reflections, tail length and tone in a diffuse stereo space. Ducking keeps the tail behind the vocal.\nFreeze holds the tail; Mix blends dry and wet.";
             case CreativeKind::compressor: return "Stereo-linked compression with a soft knee and filtered level detector.\nMakeup is manual output gain. Mix blends dry and compressed audio for parallel compression.";
@@ -328,6 +359,10 @@ public:
         neon = enabled;
         overview.setColour(juce::Label::textColourId, themePalette(*this, neon).muted);
         visual.setNeon(neon);
+        if (tune) {
+            tune->setNeon(neon);
+            for (auto& b : patches) modulationui::styleButton(b, themePalette(*this, neon));
+        }
         meter.setColour(juce::Label::textColourId, accent());
         if (kind == CreativeKind::vocalGlitch) {
             const auto palette = themePalette(*this, neon);
@@ -368,6 +403,35 @@ public:
         const bool glitch = kind == CreativeKind::vocalGlitch;
         mixRow->setBounds(8, 8, innerWidth, fxui::mixHeight);
         const int top = mixRow->getBottom() + 6;
+        if (tune) {
+            auto& rows = groups[1].rows;
+            const bool wide = innerWidth >= 580;
+            const int left = wide ? innerWidth * 52 / 100 : innerWidth;
+            const int x = wide ? left + 20 : 8;
+            const int room = wide ? innerWidth - left - 12 : innerWidth;
+            const int keyWidth = juce::jmin(110, left/3);
+            rows[9]->setBounds(8, top, keyWidth, 48);
+            rows[10]->setBounds(14+keyWidth, top, left-keyWidth-6, 48);
+            tune->setBounds(8, top+54, left, wide ? juce::jmax(283, getHeight()-top-65) : 236);
+            int y = wide ? top : tune->getBottom()+6;
+            for (int i = 0; i < 3; ++i)
+                patches[size_t(i)].setBounds(x+i*room/3+1, y, room/3-3, 28);
+            y += 32;
+            const auto layout = [&](int start, int count, int cell) {
+                const int step = room/count;
+                const int w = juce::jmin(step, cell);
+                for (int i = 0; i < count; ++i)
+                    rows[size_t(start+i)]->setBounds(x+i*step+(step-w)/2, y, w, w+40);
+                y += w+42;
+            };
+            layout(0, 2, 94);
+            layout(2, 3, 72);
+            if (room >= 280) layout(5, 4, 70);
+            else { layout(5, 2, 72); layout(7, 2, 72); }
+            content.setSize(width, juce::jmax(getHeight(), y+6, tune->getBottom()+8));
+            viewport.setViewPosition(0, scrollAnchor ? scrollAnchor->getY()+scrollOffset : scrollY);
+            return;
+        }
         int visualY = top;
         if (glitch) {
             auto buttons = juce::Rectangle<int>(8, top, juce::jmin(visualWidth, 184), 28);
@@ -575,6 +639,7 @@ private:
             + " " + d.unit + ". Drag to adjust; double-click resets. In Assign mode, drag to set modulation depth.";
     }
     void updateState() {
+        if (tune) { tune->refresh(); return; }
         visual.refresh();
         if (kind == CreativeKind::delay) {
             // Control dependencies must update even when the visual is scrolled
@@ -600,6 +665,7 @@ private:
         // refresh() also resets the schematic clock while viewport-clipped or
         // hidden; resuming must not integrate time spent outside the view.
         if (isShowing()) updateState();
+        else if (tune) tune->refresh();
         else visual.refresh();
     }
     Processor& owner;
@@ -616,6 +682,8 @@ private:
     juce::Label overview, meter, midiMapping;
     juce::TextButton grab{"Grab"}, fire{"Fire"};
     std::vector<Group> groups;
+    std::unique_ptr<TuneDisplay> tune;
+    std::array<juce::TextButton, 3> patches;
     Row* mixRow = nullptr;
     Row* timeRow = nullptr;
     Row* beatsRow = nullptr;
