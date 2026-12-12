@@ -1,0 +1,419 @@
+<!doctype html><meta charset=utf-8><title>Heaven · Align study</title>
+<style>
+*{box-sizing:border-box}body{background:#101116;color:#e5e7ee;font:13px system-ui;margin:4vw auto;max-width:1280px;padding:0 24px;min-width:800px}header,section,footer{display:flex;align-items:center;gap:12px;padding:14px 0}b{letter-spacing:2px}small,footer,span{color:#939cac}button,select,label{font:inherit;background:#262932;color:inherit;border:1px solid #393d49;border-radius:5px;padding:7px 11px;cursor:pointer}button:hover,label:hover{background:#343944}main{display:grid;grid-template-columns:58px 1fr;background:#191c23;border:1px solid #353945;border-radius:9px;overflow:hidden}aside{background:#20232b;padding:6px;border-right:1px solid #383b43}aside button{display:flex;align-items:center;gap:2px;border:0;background:none;color:#939cac;padding:10px 3px;width:100%;margin-bottom:4px;font:11px monospace}svg{width:24px;height:24px}.on{color:#5bf0c4;background:#304640}canvas{width:100%;display:block;touch-action:none}section{border-top:1px solid #3c414c;padding:10px 14px}i{flex:1}strong{color:#60e2be}#msg{color:#d8dfe8}footer{font-size:12px}
+</style>
+<header><b>HEAVEN</b><strong>ALIGN</strong><small>INTERACTION STUDY</small><i></i><span>Guide</span><select id=ref></select><button id=undo>Undo</button><button id=reset>Clear</button><label>＋ Import audio<input type=file accept="audio/*" hidden multiple id=files></label></header>
+<main><aside id=bar></aside><div style="min-width:0"><section><b>ARRANGER</b><span>Drop audio on a lane</span><i></i><span>120 BPM</span><button id=auto class=on title="12 ms crossfades at joins up to 50 ms apart when source audio is available">Auto fades</button><button id=listen>▷ Lane</button><button id=snap class=on>Grid 1/16</button></section>
+<canvas id=arr height=330></canvas><section><b>CLIP</b><strong id=nameplate></strong><i></i><span>Audio events</span><button id=play>▷ Audition clip</button></section><canvas id=detail height=170></canvas></div></main>
+<footer><strong id=tool></strong><span id=msg></span><i></i>Wheel: Ctrl zoom · Alt pan · Shift drag free · Double-click ruler to fit</footer><small id=status>Illustrative waveforms · Import a recording to hear edits. Files stay local. No alignment processing.</small>
+<script>
+const $=id=>document.getElementById(id), A=$('arr'),D=$('detail'),names=['Lead','Double L','Double R','Backing'],colors=['#64d9bd','#9eaaff','#8ebff7','#eea179'],tools=['Pointer','Time','Pencil','Spray Can','Knife','Eraser'],tips=['Edges trim · Alt stretches · Gold − fades · Drag × for curve','Drag a range, then Delete to clear it','Draw an empty clip above or insert a slice of the last audio source below','Drag to loop the selected clip or repeat an audio event','Click to split · Drag to cut at grid intervals','Click to remove an object or drag to clear a range']
+let lanes=names.map(()=>[]),sel,guide=0,mode=0,grid=true,drag,range,stack=[],src=[],last=-1,ctx,nodes=[],uid=0
+const step=.125, left=135, end=o=>o.t+o.d, current=()=>lanes.flat().find(c=>c.id===sel),lane=()=>lanes.findIndex(l=>l.includes(current()))
+for(let i=0;i<4;i++){let d=[6,4.2,4.6,3][i];lanes[i].push({id:++uid,t:[.5,1.5,1.25,4][i],d,name:names[i]+' · demo',events:[{t:0,d,off:0,s:-1-i}]});$('ref').add(new Option('Voice '+(i+1)+' · '+names[i],i))}
+sel=1
+const icons=['M5 2L20 13L13 14L17 21L14 22L10 15L5 20Z','M7 4H17M12 4V20M7 20H17','M4 20L6 14L17 3L21 7L10 18ZM6 14L10 18M14 6L18 10','M7 9H17V21H7ZM9 9V6H15V9M11 6V3H15M6 3H4M6 6H2','M3 4L20 17L21 21L15 20L3 8ZM13 17L16 14','M3 15L14 3L21 10L11 21H9ZM7 11L14 18M9 21H22']
+icons.forEach((p,i)=>{let b=document.createElement('button');b.title=tools[i];b.innerHTML='<svg viewBox="0 0 24 24"><path d="'+p+'" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" fill="'+(i?'none':'currentColor')+'"/></svg>'+(i+1);b.onclick=()=>choose(i);$('bar').append(b)})
+function choose(i){mode=i;[...$('bar').children].forEach((b,j)=>b.classList.toggle('on',j===i));$('tool').textContent=tools[i];$('msg').textContent=tips[i];A.style.cursor=D.style.cursor=['default','text','crosshair','copy','crosshair','cell'][i];if(hover)paint(hover.c)}
+function stop(){nodes.forEach(n=>n.stop());nodes=[]}
+function save(){stop();stack.push(structuredClone({lanes,sel,guide,last}));if(stack.length>60)stack.shift()}
+$('undo').onclick=()=>{if(stack.length){stop();({lanes,sel,guide,last}=stack.pop());range=null;draw()}}
+$('reset').onclick=()=>{save();lanes=names.map(()=>[]);guide=0;sel=null;range=null;draw()}
+$('ref').onchange=e=>{save();guide=+e.target.value;draw();e.target.blur()}
+$('snap').onclick=()=>{$('snap').classList.toggle('on',grid=!grid)}
+let auto=true,hover
+const eps=.000001, duration=v=>src[v.s]?.duration??[6,4.2,4.6,3][-1-v.s]??8
+const speed=e=>e.rate??1
+function stretch(o,side,t){
+ let a=side==='left'?Math.min(t,end(o)-.005):o.t
+ let b=side==='right'?Math.max(t,o.t+.005):end(o)
+ let factor=(b-a)/o.d
+ function scale(v){
+  let r={...v,t:v.t*factor,d:v.d*factor}
+  for(let k of ['fi','fo','before','after'])if(v[k]!=null)r[k]=v[k]*factor
+  if(v.events){r.events=v.events.map(scale);r.hidden=(v.hidden||[]).map(scale)}
+  else r.rate=speed(v)/factor
+  return r
+ }
+ return {...scale(o),t:a}
+}
+function edgeEdit(o,side,p){
+ if(!p.alt)return resize(o,side,p.t)
+ let t=grid&&!p.free?Math.round(p.raw/step)*step:p.raw
+ if(p.c===D){
+  let clip=current(),lo=0,hi=Infinity
+  for(let v of lanes[lane()])if(v!==clip){
+   if(end(v)<=clip.t+eps)lo=Math.max(lo,end(v))
+   if(v.t>=end(clip)-eps)hi=Math.min(hi,v.t)
+  }
+  t=Math.max(lo-clip.t,Math.min(t,hi-clip.t))
+ }else t=Math.max(0,t)
+ return stretch(o,side,t)
+}
+function expandParent(v){
+ let clip=current(),a=Math.min(0,v.t),b=Math.max(clip.d,end(v))
+ if(!a&&b===clip.d)return
+ let hidden=clip.hidden||[]
+ erase(hidden,a,b)
+ for(let e of [...clip.events,...hidden])e.t-=a
+ clip.before=Math.max(0,(clip.before||0)+a)
+ clip.after=Math.max(0,(clip.after||0)+clip.d-b)
+ clip.t+=a;clip.d=b-a;v.t-=a
+}
+function piece(o,a,b){
+ let r={...o,t:a,d:b-a}
+ if(Math.abs(a-o.t)>eps)delete r.fi
+ if(Math.abs(b-end(o))>eps)delete r.fo
+ if(!o.events){r.off=Math.max(0,o.off+(a-o.t)*speed(o));return r}
+ let shift=a-o.t
+ r.before=(o.before||0)+shift;r.after=(o.after||0)+end(o)-b
+ r.events=[];r.hidden=[]
+ for(let v of [...o.events,...(o.hidden||[])]){
+  let x={...v,t:v.t-shift}
+  for(let [lo,hi,arr] of [[x.t,Math.min(end(x),0),r.hidden],[Math.max(0,x.t),Math.min(r.d,end(x)),r.events],[Math.max(r.d,x.t),end(x),r.hidden]])
+   if(hi-lo>eps)arr.push(piece(x,lo,hi))
+ }
+ r.events.sort((a,b)=>a.t-b.t)
+ for(let i=1;i<r.events.length;){
+  let x=r.events[i-1],y=r.events[i]
+  if(x.s===y.s&&Math.abs(end(x)-y.t)<eps&&speed(x)===speed(y)&&Math.abs(x.off+x.d*speed(x)-y.off)<eps&&x.fo==null&&y.fi==null&&(Math.abs(y.t+shift)<eps||Math.abs(y.t+shift-o.d)<eps)){
+   x.d+=y.d;x.fo=y.fo;r.events.splice(i,1)
+  }else i++
+ }
+ return r
+}
+function bounds(o){return o.events?[o.before||0,o.after||0]:[o.off/speed(o),Math.max(0,(duration(o)-o.off)/speed(o)-o.d)]}
+function resize(o,side,t){
+ let [pre,post]=bounds(o),a=o.t,b=end(o)
+ if(side==='left')a=Math.max(0,a-pre,Math.min(b-.0001,t))
+ else b=Math.min(b+post,Math.max(a+.0001,t))
+ return piece(o,a,b)
+}
+function edge(o,right){
+ if(!o.events)return o
+ return o.events.find(e=>Math.abs(right?end(e)-o.d:e.t)<eps)
+}
+function join(l,o,right,override){
+ let at=right?end(o):o.t,n=l.filter(v=>v!==o&&(right?v.t-at:at-end(v))>=-eps).sort((a,b)=>right?a.t-b.t:end(b)-end(a))[0]
+ let gap=n?Math.max(0,right?n.t-at:at-end(n)):0
+ if(gap>.05+eps){n=null;gap=0}
+ let curve=o[right?'co':'ci']||0
+ let a=right?o:n,b=right?n:o,x=a&&edge(a,true),y=b&&edge(b,false)
+ let w=Math.min(override??(right?o.fo:o.fi)??(auto?.012:0),o.d/2,(n?.d??Infinity)/2)
+ if(x&&y&&w>eps){
+  let pre=Math.min(bounds(y)[0],y.d/2,x.d/2),post=Math.min(bounds(x)[1],x.d/2,y.d/2)
+  let width=Math.min(w,pre+post-gap)
+  if(width>eps){
+   let start=Math.max(gap-pre,Math.min((gap-width)/2,post-width))
+   let before=(right?0:gap)-start,after=width-before
+   return {curve,at,n,before,after,w:width,cross:true}
+  }
+ }
+ return {curve,at,n,before:right?w:0,after:right?0:w,w,cross:false}
+}
+function setFade(l,o,right,w){
+ let f=join(l,o,right,w)
+ o[right?'fo':'fi']=w
+ if(f.n)f.n[right?'fi':'fo']=w
+}
+function bend(t,v){return t+v*t*(1-t)}
+function curveValue(d,p){return Math.max(-1,Math.min(1,d.base+(d.py-p.py)*.01*(d.right?-1:1)))}
+function setCurve(l,o,right,v){
+ let f=join(l,o,right)
+ o[right?'co':'ci']=v
+ if(f.cross)f.n[right?'ci':'co']=v
+}
+function heads(o,right,f,scale,H){
+ const width=o.d*scale
+ if(width<28)return []
+ const x=Math.min(width/2-6,Math.max(8,o[right?'fo':'fi']==null?0:f.w*scale))
+ const out=[{x,y:H-12,action:right?'fade out':'fade in'}]
+ if(f.w)out.push({x,y:32,action:'curve'})
+ return out
+}
+function hit(p){
+ let o=p.l?.find(v=>v.t<=p.raw&&end(v)>p.raw)
+ if(mode)return {o,action:tools[mode]}
+ if(!o)return {action:'Time'}
+ let right=p.raw-o.t>end(o)-p.raw,dist=Math.min(p.raw-o.t,end(o)-p.raw)*p.c.scale
+ if(dist<3||dist<=10&&(p.y<23||p.alt))return {o,action:right?'right':'left'}
+ if(p.y<23)return {o,action:'move'}
+ if(!p.alt){
+  let f=join(p.l,o,right)
+  for(let h of heads(o,right,f,p.c.scale,p.c.H))
+   if(Math.abs(dist-h.x)<=5&&Math.abs(p.y-h.y)<=5)
+    return {o,action:h.action,right,base:h.action==='curve'?f.curve:f.w}
+ }
+ return {o,action:dist<=10?(right?'right':'left'):'Time'}
+}
+function fadeWidth(op,p){return Math.max(0,op.base+(p.raw-op.raw)*(op.right?-1:1))}
+function showFade(g,f,y,H,scale,origin){
+ if(!f.w)return
+ let x=origin+scale*(f.at-f.before),w=f.w*scale
+ g.fillStyle='#ffcb6740';g.fillRect(x,y+21,w,H-24)
+
+ g.strokeStyle='#ffda91';g.lineWidth=1.5;g.beginPath()
+ for(let up of [true,false]){
+  if(!f.cross&&!(up?f.after:f.before))continue
+  for(let k=0;k<=24;k++){
+   let t=k/24,u=bend(t,f.curve)
+   g[k?'lineTo':'moveTo'](x+t*w,y+22+(H-26)*(up?1-u:u))
+  }
+ }
+ g.stroke()
+}
+function overlay(c,g,H){
+ if(!hover||hover.c!==c||(!drag&&(!hover.l||hover.x<0)))return
+ let p=hover,{o,action,l,i}=drag||{...p,...hit(p)},t=p.t,y=26+i*H-c.view.scroll,scale=c.scale,origin=c.origin
+ let label=action,lo=t,hi=t
+ if(action==='curve'){
+  let h=drag||hit(p),f=join(l,o,h.right)
+  f.curve=curveValue(h,p);t=f.at;lo=hi=t;label='Curve ↕ '+Math.round(100*f.curve)+'%'
+  showFade(g,f,y,H,scale,origin)
+ }else if(action==='left'||action==='right'){
+  let v=drag?edgeEdit(o,action,p):o;lo=v.t;hi=end(v);t=action==='left'?lo:hi
+  label=(p.alt?'Stretch '+Math.round(v.d/o.d*100)+'% ':'Trim ')+action+' · '+v.d.toFixed(3)+' s'
+ }else if(action.startsWith('fade')){
+  let right=action==='fade out',at=right?end(o):o.t
+  let f=join(l,o,right,drag?fadeWidth(drag,p):undefined)
+  label=(f.cross?'Crossfade':action)+' · '+Math.round(f.w*1000)+' ms'
+  t=at;showFade(g,f,y,H,scale,origin)
+ }else if(action==='move'){
+  t=drag?moveTime(c,p):o.t;lo=hi=t;label=(drag?.copy??p.copy)?'Copy':'Move';y=26+p.i*H-c.view.scroll
+ }else if(action==='Eraser'&&o&&!drag){lo=o.t;hi=end(o)}
+ else if(action==='Pencil'||action==='Spray Can'){hi=t+(action==='Pencil'?step:(c===A?current():o)?.d||step)}
+ if(drag&&['Knife','Time','Eraser','Pencil','Spray Can'].includes(action)){lo=Math.min(t,drag.t);hi=Math.max(t,drag.t)}
+ let col=action==='Eraser'?'#ff857c':'#80ffdb',x=origin+t*scale
+ g.fillStyle=col+'35';g.fillRect(origin+lo*scale,y,(hi-lo)*scale,H)
+ g.strokeStyle=col;g.lineWidth=1.5;g.beginPath();g.moveTo(x,y);g.lineTo(x,y+H);g.stroke()
+ if(action==='Knife'&&drag)for(let k=lo;k<=hi;k+=step)g.fillRect(origin+k*scale,y,2,H)
+ g.fillStyle=col;g.beginPath();g.moveTo(x-5,y);g.lineTo(x+5,y);g.lineTo(x,y+7);g.fill()
+ let text=label+'  '+t.toFixed(3)+' s',w=g.measureText(text).width+14,bx=Math.min(c.clientWidth-w-2,left+p.x+12),by=Math.min(c.height/2-24,26+p.i*H+p.y+15-c.view.scroll)
+ g.fillStyle='#060c14';g.fillRect(bx,by,w,22);g.fillStyle=col;g.fillText(text,bx+7,by+15)
+ c.style.cursor=action==='curve'?'ns-resize':action.startsWith('fade')?'ew-resize':['left','right'].includes(action)?'col-resize':action==='move'?(drag?'grabbing':'grab'):action==='Time'?'text':'crosshair'
+}
+function erase(l,a,b){if(b<=a)return;for(let o of [...l])if(o.t<b&&end(o)>a){l.splice(l.indexOf(o),1);if(o.t<a)l.push(piece(o,o.t,a));if(end(o)>b){let v=piece(o,b,end(o));if(o.t<a&&o.events)v.id=++uid;l.push(v)}}}
+function put(l,o){if(o.d<.00001)return;erase(l,o.t,end(o));l.push(o);if(o.events)sel=o.id}
+function cut(l,t){let o=l.find(v=>v.t<t&&end(v)>t);if(!o)return;let r=piece(o,t,end(o));if(r.events)r.id=++uid;l.splice(l.indexOf(o),1,piece(o,o.t,t),r)}
+function moveTime(c,p){
+ let delta=p.raw-drag.raw
+ if(grid&&!p.free&&Math.abs(delta)>eps)delta=Math.round((drag.o.t+delta)/step)*step-drag.o.t
+ return Math.max(0,Math.min(c===A?Infinity:c.d-drag.o.d,drag.o.t+delta))
+}
+function view(c){return c.view??={zoom:1,offset:0,v:1,scroll:0}}
+function paint(c){
+ let g=c.getContext('2d'),top=c===A,w=c.clientWidth,h=top?330:170,V=view(c)
+ if(!top&&V.id!==sel)Object.assign(V,{id:sel,zoom:1,offset:0})
+ let H=(h-26)/(top?4:1)*(top?V.v:1),d=top?Math.max(8,...lanes.flat().map(o=>end(o)+(o.after||0)+.5)):(current()?.d||1)
+ let scale=(w-left)*V.zoom/d*(top?1:.9)
+ V.offset=Math.max(0,Math.min(d-(top?.25:1)*d/V.zoom,V.offset))
+ V.scroll=Math.max(0,Math.min(V.scroll,top?4*H-h+26:0))
+ let origin=left-V.offset*scale
+ c.width=w*2;c.height=h*2;c.style.height=h+'px';g.scale(2,2);c.scale=scale;c.H=H;c.d=d;c.origin=origin
+ g.font='12px system-ui';g.fillStyle='#14171e';g.fillRect(left,0,w,h)
+ let inc=Math.max(.015625,2**Math.ceil(Math.log2(10/scale)))
+ for(let t=Math.ceil(V.offset/inc)*inc;t<=V.offset+d/V.zoom;t+=inc){
+  let x=origin+t*scale;g.fillStyle=t%2?'#222730':'#373d47';g.fillRect(x,26,1,h)
+  if(t%Math.max(inc,2**Math.ceil(Math.log2(60/scale)))===0){g.fillStyle='#94a0b1';g.fillText(top?(1+Math.floor(t/2))+'.'+(1+Math.floor(t%2*2))+(t%.5?' +'+Math.round(t%.5*1000)+'ms':''):t+'s',x+4,16)}
+ }
+ g.fillStyle='#768299';g.fillRect(left+V.offset/d*(w-left),21,(w-left)/V.zoom,3)
+ g.fillText(V.zoom.toFixed(1)+'×   ·   Fit ↺',13,17)
+ let rows=top?lanes:[current()?.events||[]]
+ g.save();g.beginPath();g.rect(0,26,w,h-26);g.clip()
+ for(let [i,l] of rows.entries()){
+  let y=26+i*H-V.scroll,col=colors[top?i:lane()]||colors[0]
+  g.fillStyle='#343945';g.fillRect(0,y,w,1);g.fillStyle=col;g.fillText(top?names[i]:'Source events',13,y+26);g.fillStyle=top&&i===guide?col:'#8995a8';g.fillText(top?'Voice '+(i+1)+(i===guide?'   REF':''):'Clip time',13,y+46)
+ }
+ g.beginPath();g.rect(left,26,w-left,h-26);g.clip()
+ function object(o,i,ghost=false){
+  let y=26+i*H-V.scroll,col=colors[top?i:lane()]||colors[0],x=origin+scale*o.t,W=o.d*scale
+  if(x+W<left||x>w)return
+  g.save()
+  if(ghost){g.globalAlpha=.94;col='#b4ffdf'}
+  else if(drag?.o===o&&drag.action==='move'&&!drag.copy)g.globalAlpha=.21
+  g.beginPath();g.rect(x,y+3,Math.max(1,W-1),H-6);g.clip();g.fillStyle='#1b212a';g.fillRect(x,y,W,H);g.fillStyle=col+'26';g.fillRect(x,y,W,H);g.fillStyle=col;g.fillRect(x,y+3,W,18);g.fillStyle='#11161b';g.fillText(o.name||src[o.s]?.name||'Demo',Math.max(left,x)+10,y+16)
+  for(let e of o.events||[o]){let z=x+(top?e.t*scale:0),buf=src[e.s]?.getChannelData(0);g.fillStyle=col
+   for(let j=Math.max(0,Math.floor(left-z));j<Math.min(w-z,e.d*scale);j++){let t=e.off+j*speed(e)/scale,v=0
+    if(buf){let k=Math.floor(t*src[e.s].sampleRate),n=Math.ceil(speed(e)*src[e.s].sampleRate/scale);for(let q=k;q<k+n;q+=Math.max(1,n>>6))v=Math.max(v,Math.abs(buf[q]||0))}
+    else v=Math.abs(Math.sin(t*5+e.s)*Math.cos(t*2.7))*(.5+.45*Math.sin(t*317)**2)
+    let a=Math.min(1,v*(top?1:V.v))*(H-29)*.5;g.fillRect(z+j,y+H/2+9-a,1,1+a*2)}
+  }
+  if(ghost||top&&o.id===sel){g.strokeStyle='#fff';g.lineWidth=2;g.strokeRect(x+1,y+4,W-3,H-8)}g.restore()
+ }
+ for(let [i,l] of rows.entries()){
+  let y=26+i*H-V.scroll
+  for(let o of l){let active=drag?.o===o&&hover?.c===c&&["left","right"].includes(drag.action);object(active?edgeEdit(o,drag.action,hover):o,i,active)}
+  for(let o of l)for(let right of [false,true]){
+   let f=join(l,o,right)
+   if((right||!f.cross)&&!(drag?.c===c&&drag.i===i&&(drag.action==='curve'||drag.action.startsWith('fade'))&&(o===drag.o||f.n===drag.o)))showFade(g,f,y,H,scale,origin)
+   let x=origin+(right?end(o):o.t)*scale
+   if(drag?.o===o&&drag.right===right&&drag.action.startsWith('fade')&&hover)f=join(l,o,right,fadeWidth(drag,hover))
+   for(let h of heads(o,right,f,scale,H)){
+    let hx=x+(right?-h.x:h.x),hy=y+h.y
+    g.save();g.globalAlpha=.5;g.fillStyle='#ffda91';g.fillRect(hx-5,hy-5,10,10)
+    g.fillStyle='#362710';if(h.action==='curve')g.fillText('×',hx-5,hy+4)
+    else g.fillRect(hx-3,hy-1,6,2)
+    g.restore()
+   }
+  }
+ }
+ if(range?.c===c){g.fillStyle='#ffffff38';g.fillRect(origin+scale*range.a,26+H*range.i-V.scroll,Math.max(2,(range.b-range.a)*scale),H)}
+ if(drag?.c===c&&drag.action==='move'&&hover?.l&&hover.c===c)object({...drag.o,t:moveTime(c,hover)},hover.i,true)
+ overlay(c,g,H)
+ g.restore()
+}
+function draw(){$('ref').value=guide;$('nameplate').textContent=current()?.name||'Select a clip';paint(A);paint(D)}
+function point(c,e){let r=c.getBoundingClientRect(),x=e.clientX-r.left-left,y=e.clientY-r.top-26,i=y<0?-1:Math.floor((y+c.view.scroll)/c.H),raw=x/c.scale+c.view.offset
+return {c,i,x,raw,t:Math.max(0,Math.min(c===A?Math.max(c.d,c.view.offset+c.d/c.view.zoom):c.d,grid&&!e.shiftKey?Math.round(raw/step)*step:raw)),l:c===A?lanes[i]:i===0?current()?.events:null,y:(y+c.view.scroll)%c.H,alt:e.altKey,free:e.shiftKey,py:e.clientY}}
+for(let c of [A,D]){
+c.onwheel=e=>{
+ let v=view(c),p=point(c,e),dy=(e.deltaY||e.deltaX)*(e.deltaMode===1?32:e.deltaMode===2?240:1)
+ if(!dy)return
+ if(!e.altKey&&!e.ctrlKey&&(e.shiftKey||!e.deltaX))return
+ e.preventDefault()
+ let factor=Math.exp(-Math.max(-3,Math.min(3,dy*.0025)))
+ if(e.ctrlKey){
+  v.zoom=Math.min(256,Math.max(1,v.zoom*factor))
+  v.offset=v.zoom===1?0:p.raw-p.x*c.d/(v.zoom*(c.clientWidth-left)*(c===A?1:.9))
+ }else if(e.altKey||(!e.shiftKey&&e.deltaX)){
+  v.offset+=dy/c.scale
+ }else if(c===A)v.scroll+=dy
+ hover=null;paint(c);hover=point(c,e);paint(c)
+}
+c.ondblclick=e=>{let p=point(c,e);if(p.i<0){c.view=null;hover=null;paint(c)}}
+c.onpointerdown=e=>{
+if(e.clientY-c.getBoundingClientRect().top<26&&e.clientX-c.getBoundingClientRect().left<left){c.view=null;hover=null;paint(c);return}
+let p=point(c,e);if(!p.l||p.x<0||e.button)return
+let {o,action,right,base}=hit(p);hover=p;let seed=c===A?current():o
+if(o&&c===A&&mode!==3)sel=o.id
+if(o&&c===D)last=o.s
+drag={...p,action,o,right,base,seed,copy:e.ctrlKey};range=null;c.setPointerCapture(e.pointerId);draw()}
+c.onpointermove=e=>{hover={...point(c,e),copy:e.ctrlKey};paint(c)}
+c.onpointerleave=()=>{if(!drag){hover=null;paint(c)}}
+c.onpointercancel=()=>{range=drag=null;draw()}
+c.onpointerup=e=>{
+if(drag?.c!==c)return
+let op=drag,{action,o,l,t,i,seed,copy,raw}=drag,p=point(c,e),a=Math.min(t,p.t),b=Math.max(t,p.t),top=c===A,moved=action==="move"?moveTime(c,p):0;hover=drag=range=null
+if(action==='curve'&&Math.abs(p.py-op.py)>0){save();setCurve(l,o,op.right,curveValue(op,p))}
+if(action==='Time'){range={c,i,a,b};draw();return}
+if(action==='move'&&p.l&&(Math.abs(moved-o.t)>eps||l!==p.l)){save();if(!copy)l.splice(l.indexOf(o),1);let v=structuredClone(o);if(copy&&top)v.id=++uid;v.t=moved;put(p.l,v)}
+if((action==='left'||action==='right')&&Math.abs(raw-p.raw)>eps){save();let v=edgeEdit(o,action,p);l.splice(l.indexOf(o),1);if(p.alt&&!top)expandParent(v);put(l,v)}
+if(action.startsWith('fade')&&Math.abs(p.raw-raw)>eps){save();let right=action==='fade out';setFade(l,o,right,join(l,o,right,fadeWidth(op,p)).w)}
+if(action==='Eraser'&&(a!==b||o)){save();if(a===b)l.splice(l.indexOf(o),1);else erase(l,a,b)}
+if(action==='Knife'){save();for(let x=a;x<=b;x+=step)cut(l,x)}
+if(action==='Pencil'){save();let d=b-a||step;if(top)put(l,{id:++uid,t:a,d,name:'New clip',events:[]});else put(l,{t:a,d:Math.min(d,c.d-a,src[last]?.duration||Infinity),s:last,off:0})}
+if(action==='Spray Can'){
+if(!seed&&!top)seed={s:last,off:0,t:0,d:Math.min(step,src[last]?.duration||step)}
+if(seed&&seed.d>.001){save();let d=b-a||seed.d,events=[]
+for(let j=0;j<d&&j/seed.d<4096;j+=seed.d){let v=piece(seed,seed.t,seed.t+Math.min(seed.d,d-j));if(top)events.push(...v.events.map(f=>({...f,t:f.t+j})));else put(l,{...v,t:a+j,d:Math.min(v.d,c.d-a-j)})}
+if(top)put(l,{id:++uid,name:seed.name+' · loop',t:a,d,events})}}
+draw()}
+c.ondragover=e=>e.preventDefault()
+c.ondrop=e=>{e.preventDefault();let p=point(c,e);if(p.l)importFiles(e.dataTransfer.files,c,p.i,p.t)}
+}
+async function importFiles(files,c,i,t){
+ctx??=new AudioContext()
+try{let clips=await Promise.all([...files].map(async f=>{let buf=await ctx.decodeAudioData(await f.arrayBuffer());return {buf,name:f.name}}))
+save();range=null
+if(c===A && !src.length && lanes.flat().every(o=>o.events.every(v=>v.s<0)))lanes=names.map(()=>[])
+for(let {buf,name} of clips){last=src.push(buf)-1;let d=buf.duration,ev={t:0,d,s:last,off:0}
+if(c===A){put(lanes[i],{id:++uid,name,t,d,events:[ev]});if(i<3)i++;else t+=d}
+else if(current()){put(current().events,{...ev,t,d:Math.min(d,current().d-t)});t+=d}}
+$('status').textContent='Local preview only · Demo events are silent · Reloading discards edits.';draw()}catch(err){$('status').textContent='Could not decode audio. Try a WAV file.'}}
+$('files').onchange=e=>{importFiles(e.target.files,A,0,0);e.target.value=''}
+$('auto').onclick=()=>{$('auto').classList.toggle('on',auto=!auto);draw()}
+// Match overlapping grains on one channel and share timing across channels.
+function elastic(buf,offset,seconds,rate){
+ const sr=buf.sampleRate,n=Math.max(1,Math.round(seconds*sr)),first=Math.round(offset*sr)
+ const size=Math.min(buf.length-first,Math.max(1,Math.round(n*rate)))
+ const out=ctx.createBuffer(buf.numberOfChannels,n,sr)
+ if(size<1)return out
+ const input=[],output=[]
+ for(let ch=0;ch<buf.numberOfChannels;ch++){
+  input.push(buf.getChannelData(ch).subarray(first,first+size))
+  output.push(out.getChannelData(ch))
+ }
+ const hop=Math.max(1,Math.min(Math.round(sr*.016),Math.floor(size/3)))
+ const radius=Math.min(hop,Math.round(.009*sr)),x=input[0],y=output[0]
+ let prev=0
+ for(let pos=0;pos<n;pos+=hop){
+  let count=Math.min(2*hop,n-pos,size),overlap=Math.min(count,hop)
+  let target=Math.round(pos*rate),low=Math.max(0,target-radius),high=Math.min(size-count,target+radius)
+  let best=Math.min(target,size-count),score=-Infinity
+  function test(k){
+   let dot=0,power=1e-10
+   for(let j=0;j<overlap;j+=6){let v=x[k+j];dot+=v*y[pos+j];power+=v*v}
+   let value=dot/Math.sqrt(power)-.001*Math.abs(k-target)/Math.max(1,radius)
+   if(value>score){score=value;best=k}
+  }
+  if(pos&&low<=high){
+   if(prev+hop>=low&&prev+hop<=high)test(prev+hop)
+   for(let k=low;k<=high;k+=6)test(k)
+   let center=best
+   for(let k=Math.max(low,center-5);k<=Math.min(high,center+5);k++)test(k)
+  }
+  for(let ch=0;ch<output.length;ch++)for(let j=0;j<count;j++){
+   let mix=pos&&j<hop?j/hop:1
+   output[ch][pos+j]+=(input[ch][best+j]-output[ch][pos+j])*mix
+  }
+  prev=best
+ }
+ return out
+}
+function schedule(list,start){
+ let queued=[]
+ for(let clip of list)for(let e of clip.events){
+  let buf=src[e.s];if(!buf)continue
+  let node=ctx.createBufferSource(),gain=ctx.createGain(),t=start+clip.t+e.t
+  node.connect(gain);gain.connect(ctx.destination)
+  let fade=right=>{
+   let outer=edge(clip,right)===e,ef=join(clip.events,e,right)
+   if(!outer)return ef
+   let f=join(list,clip,right)
+   return f.n||clip[right?'fo':'fi']!=null?f:ef
+  }
+  let a=fade(false),b=fade(true),begin=t-a.before,finish=t+e.d+b.after
+  let offset=Math.max(0,e.off-a.before*speed(e))
+  if(Math.abs(speed(e)-1)>eps){node.buffer=elastic(buf,offset,finish-begin,speed(e));offset=0}
+  else node.buffer=buf
+  queued.push(delay=>{
+  begin+=delay;finish+=delay;t+=delay
+  gain.gain.setValueAtTime(a.w?0:1,0);gain.gain.setValueAtTime(a.w?0:1,begin)
+  function ramp(f,up,start){
+   let count=f.curve?32:1
+   for(let j=1;j<=count;j++){
+    let k=j/count,v=bend(k,f.curve)
+    gain.gain.linearRampToValueAtTime(up?v:1-v,start+f.w*k)
+   }
+  }
+  if(a.w)ramp(a,true,begin)
+  if(b.w){gain.gain.setValueAtTime(1,t+e.d-b.before);ramp(b,false,t+e.d-b.before)}
+  node.start(begin,offset,finish-begin);nodes.push(node)
+  })
+ }
+ let delay=Math.max(0,ctx.currentTime+.015-start-Math.min(...list.map(o=>o.t)))
+ for(let launch of queued)launch(delay)
+}
+async function audition(all){
+ stop();if(!ctx||!current()){$('status').textContent='Import audio and select a clip first.';return}
+ await ctx.resume();let list=all?lanes[lane()]:[current()]
+ schedule(list,ctx.currentTime+.05-Math.min(...list.map(o=>o.t)))
+ $('status').textContent='Playing '+(all?'selected lane':'selected clip')+' · Escape stops playback'
+}
+$('play').onclick=()=>audition(false)
+$('listen').onclick=()=>audition(true)
+function bypass(free){
+ if(!hover)return
+ hover.free=free
+ hover.t=Math.max(0,Math.min(hover.c===A?Infinity:hover.c.d,grid&&!free?Math.round(hover.raw/step)*step:hover.raw))
+ paint(hover.c)
+}
+function altEdge(e,on){if(!hover||mode!==0)return;let a=drag?.action||hit({...hover,alt:true}).action;if(a==='left'||a==='right'){e.preventDefault();hover.alt=on;paint(hover.c)}}
+window.onkeyup=e=>{if(e.key==='Alt')altEdge(e,false);if(e.key==='Shift')bypass(false)}
+window.onkeydown=e=>{if(e.key==='Alt')altEdge(e,true);if(e.key==='Shift')bypass(true);if(e.target.tagName==='SELECT')return
+if(e.ctrlKey&&e.key==='z'){$('undo').click();e.preventDefault()}
+if(!e.ctrlKey&&!e.altKey&&/^[1-6]$/.test(e.key))choose(+e.key-1)
+if(e.key==='Delete'&&range){let {a,b,c,i}=range,l=c===A?lanes[i]:current()?.events;if(l){save();erase(l,a,b)}range=null;draw()}
+if(e.key==='Escape'){stop();hover=range=drag=null;draw()}}
+window.onresize=draw;choose(0);draw()
+</script>
