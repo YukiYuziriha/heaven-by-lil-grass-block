@@ -5,6 +5,17 @@
 - The user requests subagents for independent parts of substantial tasks.
   When delegation is available and permitted, give each agent a narrow scope,
   avoid duplicate investigations, and ask for concise findings and file paths.
+- Use `gpt-6.3-astra` with medium reasoning for reverse engineering, design,
+  reasoning about ambiguous behavior, and planning. Bring unexpected results
+  and failed checks back to Astra for diagnosis when judgment is needed.
+- Once the implementation plan is settled, use `gpt-6.2-sol` with medium
+  reasoning for implementation subagents. Give each agent a defined scope
+  and acceptance criteria.
+- Delegate all builds and tests to `gpt-6.1-terra`, along with routine
+  verification, packaging checks, and authorized commits and pushes. Have
+  Terra report commands, exit status, and relevant failures. Routine passes
+  do not need Astra review. Serialize operations that share a build tree
+  or mutate Git state.
 - Use targeted searches and small excerpts. Redirect long builds and test runs
   to ignored logs and read only failures and summaries. Keep progress updates
   brief and avoid pasting logs, generated files, or repeated context into chat.
