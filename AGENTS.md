@@ -2,23 +2,24 @@
 
 ## Context budget
 
-- The user requests subagents for independent parts of substantial tasks.
-  When delegation is available and permitted, give each agent a narrow scope,
-  avoid duplicate investigations, and ask for concise findings and file paths.
-- Use `gpt-6.3-astra` with medium reasoning for reverse engineering, design,
-  reasoning about ambiguous behavior, and planning. Bring unexpected results
-  and failed checks back to Astra for diagnosis when judgment is needed.
-- Once the implementation plan is settled, use `gpt-6.2-sol` with medium
-  reasoning for implementation subagents. Give each agent a defined scope
-  and acceptance criteria.
-- Delegate all builds and tests to `gpt-6.1-terra`, along with routine
-  verification, packaging checks, and authorized commits and pushes. Have
-  Terra report commands, exit status, and relevant failures. Routine passes
-  do not need Astra review. Serialize operations that share a build tree
+- This model split is mandatory for the primary agent and every subagent. If a
+  required model or reasoning setting is unavailable, ask the user before
+  switching. Do not silently substitute another model or take over its work.
+- Use `gpt-6.3-astra` with medium reasoning only for planning, reasoning,
+  reverse engineering, coordination, and diagnosis of unexpected failures.
+  Astra must never implement or make edits, including UI integration,
+  documentation, small fixes, and test code.
+- Delegate all implementation and file edits to `gpt-6.2-sol` with medium
+  reasoning. Give Sol a narrow scope and concrete acceptance criteria.
+- Delegate all builds, test runs, routine checks, packaging, installation, and
+  authorized Git delivery to `gpt-6.1-terra`. Have Terra report commands, exit
+  status, and relevant failures. Serialize operations that share a build tree
   or mutate Git state.
-- Use targeted searches and small excerpts. Redirect long builds and test runs
-  to ignored logs and read only failures and summaries. Keep progress updates
-  brief and avoid pasting logs, generated files, or repeated context into chat.
+- Keep handoffs narrow and results concise. Use targeted searches and small
+  excerpts. Route long build and test output to ignored logs and report only
+  summaries and relevant failures. Await agent updates without polling logs,
+  duplicating reads or investigations, or rewriting delegated work. Keep
+  progress updates brief.
 
 ## Product and design
 
