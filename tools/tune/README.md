@@ -150,23 +150,23 @@ fell to 1.83, 2.38 and 1.83 cents. At 0 ms the 95th percentile was 54.79
 cents and 5.39% of frames exceeded 50 cents. Typical offline processing
 cost was about 2.7 ms per audio second with the same 10 ms nominal delay.
 
-## Interactive layout study
+## Interactive Tune preview
 
-The three layouts share the C++ DSP through WebAssembly. Open the generated
+The preview runs the C++ DSP through WebAssembly. Open the generated
 .cache/HEAVEN-Tune.html directly in Chrome. It embeds the engine, fonts and
 font licenses. No server, network or DAW is needed. The built-in phrase is
 synthetic. Open audio decodes a file locally and auditions up to the first
 12 seconds of the first channel at 48 kHz. Parameter changes rerender the
 loop. The browser does not model real-time host latency.
 
-- Pitch overlays estimated input and fully wet pitch, independent of Mix.
-- Dial shows the estimated tuned note and the pitch difference in cents.
-- Shape maps the vertical axis to Impact and horizontal axis to Tail.
+- Pitch History opens by default and overlays estimated input and fully wet pitch, independent of Mix.
+  It shows the tuned note and pitch difference in cents.
+- Accent Shape maps the vertical axis to Impact and horizontal axis to Tail.
   The curve illustrates the accent decay before the other tuning controls.
 - Click a scale note to toggle it, then Restore scale to undo custom edits.
   Drag vertically on knobs and values, horizontally on sliders. Ctrl adjusts
   in finer steps. Double-click to restore a control's starting value.
-- The demo opens in D minor. Switching layouts preserves control values.
+- The demo opens in D minor. Switching views preserves settings and playback.
   Hard, Smooth and Push change character settings only.
 
 The direct note editing and Ctrl gesture draw on
@@ -183,5 +183,5 @@ pwsh -NoProfile -File tools/Invoke-HalfCpu.ps1 python tools/tune/pack.py
 pwsh -NoProfile -File tools/Invoke-HalfCpu.ps1 python -B tools/tune/check_preview.py
 ```
 
-The check runs offscreen. To save PNGs of the three Neon panels as A, B,
-and C in .cache, add --capture to the last command.
+The check runs offscreen. To save PNGs of both Neon views as pitch.png and
+accent.png in .cache, add --capture to the last command.

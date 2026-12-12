@@ -9,8 +9,10 @@ with sync_playwright() as pw:
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(Path(".cache/HEAVEN-Tune.html").resolve().as_uri())
+    page.set_default_timeout(4000)
     page.wait_for_function("typeof wet !== 'undefined' && !!wet")
 
+    assert page.is_visible("#pitch") and not page.is_visible("#accent")
     data = page.evaluate("[[...dry.slice(0,48000)],[...wet.slice(0,48000)]]")
     x,y = np.array(data,dtype="f")
     native = render(x, retune=0, key="D", scale="minor")
@@ -18,8 +20,8 @@ with sync_playwright() as pw:
     print("native difference", error)
     assert error < .001
     if "--capture" in sys.argv:
-        for mode, preset in zip("ABC", [None, "Smooth", "Push"]):
-            page.click("[data-layout="+mode+"]")
+        for mode, preset in [("pitch", None), ("accent", "Push")]:
+            page.click("[data-view="+mode+"]")
             if preset:
                 page.click("[data-preset="+preset+"]")
             page.wait_for_timeout(250)
@@ -29,8 +31,8 @@ with sync_playwright() as pw:
         page.set_viewport_size(dict(width=w,height=1024))
         for skin in ["Neon","Device","Grass","Spectral"]:
             page.select_option("#theme",label=skin)
-            for mode in "ABC":
-                page.click("[data-layout="+mode+"]")
+            for mode in ["pitch", "accent"]:
+                page.click("[data-view="+mode+"]")
                 page.wait_for_timeout(80)
                 issues = page.evaluate("""[...document.querySelectorAll('section,header,button,.bar,.knob,.caption,.section,.col')].filter(el=>el.scrollWidth>el.clientWidth+2).map(el=>[el.className,el.textContent.slice(0,14)])""")
                 assert not issues,(w,skin,mode,issues)
@@ -38,6 +40,13 @@ with sync_playwright() as pw:
     page.click("#play")
     page.wait_for_timeout(300)
     assert page.evaluate("ctx.state==='running' && cursor>0")
+    page.evaluate("window.beforeSwitch = {source, wet, params: JSON.stringify(state)}")
+    for view in ["pitch", "accent"]:
+        page.click(f"[data-view={view}]")
+        assert page.evaluate("""source === beforeSwitch.source && wet === beforeSwitch.wet &&
+                                JSON.stringify(state) === beforeSwitch.params""")
+    page.click("[data-preset=Smooth]")
+    assert page.evaluate("state.retune===65 && state.impact===0")
     page.click("[data-preset=Hard]")
     page.wait_for_timeout(200)
     assert page.evaluate("source && state.retune===0")
@@ -52,7 +61,7 @@ with sync_playwright() as pw:
     page.wait_for_timeout(100)
     assert page.evaluate("wet.every((x,i)=>x===dry[i])")
     page.click("#reset")
-    page.click("[data-layout=A]")
+    page.click("[data-view=pitch]")
     handle = page.locator("[data-id=retune]").bounding_box()
     page.mouse.move(handle["x"]+50,handle["y"]+40)
     page.mouse.down()

@@ -30,8 +30,6 @@ small,.section,.tag{font-size:12px;letter-spacing:1.35px;color:var(--dim);text-t
 .mix i{position:absolute;inset:0 auto 0 0;background:repeating-linear-gradient(110deg,transparent 0 3px,#ffffff0b 3px 4px),linear-gradient(100deg,color-mix(in srgb,var(--a) 64%,var(--in)),var(--a));border-right:3px solid white}
 .mix span{position:relative;color:white;text-shadow:0 1px 2px #0009}
 .body{min-height:425px;padding:19px;display:grid;gap:22px;grid-template-columns:1.45fr 1fr}
-.body.B{grid-template-columns:1fr 1.65fr}
-.body.C{grid-template-columns:1fr 1.1fr}
 .col{display:flex;flex-direction:column;justify-content:space-between;gap:15px;min-width:0}
 .box{background:var(--in);border:1px solid var(--line);border-radius:5px;padding:14px}
 .screen{background:linear-gradient(165deg,color-mix(in srgb,var(--b) 4%,var(--bg)),var(--bg));padding:14px 16px}
@@ -41,7 +39,7 @@ small,.section,.tag{font-size:12px;letter-spacing:1.35px;color:var(--dim);text-t
 .legend{display:flex;gap:17px;font-size:13px;letter-spacing:0;text-transform:none}
 .legend span:before{content:'';display:inline-block;width:17px;height:3px;vertical-align:middle;margin-right:6px;background:currentColor}
 svg{display:block;overflow:visible}
-#chart,#meter,#xy{width:100%}
+#chart,#xy{width:100%}
 #xy{cursor:crosshair}
 .note{font-size:23px;line-height:1;color:var(--txt);letter-spacing:0}
 .labels{font-size:12px;color:var(--dim)}
@@ -60,19 +58,16 @@ svg{display:block;overflow:visible}
 .knob .caption{color:var(--dim)}
 .knob:hover .caption{color:var(--b)}
 .rule{border-top:1px solid var(--line);padding-top:15px}
-.bar{display:grid;grid-template-columns:84px 1fr 63px;gap:9px;align-items:center;min-height:32px;font-size:14px;cursor:ew-resize}
-.bar strong{text-align:right;font-size:15px}
-.rail{height:6px;background:var(--line);border-radius:3px}
-.rail i{display:block;background:var(--color);height:100%;position:relative;border-radius:3px}
-.rail i:after{content:'';position:absolute;right:-2px;top:-5px;height:16px;width:4px;background:var(--txt);border-radius:2px}
-.twins{display:grid;grid-template-columns:1fr 1fr;gap:20px}
-.piano{height:79px;position:relative;display:flex;gap:3px}
-.piano button{padding:0;border-radius:3px;flex:1;display:grid;align-items:end;padding-bottom:5px;font-size:13px;background:var(--line);color:var(--dim)}
-.piano .black{position:absolute;top:0;width:9%;height:57%;background:var(--bg);border:2px solid var(--in)}
-.piano button.on{background:var(--b);color:var(--bg)}
-.piano .black.on{background:color-mix(in srgb,var(--b) 65%,var(--in))}
-.piano button.now{background:var(--a);color:var(--bg)}
-.piano button:hover{outline:2px solid white;z-index:2}
+.views{display:flex;gap:6px}
+.views button{padding:6px 12px;font-size:14px}
+.screen .between{min-height:24px}
+@media(max-width:500px){
+ .body{padding:12px}
+ .keys{gap:2px}
+ .keys button{font-size:12px}
+ .between{flex-wrap:wrap}
+ .views button,.preset button{padding:6px 8px}
+}
 .preset{display:flex;gap:6px}
 .preset button{font-size:14px;padding:6px 12px}
 .preset button.active{background:var(--b);border-color:var(--b)}
@@ -80,10 +75,10 @@ svg{display:block;overflow:visible}
 #status{font-size:13px;text-align:right}
 #play{min-width:90px}
 .overlay{opacity:.55}
-@media(max-width:890px){.body,.body.B,.body.C{grid-template-columns:1fr}header,nav,footer{flex-wrap:wrap;height:auto;padding:12px}.mix{flex-basis:160px}.twins{grid-template-columns:1fr}.bar{min-height:36px}main{margin:0}.row{flex-wrap:wrap}}
+@media(max-width:890px){.body{grid-template-columns:1fr}header,nav,footer{flex-wrap:wrap;height:auto;padding:12px}.mix{flex-basis:160px}main{margin:0}.row{flex-wrap:wrap}}
 </style>
 <main>
-<nav><div class="row"><button data-layout="A">A　Pitch</button><button data-layout="B">B　Dial</button><button data-layout="C">C　Shape</button></div>
+<nav><small>HEAVEN　/　Tune preview</small>
 <select id="theme" aria-label="Skin"><option>Neon</option><option>Device</option><option>Spectral</option><option>Grass</option></select></nav>
 <section>
 <header>
@@ -95,7 +90,7 @@ svg{display:block;overflow:visible}
 <div class="mix" data-id="mix"><i></i><span></span></div>
 <button id="reset" title="Reset Tune" aria-label="Reset">↺</button>
 </header>
-<div id="panel"></div>
+<div class="body" id="panel"></div>
 </section>
 <footer><div class="row"><button id="play">▶　Play</button><button id="load">Open audio</button><input id="audio" type="file" accept="audio/*" hidden><span id="file">Demo phrase</span></div>
 <span id="status">Drag to adjust · Ctrl for fine control · Double-click to reset</span></footer>
@@ -115,7 +110,7 @@ const params={
  impact:['Impact',0,200,'¢',0],tail:['Tail',3,200,'ms',45],transpose:['Transpose',-12,12,'st',0],
  mix:['Mix',0,100,'%',100],reference:['A4',400,480,'Hz',440]}
 const clamp=(v,l=0,h=1)=>Math.min(h,Math.max(l,v))
-let layout='A', enabled=true, state={},mask=0,mode='Minor',root=2
+let enabled=true, state={},mask=0,mode='Minor',root=2
 const display=k=>state[k]+' '+params[k][3]
 const fraction=k=>(state[k]-params[k][1])/(params[k][2]-params[k][1])
 function applyScale(){
@@ -129,27 +124,54 @@ function knob(k,size=63){
  return '<div class="knob '+(size>=85?'big':'')+'" data-id="'+k+'" style="--size:'+size+'px"><strong></strong><svg viewBox="0 0 100 90"></svg><div class="caption">'+params[k][0]+'</div></div>'
 }
 function dials(list,size){return '<div class="dials">'+list.split(' ').map(k=>knob(k,size)).join('')+'</div>'}
-function bars(list){
- return list.split(' ').map(k=>'<div class="bar" data-id="'+k+'"><span>'+params[k][0]+'</span><div class="rail"><i></i></div><strong></strong></div>').join('')
-}
 function section(name,extra=''){return '<div class="section">'+name+extra+'</div>'}
 const legend='<div class="legend"><span class="b">Input</span><span class="a">Tuned</span></div>'
-const notes=(piano=false)=>'<div>'+section('Scale notes','<button class="link" id="restore">Restore scale ↺</button>')+'<div class="'+(piano?'piano':'keys')+'" id="notes"></div></div>'
+const notes='<div>'+section('Scale notes','<button class="link" id="restore">Restore scale ↺</button>')+'<div class="keys" id="notes"></div></div>'
 const presets='<div class="preset">'+['Hard','Smooth','Push'].map(s=>'<button data-preset="'+s+'">'+s+'</button>').join('')+'</div>'
-const trace='<div class="box screen">'+section('Pitch history',legend)+'<svg id="chart" viewBox="0 0 520 192"></svg><div class="between"><div class="row"><span class="note" id="target"></span><span id="diff" class="b"></span></div><span class="dim" id="time"></span></div></div>'
-const tuner='<div class="box screen">'+section('Pitch meter','<span class="tag">10 ms delay</span>')+'<svg id="meter" viewBox="0 0 340 187"></svg></div>'
-const xy='<div class="box screen">'+section('Accent shape','<span class="tag">Impact × Tail</span>')+'<svg id="xy" viewBox="0 0 410 205"></svg><div class="between"><div class="a" data-id="impact"></div><div class="b" data-id="tail"></div></div></div>'
-const col=(...a)=>'<div class="col">'+a.join('')+'</div>'
-function drawLayout(id){
- layout=id
- all('[data-layout]').forEach(b=>b.classList.toggle('active',b.dataset.layout===id))
- let content
- if(id==='A')content=col(trace,notes())+col(dials('retune amount',98),'<div class="rule">'+dials('flex humanize hold',57)+'</div>',dials('transpose impact tail',57))
- if(id==='B')content=col(tuner,notes(true))+col('<div class="between"><small>Character</small>'+presets+'</div>',dials('retune amount humanize',108),'<div class="rule twins"><div>'+section('Tracking')+bars('flex hold transpose')+'</div><div>'+section('Accents')+bars('impact tail')+'</div></div>')
- if(id==='C')content=col(xy,notes())+col('<div class="between"><small>Character</small>'+presets+'</div>',dials('retune amount',104),'<div class="rule">'+bars('flex humanize hold transpose')+'</div>')
- $('#panel').className='body '+id;$('#panel').innerHTML=content
+const monitor=`
+ <div class="box screen">
+  <div id="pitch">
+   <div class="section"><small>10 ms delay</small> ${legend}</div>
+   <svg id="chart" viewBox="0 0 520 205"></svg>
+   <div class="between"><div class="row"><span class="note" id="target"></span><span id="diff" class="b"></span></div><span class="dim" id="time"></span></div>
+  </div>
+  <div id="accent" hidden>
+   <div class="section"><small>Drag to adjust</small> <span class="tag">Impact × Tail</span></div>
+   <svg id="xy" viewBox="0 0 520 205"></svg>
+   <div class="between"><div class="a" id="impactValue"></div><div class="b" id="tailValue"></div></div>
+  </div>
+ </div>`
+
+function buildPanel(){
+ $('#panel').innerHTML=`
+  <div class="col">
+   <div class="views" role="group" aria-label="Display">
+    <button data-view="pitch" aria-controls="pitch">Pitch History</button>
+    <button data-view="accent" aria-controls="accent">Accent Shape</button>
+   </div>
+   ${monitor}
+   ${notes}
+  </div>
+  <div class="col">
+   <div class="between"><small>Character</small>${presets}</div>
+   ${dials('retune amount',98)}
+   <div class="rule">${dials('flex humanize hold',57)}</div>
+   ${dials('transpose impact tail',57)}
+  </div>`
  $('#restore').onclick=()=>{mode=lastScale;applyScale();refresh()}
- wire();refresh()
+ all('[data-view]').forEach(el=>el.onclick=()=>showView(el.dataset.view))
+ wire()
+ showView('pitch')
+}
+
+function showView(view){
+ all('[data-view]').forEach(el=>{
+  const selected=el.dataset.view===view
+  el.classList.toggle('active',selected)
+  el.setAttribute('aria-pressed',selected)
+  document.getElementById(el.dataset.view).hidden=!selected
+ })
+ if(rawPitch)update()
 }
 const a='var(--a)',b='var(--b)',muted='var(--dim)',line='var(--line)',white='var(--txt)'
 const path=(d,c,w=1,attr='')=>`<path d="M${d}" stroke="${c}" stroke-width="${w}" stroke-linecap="round" fill="none" ${attr}/>`
@@ -185,13 +207,8 @@ function refresh(){
   valueEl.textContent=(el===valueEl||k==='mix'?p[0]+'  ':'')+value
   el.setAttribute('aria-valuenow',state[k])
  })
- const piano=layout==='B'
- let whites=0
  $('#notes').innerHTML=keys.map((key,i)=>{
-  const black=piano&&key.includes('#')
-  const style=black?'left:'+(whites*100/7-4.5)+'%':''
-  if(!black)whites++
-  return `<button data-note="${i}" style="${style}" class="${black?'black ':''}${mask&(1<<i)?'on':''}" aria-pressed="${!!(mask&(1<<i))}">${key}</button>`
+  return `<button data-note="${i}" class="${mask&(1<<i)?'on':''}" aria-pressed="${!!(mask&(1<<i))}">${key}</button>`
  }).join('')
  all('[data-note]').forEach(el=>el.onclick=()=>{
   const next=mask^(1<<el.dataset.note)
@@ -238,7 +255,7 @@ function wire(){
   const el=$('#xy'),r=el.getBoundingClientRect()
   el.setPointerCapture(e.pointerId)
   el.onpointermove=t=>{
-   state.tail=Math.round(3+197*clamp(((t.clientX-r.left)*410/r.width-39)/352))
+   state.tail=Math.round(Math.max(3,200*clamp(((t.clientX-r.left)*520/r.width-39)/455)))
    state.impact=Math.round(200*clamp((178-(t.clientY-r.top)*205/r.height)/158))
    refresh()
   }
@@ -247,15 +264,16 @@ function wire(){
  }
 }
 function drawXY(){
- if(!$('#xy'))return
- let s='',x=39+352*fraction('tail'),y=178-158*fraction('impact')
+ $('#impactValue').textContent='Impact '+display('impact')
+ $('#tailValue').textContent='Tail '+display('tail')
+ let s='',x=39+455*state.tail/200,y=178-158*fraction('impact')
  for(let j=0;j<=4;j++){
-  let h=178-39.5*j,w=39+88*j
-  s+=path('39 '+h+'H391',line)+text(16,h+4,j*50+'¢')
-  s+=path(w+' 20V178',line)+text(w,198,(j?j*50:3)+(j===4?' ms':''))
+  let h=178-39.5*j,w=39+455*j/4
+  s+=path('39 '+h+'H494',line)+text(16,h+4,j*50+'¢')
+  s+=path(w+' 20V178',line)+text(w,198,(j*50)+(j===4?' ms':''))
  }
  for(let j=0;j<9;j++){
-  const d=Array.from({length:121},(_,i)=>[39+i*352/120,178-(178-y)*Math.exp(-i*200/(120*state.tail))*(1-j/10)]).join(' L')
+  const d=Array.from({length:121},(_,i)=>[39+i*455/120,178-(178-y)*Math.exp(-i*200/(120*state.tail))*(1-j/10)]).join(' L')
   s+=path(d,j?b:a,j?1.2:3,'opacity="'+(j ? .45-j*.04 : 1)+'"')
  }
  s+=path('39 '+y+'H'+x+'V178',muted,1,'stroke-dasharray="4 4"')+dot(x,y,14,'#ffffff25')+dot(x,y,8,a)+dot(x,y,3,white)
@@ -343,23 +361,12 @@ function update(){
  const c=valid?Math.round((v-rawPitch[i])*100):0
  const cents=(c>0?'+':'')+c+' ¢'
  all('[data-note]').forEach(el=>el.classList.toggle('now',!!v&&Number(el.dataset.note)===n%12))
- if(layout==='A'){
+ if(!$('#pitch').hidden){
   const x=37+cursor*474
   $('#chart').innerHTML=background+path(x+' 4V187',muted,1,'stroke-dasharray="3 4"')+(v?dot(x,chartY(v),6,a)+dot(x,chartY(v),2.5,white):'')
   $('#target').textContent=v?noteName(n):'—'
   $('#diff').textContent=valid?cents:''
   $('#time').textContent=(dry.length/sr*cursor).toFixed(2)+' / '+(dry.length/sr).toFixed(2)+' s'
- }
- if(layout==='B'){
-  const angle=270+clamp(c,-100,100)*.74
-  let s=arc(170,165,136,196,344,line,8)+arc(170,165,136,270,angle,a,8)
-  for(let j=-10;j<=10;j++){
-   const k=270+j*7.4
-   s+=path(point(170,165,115,k)+' L'+point(170,165,j%5?121:126,k),j?muted:b,j%5?1:2)
-   if(!(j%5))s+=text(...point(170,168,155,k),j>0?'+'+j*10:j*10,muted,13)
-  }
-  const pos=point(170,165,136,angle)
-  $('#meter').innerHTML=s+dot(...pos,8,a)+dot(...pos,3,white)+text(170,124,v?noteName(n):'—',white,61)+text(170,157,valid?cents:'—',b,22)+text(170,183,'PITCH SHIFT',muted,11)
  }
 }
 function stop(){
@@ -413,6 +420,5 @@ $('#scale').onchange=e=>{
  refresh()
 }
 $('#theme').onchange=e=>document.body.className=e.target.value.toLowerCase()
-all('[data-layout]').forEach(el=>el.onclick=()=>drawLayout(el.dataset.layout))
-drawLayout('A');reset()
+buildPanel();reset()
 </script>
