@@ -88,6 +88,9 @@ inline constexpr bool routingSupportsWetInsert(NodeType type) noexcept {
     return routingSupportsWetPocket(type) || type == NodeType::sum || type == NodeType::mix
         || type == NodeType::splitter || type == NodeType::crossover;
 }
+inline constexpr int routingOutputBus(uint32_t nodeId) noexcept {
+    return nodeId == 16 ? 1 : nodeId == 17 ? 2 : 0;
+}
 struct RoutingNode {
     std::uint32_t id = 0;
     NodeType type = NodeType::lead;
@@ -397,7 +400,7 @@ public:
             }
 
             if (step.node.type == NodeType::output) {
-                const int bus = step.node.id == 16 ? 1 : step.node.id == 17 ? 2 : 0;
+                const int bus = routingOutputBus(step.node.id);
                 plan->outputs[size_t(bus)] = i;
                 if (bus == 0) plan->output = i;
                 plan->outputDelays[size_t(bus)].data.resize(size_t(reserve - latency.paths[index]));
@@ -1459,7 +1462,7 @@ private:
                 ++effects; break;
             }
             case NodeType::output: {
-                const int bus = n.id == 16 ? 1 : n.id == 17 ? 2 : 0;
+                const int bus = routingOutputBus(n.id);
                 if (outputBuses[size_t(bus)]) return {false, "duplicate output bus"};
                 outputBuses[size_t(bus)] = true;
                 break;

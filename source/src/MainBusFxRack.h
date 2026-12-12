@@ -98,13 +98,13 @@ inline Segment discover(const Graph& graph) {
     if (const auto validation = RoutingExecutor::validate(graph); !validation) {
         result.unavailable = "Invalid routing: " + validation.message; return result;
     }
-    int mixes = 0, outputs = 0;
+    int mixes = 0;
     for (const auto& node : graph.nodes) {
         if (node.type == NodeType::mix && node.mainControls) { result.mix = node.id; ++mixes; }
-        if (node.type == NodeType::output) { result.output = node.id; ++outputs; }
+        if (node.type == NodeType::output && routingOutputBus(node.id) == 0) result.output = node.id;
     }
-    if (mixes != 1 || outputs != 1) {
-        result.unavailable = "Rack needs one main Mix and one Output. Edit routing to choose a serial path.";
+    if (mixes != 1 || !result.output) {
+        result.unavailable = "Rack needs a main Mix and Main Out. Edit routing to choose a serial path.";
         return result;
     }
     std::vector<uint32_t> downstream{result.mix}, upstream{result.output};

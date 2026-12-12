@@ -27,7 +27,14 @@ void expectUnchanged(const rack::Edit& edit, const Graph& original, const char* 
         && edit.graph.nodes.size() == original.nodes.size(), message);
 }
 void testTuneLatency() {
-    expect(rack::add(defaultGraph(), NodeType::tune).changed, "Tune inserts on Stack");
+    auto graphWithAux = defaultGraph(false, true);
+    graphWithAux.links.push_back({2, 16, 0, 0});
+    graphWithAux.links.push_back({3, 17, 0, 0});
+    const auto tuneRack = rack::add(graphWithAux, NodeType::tune);
+    expect(tuneRack.changed && rack::discover(tuneRack.graph).editable(),
+           "Tune rack stays editable with independent auxiliary outputs");
+    expect(rack::discover(tuneRack.graph).output == 13 && hasLink(tuneRack.graph, 2, 16)
+           && hasLink(tuneRack.graph, 3, 17), "Main rack edits preserve independent auxiliary routes");
     expect(tuneMask(2, 2, 0) == 0x6b5, "D minor includes Bb");
     for (int rate : {44100, 48000, 88200, 96000, 176400, 192000}) {
         for (bool parallel : {true, false}) {
