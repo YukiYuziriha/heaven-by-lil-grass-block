@@ -74,6 +74,19 @@ The first two generated cards cannot be removed through the UI. **Reset to Basic
 derives a two-voice configuration from current basic controls and removes extra
 voice connections without resetting unrelated FX.
 
+## Align recorded voices
+
+1. Drop mono or stereo audio onto any of the eight voice lanes. This enables that voice and selects **Real**, so the lane plays its recordings with silence in the gaps. **Double** and the generated voice count control the Fake voices. Switching modes recalls each set of controls independently. The live Lead has its own route.
+2. Voice 1 starts as the timing reference. Use **REF** on any other lane to change it, then click the alignment icon on a destination lane to render its clips offline. To align one clip or event, select it and click **Align**. Use **Original / Aligned** to compare versions. File drops leave alignment for you to start.
+3. With the transport stopped, use **Play** for the selected clip or event or the triangle to preview the whole lane. This temporarily solos the recording on Main Out before voice and rack processing. Press Esc or start DAW playback to end the preview. The host needs to keep processing audio while stopped.
+4. Alt-drag a clip or event body into the DAW to export the chosen version as WAV. If the host supplies a `.bwclip`, bounce the selection to an audio file first.
+
+Open the lower pane to edit a clip's events. Tool shortcuts are **1** Pointer, **2** Time, **3** Pencil, **4** Spray, **5** Knife and **6** Eraser. Drag a header to move, Ctrl-drag to copy, drag an edge to trim or Alt-drag an edge to stretch. Shift bypasses the grid. Ctrl-click clips on one lane and press **Ctrl+J** to join them with gaps preserved. Press **Ctrl+Z** to undo. Ctrl-wheel zooms horizontally, Alt-wheel pans and Shift-wheel changes lane height. While stopped, the timeline follows seeks when the host sends the new position.
+
+In Routing, connect Lead, voice, mix or FX nodes to **Main Out**, **Out 2** or **Out 3**. The host sees **Stack Out**, **Out 2** and **Out 3**. In Bitwig, open the device's multi-out chain controls and select a chain in another track's audio input or in an Audio Receiver.
+
+HEAVEN 1.20.1 fixes CLAP project recall for plugin states larger than 1 MiB, including projects with embedded original and aligned audio.
+
 ## Add effects and routing
 
 In Stack, **+ FX** adds an effect to the main-bus rack. Tabs select actual Routing

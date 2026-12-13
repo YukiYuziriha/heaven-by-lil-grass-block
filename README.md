@@ -10,23 +10,11 @@ HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn
 
 ## Align and separate vocal outputs
 
-HEAVEN 1.20.1 fixes CLAP project recall for plugin states over 1 MiB, including projects with embedded original and aligned audio.
-
-### Recorded voices in 1.20.0
-
-Drop mono or stereo audio onto any of the eight voice lanes at the desired time. The drop enables that voice and selects **Real**. Only its clips play, including silence in gaps. **Double** and the generated voice count control the Fake voices. The live Lead has its own route and can still be heard on the main output. Switch a voice between Fake and Real to recall each set of controls independently.
-
-Voice 1 starts as the timing reference. Click **REF** on another lane to change it. Adjust the settings beneath the timeline, then click the alignment icon on a destination lane to render its clips offline. To process one clip or event, select it and click **Align**. Use **Original / Aligned** to compare versions. A new file drop never starts an alignment render.
+Drop recordings onto up to eight voice lanes, choose a **REF** lane and align the other takes to it. Compare **Original / Aligned**, then drag a WAV back to your DAW or route voices to separate outputs.
 
 ![Neon Align view with three recorded voice lanes, Voice 1 set as the reference, an aligned recording on Voice 2, and its clip detail open below the arranger](docs/showcase/align-arranger.png)
 
-With the transport stopped, press **Play** for the selected clip or event, or the triangle on a lane for the whole lane. This preview temporarily solos the edited recording on Main Out before voice and rack processing. The other outputs are silent. Esc or DAW playback ends the preview. The host needs to keep processing audio while stopped for preview to work.
-
-Click a clip to edit its events in the lower pane. The tool keys are **1** Pointer, **2** Time, **3** Pencil, **4** Spray, **5** Knife and **6** Eraser. Drag a header to move, Ctrl-drag to copy, drag an edge to trim or Alt-drag the edge to stretch. Shift bypasses the zoom-dependent grid. Ctrl-click the clips in a run on one lane, then press **Ctrl+J**. This joins them and preserves the gaps as silence. Use **Ctrl+Z** to undo.
-
-Ctrl-wheel zooms horizontally, Alt-wheel pans and Shift-wheel changes lane height. Alt-drag a clip or event body to the DAW to export the chosen version as WAV. When the host supplies a proprietary `.bwclip` instead of audio, bounce the selection to an audio file first. The timeline follows stopped seeks only when the host sends the new position.
-
-In Routing, connect your lead, voice, mix or FX nodes to **Main Out**, **Out 2** or **Out 3**. The host sees **Stack Out**, **Out 2** and **Out 3**. In Bitwig, open the device's multi-out chain controls, then choose the desired chain in another track's audio input or in an Audio Receiver.
+[Align workflow and shortcuts](docs/Getting-Started.md#align-recorded-voices)
 
 ## Included FX
 

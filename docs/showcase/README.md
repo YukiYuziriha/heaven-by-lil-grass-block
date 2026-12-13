@@ -13,14 +13,14 @@
 - [Multiband Routing](multiband-routing.gif) ([still](multiband-routing.png)): two LFOs animate the effective cutoff markers on the sliders. The inspector shows measured, pre-FX band spectra, while the three branches run through Compressor, Saturator and Stereo before recombining.
 - [Granular Routing](granular-routing.gif) ([still](granular-routing.png)): LFOs animate Grain length, Grain density and Lookback. Granular processes generated audio and feeds Reverb. The plot is a parameter guide, not a measured waveform or spectrum.
 
-Each loop is 1600 × 1060, four seconds, and 25 fps. The capture harness invokes **Fit** in the production editor and renders component snapshots with generated PCM: it isn’t a Bitwig screen recording or performance benchmark. See [`capture-readme-showcase.py`](../../source/tests/capture-readme-showcase.py).
+Each loop plays 100 frames over eight seconds at 1600 × 1060. The capture harness invokes **Fit** in the production editor and renders component snapshots with generated PCM. See [`capture-readme-showcase.py`](../../source/tests/capture-readme-showcase.py).
 
 ## Routing and Grass Block
 
 - [Neon Routing](neon-routing.gif): Lead passes through Granular to Output. The cyan wet path adds Delay and Reverb between Granular’s **Wet Out** and **Wet Return**.
 - [Grass Block Stack](grass-block-stack.gif): Doubler, voice cards and live input/output meters in the pixel-style skin.
 
-Both loops are four-second production component captures at **Motion 100%**, rendered at 25 frames per second with generated PCM. The machine-local preset-path footer is cropped out.
+Both loops play 100 frames over eight seconds. They show production component captures at **Motion 100%** with generated PCM. The machine-local preset-path footer is cropped out.
 
 ## Earlier effect demos (v1.11)
 
