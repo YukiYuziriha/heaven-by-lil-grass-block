@@ -124,7 +124,10 @@ class VoiceControls final : public juce::Component {
                 enabled.onStateChange = [this] { updateEnableCaption(); };
                 enabled.onClick = [&owner, index] {
                     // The attachment has already recorded this explicit edit.
-                    if (index >= 0 && !owner.settings().advanced) owner.setAdvancedEnabled(true);
+                    if (index < 0 || owner.isVoiceReal(size_t(index))) return;
+                    const auto settings = owner.settings();
+                    if (!settings.voiceSettings[size_t(index)].present) owner.activateFakeVoice(size_t(index));
+                    else if (!settings.advanced) owner.setAdvancedEnabled(true);
                 };
             } else {
                 addAndMakeVisible(enabled);
@@ -156,9 +159,36 @@ class VoiceControls final : public juce::Component {
                 addAndMakeVisible(remove);
             }
             selectionClicks.onClick = [this, &owner, index] {
-                if (index >= 0 && !owner.settings().advanced) owner.setAdvancedEnabled(true);
+                if (index >= 0 && !source.isMouseOver(true) && !owner.isVoiceReal(size_t(index)) && !owner.settings().advanced)
+                    owner.setAdvancedEnabled(true);
                 if (!isStack() && onSelect) onSelect();
             };
+            if (index >= 0) {
+                source.setComponentID("voiceSource" + juce::String(index + 1));
+                source.setTooltip("Fake uses the input. Real plays only this voice's arranger clips, with silence in gaps.");
+                source.onClick = [&owner, index] { owner.setVoiceReal(size_t(index), !owner.isVoiceReal(size_t(index))); };
+                addAndMakeVisible(source);
+                sourceLink = std::make_unique<juce::ParameterAttachment>(
+                    *owner.parameters.getParameter(voiceRealModeParameterId(size_t(index))),
+                    [this, &owner, index](float value) {
+                        const bool real = value >= .5f;
+                        source.setToggleState(real, juce::dontSendNotification);
+                        source.setButtonText(real ? "Real" : "Fake");
+                        remove.setVisible(index >= 2 && !real && !inArranger);
+                        if (realBank == real) return;
+                        realBank = real;
+                        const auto id = [index, real](size_t field) {
+                            return real ? voiceRealParameterId(size_t(index), field) : parameterId(index, field);
+                        };
+                        link.reset();
+                        enabled.setComponentID(id(0));
+                        link = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(owner.parameters, id(0), enabled);
+                        pitch.bindVoiceBank(owner, id(8));
+                        for (size_t i = 0; i < fields.size(); ++i) fields[i]->bindVoiceBank(owner, id(i + 1));
+                        repaint();
+                    }, nullptr);
+                sourceLink->sendInitialUpdate();
+            }
             if (!isSidechain()) addMouseListener(&selectionClicks, true);
             detail::passiveControl(*this);
             detail::passiveControl(tabCell);
@@ -182,6 +212,10 @@ class VoiceControls final : public juce::Component {
                 else if (voiceSlot >= 2) remove.setBounds(getWidth() - 58, 35, 50, 18);
                 header.removeFromLeft(compact ? 108 : 112);
                 enabled.setBounds(header.removeFromLeft(isSidechain() ? 76 : 44));
+            }
+            if (voiceSlot >= 0) {
+                if (isStack() || compact) source.setBounds(40, 8, 64, 25);
+                else source.setBounds(170, 8, 66, 25);
             }
             area.removeFromTop(5);
             std::array<ParameterKnob*, 8> controls{&pitch, fields[3].get(), fields[4].get(), fields[0].get(),
@@ -224,7 +258,11 @@ class VoiceControls final : public juce::Component {
             const juce::Rectangle<int> titleBounds{42, 10, 72, 22};
             const auto heading = isSidechain() ? "SIDECHAIN" : voiceSlot == leadSlot ? "LEAD" : "VOICE";
             g.setFont(typography::fit(g.getCurrentFont(), heading, titleBounds));
-            g.drawText(heading, titleBounds, juce::Justification::centredLeft);
+            if (voiceSlot < 0 || (!isStack() && !compact)) g.drawText(heading, titleBounds, juce::Justification::centredLeft);
+        }
+        void setInArranger(bool active) {
+            inArranger = active;
+            remove.setVisible(!active && voiceSlot >= 2 && !realBank);
         }
         void setCompact(bool value) { compact = value; resized(); }
         void setSelected(bool value) {
@@ -267,7 +305,7 @@ class VoiceControls final : public juce::Component {
         }
         void setNeon(bool value) {
             neon = value;
-            for (auto* button : std::array<juce::TextButton*, 2>{&enabled, &remove}) {
+            for (auto* button : std::array<juce::TextButton*, 3>{&enabled, &remove, &source}) {
                 button->setColour(juce::TextButton::textColourOffId, themePalette(*this, neon).text);
                 button->setColour(juce::TextButton::textColourOnId, juce::Colour(0xff17171c));
             }
@@ -311,10 +349,12 @@ class VoiceControls final : public juce::Component {
         juce::Component* stackExtra = nullptr;
         juce::Component tabCell;
         modulationui::Button enabled;
-        juce::TextButton remove, tab;
+        juce::TextButton remove, tab, source;
+        bool realBank = false, inArranger = false;
         ParameterKnob pitch;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> link;
         std::array<std::unique_ptr<ParameterKnob>, 7> fields;
+        std::unique_ptr<juce::ParameterAttachment> sourceLink;
 };
 
 namespace voiceLayout {
@@ -367,9 +407,22 @@ public:
     }
     ~DoublerPanel() override { viewport.setViewedComponent(nullptr, false); }
 
+    void setArranger(bool active) {
+        if (arranger == active) return;
+        if (active) stackExpanded = expanded;
+        arranger = active;
+        for (auto* b : {&reset, &add, &collapse}) b->setVisible(!active);
+        monitor.setVisible(!active);
+        for (auto& card : cards) card->setInArranger(active);
+        setExpanded(active || stackExpanded);
+        sync();
+        viewport.setViewPosition(0, 0);
+        resized();
+    }
+
     void sync() {
         const auto settings = owner.settings();
-        const bool showSidechain = owner.externalSidechainChannels() > 0;
+        const bool showSidechain = !arranger && owner.externalSidechainChannels() > 0;
         const bool sidechainChanged = sidechain.stackTab().isVisible() != showSidechain;
         const int previousViewX = viewport.getViewPositionX();
         const auto* revealedCard = sidechainChanged && revealedSlot ? forSlot(*revealedSlot) : nullptr;
@@ -381,11 +434,12 @@ public:
             card.stackTab().setVisible(visible);
         };
         showTab(sidechain, showSidechain);
+        showTab(lead, !arranger);
         int count = 0;
         for (size_t i = 0; i < cards.size(); ++i) {
-            const bool present = settings.voiceSettings[i].present;
-            showTab(*cards[i], present);
-            cards[i]->setDoublerInactive(!settings.doubleOn);
+            const bool present = settings.voiceSettings[i].present || owner.isVoiceReal(i);
+            showTab(*cards[i], arranger || present);
+            cards[i]->setDoublerInactive(!settings.doubleOn && !owner.isVoiceReal(i));
             if (present) ++count;
         }
         add.setEnabled(count < int(cards.size()));
@@ -440,7 +494,7 @@ public:
         using namespace voiceLayout;
         const int rowHeight = expanded ? bodyHeight : tabHeight;
         const int viewportWidth = fixedSectionWidth(width);
-        return headerHeight + rowHeight + (rowWidth() > viewportWidth ? scrollbarMetrics::voiceStrip : 0);
+        return (arranger ? 0 : headerHeight) + rowHeight + (rowWidth() > viewportWidth ? scrollbarMetrics::voiceStrip : 0);
     }
     void resized() override {
         using namespace voiceLayout;
@@ -456,7 +510,7 @@ public:
         area.removeFromTop(gap);
         monitor.setBounds(area.removeFromTop(monitorHeight).withX(headerX).withWidth(fixedWidth));
         area.removeFromTop(gap);
-        viewport.setBounds(area.withX(headerX).withWidth(fixedWidth));
+        viewport.setBounds(arranger ? getLocalBounds() : area.withX(headerX).withWidth(fixedWidth));
         const int width = rowWidth();
         const int height = expanded ? bodyHeight : tabHeight;
         int x = 0;
@@ -491,6 +545,7 @@ private:
     }
     int rowWidth() const {
         using namespace voiceLayout;
+        if (arranger) return int(cards.size()) * (voiceCardWidth + cardGap) - cardGap;
         const int count = regularTabCount();
         const bool hasSidechain = sidechain.stackTab().isVisible();
         if (expanded)
@@ -542,7 +597,7 @@ private:
     Processor& owner;
     std::optional<int> revealedSlot;
     int headerWidth = 0;
-    bool expanded = false;
+    bool expanded = false, arranger = false, stackExpanded = false;
     juce::TextButton reset, add, collapse;
     VoiceMonitor monitor{VoiceMonitor::Interaction::passive};
     juce::Component row, tabs;

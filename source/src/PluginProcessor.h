@@ -324,9 +324,31 @@ inline const auto crossoverSlopeIdStorage = [] {
 inline const char* crossoverSlopeParameterId(size_t slot) noexcept {
     return slot > 0 && slot < 16 ? crossoverSlopeIdStorage[slot - 1].c_str() : nullptr;
 }
+inline constexpr size_t realVoiceParameterStart = tuneParameterStart + 15 * tuneParameterCount;
+inline constexpr size_t realVoiceParameterStride = 10;
+inline constexpr size_t realVoiceParameterIndex(size_t slot, size_t field) noexcept {
+    return realVoiceParameterStart + slot * realVoiceParameterStride + field;
+}
+inline const auto realVoiceIdStorage = [] {
+    constexpr std::array fields{"On", "Gain", "Pan", "Delay", "Detune", "Formant",
+                                "Depth", "Rate", "Pitch", "Source"};
+    std::array<std::string, 8 * realVoiceParameterStride> ids;
+    for (size_t slot = 0; slot < 8; ++slot)
+        for (size_t field = 0; field < fields.size(); ++field)
+            ids[slot * realVoiceParameterStride + field]
+                = "voice" + std::to_string(slot + 1) + "Real" + fields[field];
+    return ids;
+}();
+inline const char* voiceRealParameterId(size_t slot, size_t field) noexcept {
+    return slot < 8 && field < realVoiceParameterStride
+        ? realVoiceIdStorage[slot * realVoiceParameterStride + field].c_str() : nullptr;
+}
+inline const char* voiceRealModeParameterId(size_t slot) noexcept {
+    return voiceRealParameterId(slot, 9);
+}
 inline const auto parameterIds = [] {
     static_assert(crossoverSlopeParameterStart + 15 == tuneParameterStart);
-    std::array<const char*, tuneParameterStart + 15 * tuneParameterCount> ids{};
+    std::array<const char*, realVoiceParameterStart + 8 * realVoiceParameterStride> ids{};
     for (size_t i = 0; i < legacyParameterIds.size(); ++i) ids[i] = legacyParameterIds[i];
     for (size_t i = 0; i < toneParameterIdStorage.size(); ++i)
         ids[legacyParameterIds.size() + i] = toneParameterIdStorage[i].c_str();
@@ -360,6 +382,8 @@ inline const auto parameterIds = [] {
     ids[masterGainMatchParameterIndex] = masterGainMatchParameterId;
     for (size_t slot = 1; slot < 16; ++slot)
         ids[crossoverSlopeParameterStart + slot - 1] = crossoverSlopeParameterId(slot);
+    for (size_t i = 0; i < realVoiceIdStorage.size(); ++i)
+        ids[realVoiceParameterStart + i] = realVoiceIdStorage[i].c_str();
     return ids;
 }();
 static_assert(parameterIds.size() <= ModulationBackend::maxTargets);
@@ -460,6 +484,10 @@ public:
     // UI requests only: host automation of advancedOn never rewrites voice parameters.
     void setAdvancedEnabled(bool);
     void resetVoicesToBasic();
+    bool isVoiceReal(size_t slot) const noexcept;
+    void setVoiceReal(size_t slot, bool real);
+    void activateRecordedVoice(size_t slot);
+    void activateFakeVoice(size_t slot);
     bool isAdvancedVisible() const { return advancedVisible.load(std::memory_order_relaxed); }
     void setAdvancedVisible(bool);
     Settings settings() const;
@@ -531,7 +559,7 @@ public:
         return valid;
     }
     heaven::align::Session& alignSession() noexcept { return align; }
-    ReferenceViewCallbacks referenceViewCallbacks() { return alignReference.callbacks(); }
+    ReferenceViewCallbacks referenceViewCallbacks();
     int externalSidechainChannels() const noexcept { return sidechainChannels.load(std::memory_order_relaxed); }
     float getCreativeGainReduction(size_t slot) const noexcept { return fxMonitor.gainReduction(slot); }
         bool readGrainSnapshot(size_t slot, RoutingGrainFrame& out) const noexcept;
@@ -571,6 +599,9 @@ private:
     juce::ValueTree copyState(bool withAlignTake = true);
     bool restoreState(const juce::XmlElement&, bool withAlignTake);
     void render(juce::AudioBuffer<float>&, juce::MidiBuffer&, bool hostBypass);
+    void startAlignAudition(size_t slot, double firstBeat, double lastBeat);
+    void stopAlignAudition() noexcept;
+    void renderAlignAudition(juce::AudioBuffer<float>& audio, const AlignPlayback*) noexcept;
     Settings settingsFromValues(const std::array<float, parameterIds.size()>&) const;
     Graph qualitySnapshot(Graph) const;
     Graph processingGraph(Graph, const Graph* previous = nullptr) const;
@@ -606,7 +637,7 @@ private:
     using FxSlotOwners = std::array<FxSlotOwner, 16>;
     bool setRoutingGraphImpl(const Graph&, juce::String& error, const uint64_t* historyRevision);
     bool setRoutingGraphLocked(const Graph&, juce::String& error, bool restoreHistory = false);
-    void reconnectVoiceLocked(size_t slot);
+    static void reconnectVoice(Graph&, size_t slot, bool directFallback = false);
     void disconnectVoiceLocked(size_t slot);
 
 
@@ -668,7 +699,12 @@ private:
     AlignPlaybackExchange alignPlaybackExchange;
     juce::ThreadPool alignPlaybackWorker{1};
     std::atomic<uint64_t> alignPlaybackGeneration{0};
-    std::atomic<uint8_t> alignPlaybackAssigned{0};
+    // The control thread publishes one request at a time. Audio owns its clock.
+    std::atomic<uint64_t> alignAuditionToken{0};
+    std::atomic<size_t> alignAuditionSlot{0};
+    std::atomic<double> alignAuditionFirst{0.0}, alignAuditionLast{0.0};
+    uint64_t alignAuditionSerial = 0, audioAuditionToken = 0;
+    uint64_t audioAuditionFrames = 0, audioAuditionWaitFrames = 0;
     uint64_t alignPlaybackRevision = std::numeric_limits<uint64_t>::max();
     double alignPlaybackTempo = 0.0, alignPlaybackRate = 0.0;
     ProcessingRequirements activeRequirements;

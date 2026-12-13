@@ -31,6 +31,28 @@ int main() {
         const auto later = playback->sample(0, 2000000.5);
         if (std::abs(actual[0] - later[0]) > 1e-5f || std::abs(actual[1] - later[1]) > 1e-5f)
             throw std::runtime_error("distant clip differs");
+        heaven::align::ReferenceClip container;
+        container.id = "container";
+        container.beats = 4;
+        container.container = true;
+        container.events = {a};
+        lanes[1] = {container};
+        heaven::align::TempoMap tempo;
+        tempo.observe({0, 0, 120});
+        tempo.observe({1, .5, 90});
+        const auto mapped = vocalstack::AlignPlayback::render(lanes, rate, 120, &tempo);
+        if (!mapped) throw std::runtime_error("mapped playback failed");
+        expected = heaven::align::renderReferenceStereo({container}, 0, 4, rate,
+            [&tempo](double beat) { return tempo.secondsAt(beat); });
+        const double mappedBeat = 1.375;
+        const auto frame = size_t(std::llround(tempo.secondsAt(mappedBeat) * rate));
+        bool present = false;
+        const auto mappedSample = mapped->sample(1, mappedBeat, &present);
+        if (!present || std::abs(mappedSample[0] - expected.first[frame]) > 1e-5f
+            || std::abs(mappedSample[1] - expected.second[frame]) > 1e-5f)
+            throw std::runtime_error("tempo-mapped stereo playback differs from export");
+        mapped->sample(1, 3.0, &present);
+        if (present) throw std::runtime_error("container gap reported audio presence");
         vocalstack::AlignPlaybackExchange exchange;
         exchange.publish(std::move(playback));
         const auto* held = exchange.acquire();

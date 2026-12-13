@@ -544,7 +544,8 @@ inline std::vector<float> pitchRatios(const std::vector<float>& g, const std::ve
 }
 
 inline std::vector<float> psola(const std::vector<float>& y, unsigned sr, size_t hop, const std::vector<float>& pitch,
-                                const std::vector<float>& ratio, const Settings& s)
+                                const std::vector<float>& ratio, const Settings& s,
+                                std::vector<float>* linked = nullptr)
 {
     const size_t len = y.size();
     const float pi = 3.14159265358979323846f;
@@ -573,6 +574,7 @@ inline std::vector<float> psola(const std::vector<float>& y, unsigned sr, size_t
         a = std::max(next, a + 1);
     }
     std::vector<float> out(len, 0.0f), wsum(len, 0.0f);
+    std::vector<float> linkedOut(linked ? len : 0, 0.0f);
     float ts = 0.0f;
     size_t mi = 0;
     while ((size_t) ts < len)
@@ -599,12 +601,18 @@ inline std::vector<float> psola(const std::vector<float>& y, unsigned sr, size_t
             const float f = src - k;
             const float v = y[(size_t) k] * (1.0f - f) + y[(size_t) k + 1] * f;
             out[(size_t) o] += v * w;
+            if (linked) linkedOut[(size_t) o] += ((*linked)[(size_t) k] * (1.0f - f) + (*linked)[(size_t) k + 1] * f) * w;
             wsum[(size_t) o] += w;
         }
         ts += std::max(tp / r, 1.0f);
     }
     for (size_t i = 0; i < len; ++i)
         out[i] = wsum[i] > 0.05f ? out[i] / wsum[i] : y[i] * (wsum[i] / 0.05f);
+    if (linked) {
+        for (size_t i = 0; i < len; ++i)
+            linkedOut[i] = wsum[i] > 0.05f ? linkedOut[i] / wsum[i] : (*linked)[i] * (wsum[i] / 0.05f);
+        *linked = std::move(linkedOut);
+    }
     return out;
 }
 

@@ -138,12 +138,219 @@ bool checkImport(const juce::File& storage)
     file.deleteFile();
     return false;
 }
+
+bool checkLaneAlignment(const juce::File& storage)
+{
+    using namespace heaven::align;
+    using vocalstack::AlignReferenceController;
+    constexpr unsigned renderRate = 8000;
+    auto left = std::make_shared<std::vector<float>>(renderRate / 4);
+    auto right = std::make_shared<std::vector<float>>(left->size());
+    for (size_t i = 0; i < left->size(); ++i) {
+        (*left)[i] = .25f * std::sin(i * .15f);
+        (*right)[i] = -(*left)[i];
+    }
+    const auto clip = [&](const std::string& id, double beat) {
+        return ReferenceClip{id, beat, .5, 0, .25, renderRate, left, {}, right};
+    };
+    auto first = clip("event", 0);
+    ReferenceClip container;
+    container.id = "container";
+    container.beats = 1.0;
+    container.container = true;
+    container.events = {first};
+
+    Session session;
+    AlignReferenceController controller(session, [] {}, storage);
+    controller.observeTransport(0, 120, 0, renderRate, false);
+    juce::ValueTree project("AlignReference");
+    project.addChild(ReferenceStore::encodeLane({clip("ref1", 0), clip("ref2", 4)}, "Voice3"), -1, nullptr);
+    project.addChild(ReferenceStore::encodeLane({container, clip("aligned", 4), clip("unmatched", 8)}, "Voice2"), -1, nullptr);
+    controller.restore(project);
+    auto cb = controller.callbacks();
+    if (!cb.setVoiceReference("voice3") || !cb.snapshot().lanes[2].reference) return false;
+    const auto wait = [&] {
+        auto lane = cb.snapshot().lanes[1];
+        for (int attempt = 0; lane.aligning && attempt < 400; ++attempt) {
+            juce::Thread::sleep(5);
+            lane = cb.snapshot().lanes[1];
+        }
+        return lane;
+    };
+    cb.alignLane("voice2", {});
+    auto lane = wait();
+    if (lane.aligning || !lane.useAligned || !lane.alignmentMessage.contains("1 skipped")
+        || lane.clips.size() != 3 || lane.clips[2].aligned || !lane.clips[1].aligned
+        || !lane.clips[0].events.front().useAligned || !lane.clips[0].events.front().aligned) return false;
+    const auto prior = lane.clips[1].aligned;
+    for (size_t i = 0; i < prior->samples->size(); ++i)
+        if (std::abs((*prior->samples)[i] + (*prior->rightSamples)[i]) > 1e-5f) return false;
+
+    if (!cb.setVoiceReference("voice4")) return false;
+    cb.alignLane("voice2", {});
+    if (wait().clips[1].aligned != prior || !cb.setVoiceReference("voice3")) return false;
+    if (!cb.useLaneAligned("voice2", false) || !cb.useAligned("detail/voice2/container", "event", true)) return false;
+    const auto saved = controller.save();
+    controller.restore(saved);
+    auto restored = cb.snapshot();
+    return restored.lanes[2].reference && !restored.lanes[1].useAligned
+        && restored.lanes[1].clips[0].events.front().useAligned
+        && restored.lanes[1].clips[0].events.front().rightSamples
+        && !restored.lanes[1].clips[1].useAligned && restored.lanes[1].clips[1].aligned;
+}
+bool checkRecordedSources()
+{
+    using namespace vocalstack;
+    constexpr double beatStep = 2.0 / rate;
+    constexpr float lead = .125f, voice = .2f;
+    AlignPlayback playback;
+    for (size_t slot = 0; slot < 5; ++slot) {
+        playback.lanes[slot].assigned = true;
+        playback.lanes[slot].clips.push_back({0., 1., std::vector<float>(24000, slot == 3 ? 0.f : voice),
+            std::vector<float>(24000, slot == 3 ? voice : -voice)});
+    }
+    Settings settings;
+    settings.doubleOn = settings.levelOn = false;
+    settings.realVoices = 0x1f;
+    for (size_t slot = 0; slot < 5; ++slot) settings.realVoiceSettings[slot].enabled = true;
+    auto graph = defaultGraph(false);
+    std::erase_if(graph.links, [](const auto& link) { return link.source == 5 || link.source == 6; });
+    graph.links.push_back({5, 16, 0});
+    graph.links.push_back({6, 17, 0});
+    for (const bool reserveLatency : {false, true}) {
+        auto engine = std::make_unique<VocalEngine>();
+        engine->prepare(rate, 2, 2, settings, 0, reserveLatency);
+        if (!engine->requestGraph(graph, 0xff, 0x18)) return false;
+        constexpr int count = 137;
+        std::array<float, count> input, left{}, right{}, out2L{}, out2R{}, out3L{}, out3R{};
+        input.fill(lead);
+        const float* in[]{input.data(), input.data()};
+        float* out[]{left.data(), right.data()};
+        engine->setAuxiliaryOutputs(out2L.data(), out2R.data(), out3L.data(), out3R.data());
+        for (int block = 0; block < 16; ++block) {
+            engine->setAlignPlayback(&playback, .15 + block * count * beatStep, beatStep);
+            engine->process(in, out, count, settings);
+        }
+        const auto close = [](float a, float b) { return std::abs(a - b) < 1.e-6f; };
+        const float mainVoices = 3.f * voice * std::sqrt(2.f / 3.f);
+        if (!close(left.back(), lead + mainVoices) || !close(right.back(), lead - mainVoices)
+            || !close(out2L.back(), 0.f) || !close(out2R.back(), voice)
+            || !close(out3L.back(), voice) || !close(out3R.back(), -voice)) return false;
+        engine->setAlignPlayback(&playback, 2., beatStep, true);
+        engine->process(in, out, count, settings);
+        if (!close(left.back(), lead) || !close(right.back(), lead)
+            || out2L.back() != 0.f || out2R.back() != 0.f || out3L.back() != 0.f || out3R.back() != 0.f)
+            return false;
+    }
+    return true;
+}
+
+bool checkStoppedPlayhead(vocalstack::Processor& processor)
+{
+    PlayHead stopped;
+    processor.setPlayHead(&stopped);
+    stopped.position.setPpqPosition(12.375);
+    juce::AudioBuffer<float> silent(2, 0);
+    juce::MidiBuffer midi;
+    processor.processBlock(silent, midi);
+    processor.setPlayHead(nullptr);
+    return processor.referenceViewCallbacks().snapshot().playheadBeat == 12.375;
+}
+
+bool checkSourceSettings()
+{
+    using namespace vocalstack;
+    auto owner = std::make_unique<Processor>();
+    auto& processor = *owner;
+    const auto set = [&](const char* id, float value) {
+        auto* parameter = processor.parameters.getParameter(id);
+        parameter->setValueNotifyingHost(parameter->convertTo0to1(value));
+    };
+    constexpr size_t slot = 4;
+    set(voiceParameterId(slot, size_t(1)), -3);
+    set(voiceRealParameterId(slot, 0), 0);
+    processor.activateRecordedVoice(slot);
+    const auto initial = processor.settings();
+    const auto& real = initial.realVoiceSettings[slot];
+    if (!processor.isVoiceReal(slot) || initial.voiceSettings[slot].present || !real.enabled
+        || real.gainDb != 0.f || real.pan != 0.f || real.pitchSemitones != 0.f
+        || real.formantSemitones != 0.f || real.detuneCents != 0.f || real.delayMs != 0.f) return false;
+    set(voiceRealParameterId(slot, 8), 3);
+    processor.setVoiceReal(slot, false);
+    if (processor.isVoiceReal(slot) || std::abs(processor.settings().voiceSettings[slot].gainDb + 3.f) > 1.e-4f)
+        return false;
+    processor.setVoiceReal(slot, true);
+    juce::MemoryBlock state;
+    processor.getStateInformation(state);
+    auto reopened = std::make_unique<Processor>();
+    reopened->setStateInformation(state.getData(), int(state.getSize()));
+    return reopened->isVoiceReal(slot)
+        && std::abs(reopened->settings().realVoiceSettings[slot].pitchSemitones - 3.f) < 1.e-4f;
+}
+
+bool checkStoppedAudition()
+{
+    using namespace heaven::align;
+    auto owner = std::make_unique<vocalstack::Processor>();
+    auto& processor = *owner;
+    auto left = std::make_shared<std::vector<float>>(size_t(rate / 4), .25f);
+    auto right = std::make_shared<std::vector<float>>(left->size(), -.5f);
+    ReferenceClip clip{"audition", 1., .5, 0., .25, unsigned(rate), left, {}, right};
+    clip.fadeIn = clip.fadeOut = 0.0;
+    juce::ValueTree reference("AlignReference");
+    reference.addChild(ReferenceStore::encodeLane({clip}, "Voice3"), -1, nullptr);
+    juce::ValueTree project("VocalStack");
+    project.addChild(reference, -1, nullptr);
+    juce::MemoryBlock state;
+    juce::AudioProcessor::copyXmlToBinary(*project.createXml(), state);
+    processor.setStateInformation(state.getData(), int(state.getSize()));
+    processor.prepareToPlay(rate, blockSize);
+    auto callbacks = processor.referenceViewCallbacks();
+    PlayHead clock;
+    processor.setPlayHead(&clock);
+    clock.position.setIsPlaying(false);
+    juce::AudioBuffer<float> audio(processor.getTotalNumOutputChannels(), blockSize);
+    juce::MidiBuffer midi;
+    callbacks.audition(2, 1.125, 1.135);
+    for (int attempt = 0; callbacks.auditionActive() && attempt < 160; ++attempt) {
+        juce::Timer::callPendingTimersSynchronously();
+        for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+            std::fill_n(audio.getWritePointer(channel), blockSize, .75f);
+        processor.processBlock(audio, midi);
+        if (callbacks.auditionActive()) juce::Thread::sleep(5);
+    }
+    if (callbacks.auditionActive() || std::abs(audio.getSample(0, 100) - .25f) > .001f
+        || std::abs(audio.getSample(1, 100) + .5f) > .001f
+        || audio.getSample(0, 350) != 0.f || audio.getSample(1, 350) != 0.f) return false;
+    for (int channel = 2; channel < audio.getNumChannels(); ++channel)
+        if (audio.getMagnitude(channel, 0, blockSize) != 0.f) return false;
+    callbacks.audition(2, 1., 1.5);
+    callbacks.stopAudition();
+    if (callbacks.auditionActive()) return false;
+    callbacks.audition(2, 1., 1.5);
+    processor.processBlockBypassed(audio, midi);
+    if (callbacks.auditionActive()) return false;
+    callbacks.audition(2, 1., 1.5);
+    clock.position.setIsPlaying(true);
+    processor.processBlock(audio, midi);
+    processor.setPlayHead(nullptr);
+    return !callbacks.auditionActive();
+}
 }
 
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceScope;
+    std::cerr << "Checking recorded sources\n";
+    if (!checkRecordedSources()) return 20;
+    std::cerr << "checkSourceSettings\n";
+    if (!checkSourceSettings()) return 21;
+    std::cerr << "checkStoppedAudition\n";
+    if (!checkStoppedAudition()) return 23;
+    std::cerr << "checkImport\n";
     if (!checkImport(juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("heaven-align-import-" + juce::Uuid().toString()))) return 1;
+    std::cerr << "checkLaneAlignment\n";
+    if (!checkLaneAlignment({})) return 19;
     const auto sourceOwner = std::make_unique<vocalstack::Processor>();
     auto& processor = *sourceOwner;
     PlayHead clock;
@@ -203,6 +410,7 @@ int main()
     if (!reopened.alignSession().hasReferenceGuide() || !reopened.alignSession().readyTake()) return 5;
     if (reopened.getLatencySamples() != processor.getLatencySamples()) return 6;
     processor.setPlayHead(nullptr);
+    if (!checkStoppedPlayhead(processor)) return 22;
     const auto storage = juce::File::getSpecialLocation(juce::File::tempDirectory)
         .getChildFile("heaven-align-host-test-" + juce::Uuid().toString());
     const bool sharedWorks = checkShared(storage);

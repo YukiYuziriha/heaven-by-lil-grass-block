@@ -12,7 +12,8 @@ using namespace vocalstack;
 namespace {
 TextButton* findButton(Component& root, const String& text) {
     for (auto* child : root.getChildren()) {
-        if (auto* b = dynamic_cast<TextButton*>(child); b && b->getButtonText().startsWith(text) && b->isVisible())
+        if (text == "Align" && child->getComponentID() == "alignViewTab") return dynamic_cast<TextButton*>(child);
+        if (auto* b = dynamic_cast<TextButton*>(child); text != "Align" && b && b->getButtonText().startsWith(text) && b->isVisible())
             return b;
         if (auto* b = findButton(*child, text)) return b;
     }
@@ -29,6 +30,72 @@ Component* findComponent(Component& root, const String& id) {
     for (auto* child : root.getChildren())
         if (auto* found = findComponent(*child, id)) return found;
     return nullptr;
+}
+
+int renderShowcase(const File& output) {
+    _putenv_s("HEAVEN_ALIGN_PROTO", "");
+    constexpr unsigned rate = 48000;
+    const auto recording = [=](double shift) {
+        auto pcm = std::make_shared<std::vector<float>>(rate * 3);
+        for (size_t i = 0; i < pcm->size(); ++i) {
+            const auto time = double(i) / rate - shift;
+            for (const double onset : {0.12, 0.95, 1.78, 2.45}) {
+                const double t = time - onset;
+                if (t <= 0 || t >= .4) continue;
+                const double phase = MathConstants<double>::twoPi * (150 * t + 45 * t * t);
+                (*pcm)[i] = float(.5 * std::sin(MathConstants<double>::pi * t / .4)
+                                  * (std::sin(phase) + .25 * std::sin(2 * phase)));
+            }
+        }
+        return pcm;
+    };
+    using namespace heaven::align;
+    ReferenceClip lead{"lead", 1, 6, 0, 3, rate, recording(0)};
+    ReferenceClip doubleTake{"double", 1, 6, 0, 3, rate, recording(.12)};
+    ReferenceClip harmony{"harmony", 9, 6, 0, 3, rate, recording(.04)};
+    ValueTree reference("AlignReference"), project("VocalStack");
+    reference.appendChild(ReferenceStore::encodeLane({lead}, "Local"), nullptr);
+    reference.appendChild(ReferenceStore::encodeLane({doubleTake}, "Voice2"), nullptr);
+    reference.appendChild(ReferenceStore::encodeLane({harmony}, "Voice3"), nullptr);
+    project.appendChild(reference, nullptr);
+    MemoryBlock state;
+    AudioProcessor::copyXmlToBinary(*project.createXml(), state);
+    const auto owner = std::make_unique<Processor>(output.getChildFile("reference-store"));
+    owner->prepareToPlay(rate, 480);
+    owner->setStateInformation(state.getData(), int(state.getSize()));
+    auto edits = owner->referenceViewCallbacks();
+    edits.alignLane("voice2", {});
+    for (int attempt = 0; attempt < 400 && edits.snapshot().lanes[1].aligning; ++attempt) pump(10);
+    if (!edits.snapshot().lanes[1].useAligned) return 40;
+
+    for (const int skin : {0, 1, 2, 3}) {
+        owner->setSkin(skin);
+        for (const int width : {940, 1440}) {
+            Component peer;
+            peer.setVisible(true);
+            Editor editor(*owner);
+            peer.addAndMakeVisible(editor);
+            editor.getProperties().set(vocalstackAnimationTimeOverrideProperty, 0.0);
+            clickButton(editor, "Align");
+            editor.setSize(width, 1080);
+            pump(40);
+            auto* view = findComponent(editor, "alignReferenceTimeline");
+            if (!view || !view->isVisible()) return 41;
+            const Point<float> p{float(146 + (view->getWidth() - 154) * 3 / 16), 152};
+            const auto now = Time::getCurrentTime();
+            view->mouseDoubleClick(MouseEvent{Desktop::getInstance().getMainMouseSource(), p,
+                ModifierKeys(ModifierKeys::leftButtonModifier), 1, 0, 0, 0, 0, view, view, now, p, now, 2, false});
+            const auto image = editor.createComponentSnapshot(editor.getLocalBounds());
+            const auto path = output.getChildFile("align-showcase-" + String(skin) + "-" + String(width) + ".png");
+            TemporaryFile temporary(path);
+            auto stream = temporary.getFile().createOutputStream();
+            if (!stream || !PNGImageFormat().writeImageToStream(image, *stream)) return 42;
+            stream.reset();
+            if (!temporary.overwriteTargetFileWithTemporary()) return 43;
+            std::cout << "Offscreen " << path.getFullPathName() << '\n';
+        }
+    }
+    return 0;
 }
 
 int renderExportLayouts(const File& output) {
@@ -88,6 +155,7 @@ int renderExportLayouts(const File& output) {
     Component peer;
     Editor editor(owner);
     editor.getProperties().set(vocalstackAnimationTimeOverrideProperty, 0.0);
+    peer.setVisible(true); // Offscreen component tree, no native peer.
     peer.addAndMakeVisible(editor);
     peer.setSize(940, 900);
     clickButton(editor, "Align");
@@ -95,22 +163,74 @@ int renderExportLayouts(const File& output) {
     auto* panel = findComponent(editor, "alignPanel");
     if (!panel) return 8;
     const auto* drag = findComponent(*panel, "alignDragWav");
-    const auto* timeline = findComponent(*panel, "alignReferenceTimeline");
-    if (!drag || !drag->isEnabled() || !timeline || !timeline->isVisible()) return 9;
-    const std::array<const char*, 5> names{"01-capture-banner", "02-capture-toolbar", "03-waveform-action",
-                                           "04-controls-action", "05-footer-action"};
-    for (size_t i = 0; i < names.size(); ++i) {
-        panel->getProperties().set("alignPreviewDropPlacement", int(i));
-        panel->resized();
-        pump(150);
-        const auto path = output.getChildFile(String(names[i]) + ".png");
-        TemporaryFile temporary(path);
-        auto stream = temporary.getFile().createOutputStream();
-        const auto image = editor.createComponentSnapshot(editor.getLocalBounds(), true, 1.0f);
-        if (!stream || !PNGImageFormat().writeImageToStream(image, *stream)) return 10;
-        stream.reset();
-        if (!temporary.overwriteTargetFileWithTemporary()) return 11;
-        std::cout << path.getFullPathName() << " " << image.getWidth() << "x" << image.getHeight() << "\n";
+    auto* timeline = findComponent(*panel, "alignReferenceTimeline");
+    if (!drag || drag->isVisible() || !timeline || !timeline->isVisible()) return 9;
+    auto* align = dynamic_cast<AlignPanel*>(panel);
+    if (!align || align->handleEditorKey(KeyPress(KeyPress::spaceKey))) return 12;
+    const char* names[] = {"Pointer", "Time", "Pencil", "Spray", "Knife", "Erase"};
+    for (int i = 0; i < 6; ++i) {
+        auto* button = dynamic_cast<TextButton*>(findComponent(*panel, String("alignTool") + names[i]));
+        if (!button || !align->handleEditorKey(KeyPress('1' + i)) || !button->getToggleState()) return 13 + i;
+    }
+    align->handleEditorKey(KeyPress('1'));
+    // Exercise the real JUCE hit tests. Two captured phrases span beats 0..16,
+    // separated by a 1.5 beat gap. Header clicks select without changing timing.
+    const auto click = [&](float x, float y, int mods = 0) {
+        const Point<float> point{x, y};
+        const auto now = Time::getCurrentTime();
+        const auto mouse = [&](int flags) {
+            return MouseEvent{Desktop::getInstance().getMainMouseSource(), point, ModifierKeys(flags),
+                1, 0, 0, 0, 0, timeline, timeline, now, point, now, 1, false};
+        };
+        timeline->mouseDown(mouse(mods | ModifierKeys::leftButtonModifier));
+        timeline->mouseUp(mouse(mods));
+    };
+    click(200, 89);
+    click(525, 89, ModifierKeys::ctrlModifier);
+    if (!align->handleEditorKey(KeyPress('J', ModifierKeys::ctrlModifier, 0))) return 30;
+    auto joined = references.snapshot().lanes.front().clips;
+    if (joined.size() != 1 || !joined.front().container || joined.front().events.size() != 2
+        || std::abs(joined.front().events.back().beat - 7.5) > 1e-6) return 31;
+    if (!align->handleEditorKey(KeyPress('Z', ModifierKeys::ctrlModifier, 0))
+        || references.snapshot().lanes.front().clips.size() != 2) return 32;
+    align->handleEditorKey(KeyPress('5'));
+    click(233, 90);
+    if (references.snapshot().lanes.front().clips.size() != 3) return 33;
+    align->handleEditorKey(KeyPress('Z', ModifierKeys::ctrlModifier, 0));
+    align->handleEditorKey(KeyPress('1'));
+    click(200, 89);
+    auto* strip = findComponent(*panel->getParentComponent(), "voiceTabStrip");
+    if (!strip) return 34;
+    auto* source = dynamic_cast<TextButton*>(findComponent(*strip, "voiceSource1"));
+    if (!source) return 35;
+    for (auto* c = static_cast<Component*>(source); c; c = c->getParentComponent()) {
+        if (!c->isVisible()) {
+            std::cerr << "Hidden ancestor " << c->getComponentID() << " " << c->getName() << "\n";
+            return 20;
+        }
+    }
+    owner.setVoiceReal(0, false);
+    source->onClick();
+    if (!owner.isVoiceReal(0) || source->getButtonText() != "Real"
+        || !findComponent(*strip, "voice1RealPitch")) return 21;
+    source->onClick();
+    if (owner.isVoiceReal(0) || source->getButtonText() != "Fake"
+        || !findComponent(*strip, "voice1Pitch")) return 22;
+    owner.setVoiceReal(0, true);
+    for (int skin = 0; skin < 4; ++skin) {
+        owner.setSkin(skin);
+        for (int width : {940, 1440}) {
+            editor.setSize(width, 1330);
+            pump(130);
+            const auto path = output.getChildFile("arranger-" + String(skin) + "-" + String(width) + ".png");
+            TemporaryFile temporary(path);
+            auto stream = temporary.getFile().createOutputStream();
+            const auto image = editor.createComponentSnapshot(editor.getLocalBounds(), true, 1.0f);
+            if (!stream || !PNGImageFormat().writeImageToStream(image, *stream)) return 10;
+            stream.reset();
+            if (!temporary.overwriteTargetFileWithTemporary()) return 11;
+            std::cout << "Offscreen " << path.getFullPathName() << "\n";
+        }
     }
     std::cout << "Aligned WAV round trip preserved every sample\n";
     return 0;
@@ -152,7 +272,7 @@ int checkHeaderLayout() {
         if (!checkViews(940, false)) return 20 + skin;
         auto* timeline = findComponent(editor, "alignReferenceTimeline");
         auto* mix = findComponent(editor, "alignReferenceMix");
-        if (!timeline || !mix || !timeline->isVisible()) return 26;
+        if (!timeline || !mix || mix->isVisible() || !timeline->isVisible()) return 26;
         const auto firstWidth = timeline->getWidth();
         const auto settingsWidth = mix->getWidth();
         if (!checkViews(1240, false) || timeline->getWidth() - firstWidth != 300
@@ -181,6 +301,7 @@ int main(int argc, char** argv) {
     ScopedJuceInitialiser_GUI gui;
     const File out = File::getCurrentWorkingDirectory().getChildFile(argc > 1 ? argv[1] : "align-shots");
     out.createDirectory();
+    if (argc > 2 && std::string(argv[2]) == "showcase") return renderShowcase(out);
     if (argc > 2 && std::string(argv[2]) == "export-layouts") return renderExportLayouts(out);
     if (argc > 2 && std::string(argv[2]) == "check-header") return checkHeaderLayout();
     const char* skins[] = {"device", "neon", "spectral", "grass"};

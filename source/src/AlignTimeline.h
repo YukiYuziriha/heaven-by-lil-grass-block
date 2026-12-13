@@ -30,10 +30,17 @@ struct ReferenceClip {
     std::vector<ReferenceClip> events;
     std::shared_ptr<const ReferenceClip> aligned;
     bool useAligned = false;
+    bool versionOverride = false;
+    std::vector<std::pair<double, double>> backingWarp;
     bool operator==(const ReferenceClip&) const = default;
 };
 
 using ReferenceLane = std::vector<ReferenceClip>;
+
+inline bool hasAlignedReference(const ReferenceClip& clip) {
+    return clip.aligned || std::any_of(clip.events.begin(), clip.events.end(),
+        [](const auto& event) { return bool(event.aligned); });
+}
 
 inline ReferenceLane clipEvents(const ReferenceClip& clip) {
     if (clip.container) return clip.events;
@@ -41,8 +48,6 @@ inline ReferenceLane clipEvents(const ReferenceClip& clip) {
     event.beat = 0;
     event.fadeIn = event.fadeOut = -1;
     event.muted = false;
-    event.aligned.reset();
-    event.useAligned = false;
     return {event};
 }
 
@@ -57,6 +62,15 @@ inline double sourceSecondsAt(const ReferenceClip& clip, double relativeBeat) {
     const std::pair<double, double> after = upper == warp.end()
         ? std::pair{clip.beats, clip.sourceOffset + clip.sourceDuration} : *upper;
     return std::lerp(before.second, after.second, (relativeBeat - before.first) / (after.first - before.first));
+}
+
+inline std::vector<std::pair<double, double>> referenceBackingWarp(const ReferenceClip& clip) {
+    if (!clip.backingWarp.empty()) return clip.backingWarp;
+    if (clip.sourceWarp.empty()) return {};
+    auto knots = clip.sourceWarp;
+    if (knots.front().first > 0.0) knots.insert(knots.begin(), {0.0, clip.sourceOffset});
+    if (knots.back().first < clip.beats) knots.emplace_back(clip.beats, clip.sourceOffset + clip.sourceDuration);
+    return knots;
 }
 
 inline bool validReferenceClip(const ReferenceClip& clip) {
@@ -89,25 +103,47 @@ inline bool validReferenceClip(const ReferenceClip& clip) {
         previousBeat = beat;
         previousTime = seconds;
     }
+    if (!clip.backingWarp.empty()) {
+        if (clip.backingWarp.size() < 2) return false;
+        previousBeat = -std::numeric_limits<double>::infinity();
+        previousTime = -1.0;
+        for (const auto& [beat, seconds] : clip.backingWarp) {
+            if (!std::isfinite(beat) || !(beat > previousBeat && seconds > previousTime
+                && seconds >= 0.0 && seconds <= (double(clip.samples->size()) + 0.5) / clip.sampleRate)) return false;
+            previousBeat = beat;
+            previousTime = seconds;
+        }
+    }
     return true;
 }
 
 // Keep the intersection in timeline coordinates and refer to the same underlying recording.
 inline ReferenceClip referenceSlice(const ReferenceClip& clip, double firstBeat, double lastBeat) {
+    const double originalEnd = clip.beat + clip.beats;
     const double first = std::max(firstBeat, clip.beat);
-    const double last = std::min(lastBeat, clip.beat + clip.beats);
+    const double last = std::min(lastBeat, originalEnd);
     if (!(last > first)) return {};
-    const double left = first - clip.beat, right = last - clip.beat;
+    if (first == clip.beat && last == originalEnd) return clip;
+    const double left = first - clip.beat;
+    const double right = last == originalEnd ? clip.beats : last - clip.beat;
     auto result = clip;
     result.beat = first;
     result.beats = last - first;
-    if (result.beats != clip.beats) { result.aligned.reset(); result.useAligned = false; }
+    if (clip.aligned && (left != 0.0 || right != clip.beats)) {
+        auto version = referenceSlice(*clip.aligned, left, right);
+        version.beat = 0.0;
+        version.beats = result.beats;
+        if (!validReferenceClip(version)) return {};
+        result.aligned = std::make_shared<const ReferenceClip>(std::move(version));
+    }
     if (left > 0) result.fadeIn = -1;
     if (right < clip.beats) result.fadeOut = -1;
     if (clip.container) {
         for (auto& event : result.events) event.beat -= left;
         return result;
     }
+    result.backingWarp = referenceBackingWarp(clip);
+    for (auto& marker : result.backingWarp) marker.first -= left;
     result.sourceOffset = sourceSecondsAt(clip, left);
     result.sourceWarp.clear();
     result.sourceDuration = sourceSecondsAt(clip, right) - result.sourceOffset;
@@ -120,48 +156,68 @@ inline ReferenceClip referenceSlice(const ReferenceClip& clip, double firstBeat,
 // retained by shared ownership, so linear clips can reveal their trimmed audio again.
 inline ReferenceClip resizeReferenceClip(const ReferenceClip& clip, double first, double last) {
     if (!validReferenceClip(clip) || !std::isfinite(first) || !std::isfinite(last) || !(last > first)) return {};
+    const auto resizeVersion = [&](ReferenceClip& result) {
+        if (!clip.aligned) return;
+        const auto relativeFirst = result.beat - clip.beat;
+        const auto relativeLast = relativeFirst + result.beats;
+        auto version = resizeReferenceClip(*clip.aligned, relativeFirst, relativeLast);
+        if (std::abs(version.beat - relativeFirst) <= 1e-8 && std::abs(version.beats - result.beats) <= 1e-8) {
+            version.beat = 0.0;
+            version.beats = result.beats;
+            if (validReferenceClip(version)) {
+                result.aligned = std::make_shared<const ReferenceClip>(std::move(version));
+                return;
+            }
+        }
+        result.aligned.reset();
+        if (!hasAlignedReference(result)) {
+            result.useAligned = false;
+            result.versionOverride = false;
+        }
+    };
     if (clip.container) {
         auto result = clip;
-        result.aligned.reset();
-        result.useAligned = false;
         for (auto& event : result.events) event.beat += clip.beat - first;
         result.beat = first;
         result.beats = last - first;
+        resizeVersion(result);
         return result;
     }
-    const auto left = clip.sourceWarp.empty() ? std::pair{clip.beats, clip.sourceOffset + clip.sourceDuration}
-                                               : clip.sourceWarp.front();
-    const auto right = clip.sourceWarp.empty() ? std::pair{0.0, clip.sourceOffset} : clip.sourceWarp.back();
-    const double leftRate = left.first > 0.0 ? (left.second - clip.sourceOffset) / left.first
-                                             : clip.sourceDuration / clip.beats;
-    const double rightRate = right.first < clip.beats ? (clip.sourceOffset + clip.sourceDuration - right.second) / (clip.beats - right.first)
-                                                       : clip.sourceDuration / clip.beats;
-    const double maximum = double(clip.samples->size()) / clip.sampleRate;
-    first = std::max(first, clip.beat - clip.sourceOffset / leftRate);
-    last = std::min(last, clip.beat + clip.beats + (maximum - clip.sourceOffset - clip.sourceDuration) / rightRate);
+    const auto backing = referenceBackingWarp(clip);
+    const auto slope = [](const auto& a, const auto& b) { return (b.second - a.second) / (b.first - a.first); };
+    const auto rate = clip.sourceDuration / clip.beats;
+    const auto left = backing.empty() ? std::pair{0.0, clip.sourceOffset} : backing.front();
+    const auto right = backing.empty() ? std::pair{clip.beats, clip.sourceOffset + clip.sourceDuration} : backing.back();
+    const auto leftRate = backing.empty() ? rate : slope(backing[0], backing[1]);
+    const auto rightRate = backing.empty() ? rate : slope(backing[backing.size() - 2], backing.back());
+    const auto maximum = double(clip.samples->size()) / clip.sampleRate;
+    first = std::max(first, clip.beat + left.first - left.second / leftRate);
+    last = std::min(last, clip.beat + right.first + (maximum - right.second) / rightRate);
     if (!(last > first)) return {};
-    const auto sourceAt = [&](double beat) {
-        const auto relative = beat - clip.beat;
-        if (relative < 0.0) return clip.sourceOffset + relative * leftRate;
-        if (relative > clip.beats) return clip.sourceOffset + clip.sourceDuration + (relative - clip.beats) * rightRate;
-        return sourceSecondsAt(clip, relative);
+    const auto sourceAt = [&](double position) {
+        const auto beat = position - clip.beat;
+        if (beat <= left.first) return left.second + (beat - left.first) * leftRate;
+        if (beat >= right.first) return right.second + (beat - right.first) * rightRate;
+        if (backing.empty()) return left.second + beat * rate;
+        const auto upper = std::upper_bound(backing.begin(), backing.end(), beat,
+            [](double at, const auto& knot) { return at < knot.first; });
+        const auto& prior = *std::prev(upper);
+        return prior.second + (beat - prior.first) * slope(prior, *upper);
     };
     auto result = clip;
     result.beat = first;
     result.beats = last - first;
-    result.aligned.reset();
-    result.useAligned = false;
     result.sourceOffset = std::max(0.0, sourceAt(first));
     result.sourceDuration = sourceAt(last) - result.sourceOffset;
     result.sourceWarp.clear();
-    for (const auto& [beat, seconds] : clip.sourceWarp) {
-        const auto absolute = clip.beat + beat;
-        if (absolute > first && absolute < last) result.sourceWarp.emplace_back(absolute - first, seconds);
+    result.backingWarp = backing;
+    for (auto& [beat, seconds] : result.backingWarp) {
+        beat += clip.beat - first;
+        if (beat > 0.0 && beat < result.beats && seconds > result.sourceOffset
+            && seconds < result.sourceOffset + result.sourceDuration)
+            result.sourceWarp.emplace_back(beat, seconds);
     }
-    if (first < clip.beat && clip.beat < last) result.sourceWarp.emplace_back(clip.beat - first, clip.sourceOffset);
-    if (first < clip.beat + clip.beats && clip.beat + clip.beats < last)
-        result.sourceWarp.emplace_back(clip.beat + clip.beats - first, clip.sourceOffset + clip.sourceDuration);
-    std::sort(result.sourceWarp.begin(), result.sourceWarp.end());
+    resizeVersion(result);
     return validReferenceClip(result) ? result : ReferenceClip{};
 }
 
@@ -177,6 +233,7 @@ inline ReferenceClip stretchReferenceClip(const ReferenceClip& clip, double firs
         event = stretchReferenceClip(event, event.beat * ratio, (event.beat + event.beats) * ratio);
     }
     for (auto& marker : result.sourceWarp) marker.first *= result.beats / clip.beats;
+    for (auto& marker : result.backingWarp) marker.first *= result.beats / clip.beats;
     return validReferenceClip(result) ? result : ReferenceClip{};
 }
 
@@ -234,6 +291,72 @@ inline bool moveReferenceClip(ReferenceLane& lane, const std::string& id, double
     if (!validReferenceClip(moved)) return false;
     lane.erase(original);
     return addReferenceClip(lane, std::move(moved));
+}
+
+inline bool joinReferenceClips(ReferenceLane& lane, const std::vector<std::string>& ids) {
+    auto first = lane.end(), last = lane.end();
+    size_t count = 0;
+    for (auto it = lane.begin(); it != lane.end(); ++it) {
+        if (std::find(ids.begin(), ids.end(), it->id) == ids.end()) continue;
+        if (first == lane.end()) first = it;
+        last = it;
+        ++count;
+    }
+    if (count < 2 || size_t(std::distance(first, std::next(last))) != count) return false;
+
+    ReferenceClip joined;
+    joined.id = first->id;
+    joined.beat = first->beat;
+    joined.beats = last->beat + last->beats - first->beat;
+    joined.container = true;
+    for (auto it = first; it != std::next(last); ++it) {
+        const auto origin = it->beat - joined.beat;
+        auto events = it->container ? it->events : ReferenceLane{*it};
+        auto append = [&](ReferenceClip event) {
+            event.beat += origin;
+            event.muted = event.muted || it->muted;
+            while (std::any_of(joined.events.begin(), joined.events.end(),
+                [&](const auto& existing) { return existing.id == event.id; })) event.id += "/join";
+            joined.events.push_back(std::move(event));
+        };
+        for (auto& event : events) {
+            if (!it->container) event.beat = 0.0;
+            auto visible = referenceSlice(event, 0.0, it->beats);
+            if (!validReferenceClip(visible)) continue;
+            if (it->container && it->aligned && !visible.aligned) {
+                auto aligned = referenceSlice(*it->aligned, visible.beat, visible.beat + visible.beats);
+                aligned.beat = 0.0;
+                if (validReferenceClip(aligned)) {
+                    aligned.beats = visible.beats;
+                    visible.aligned = std::make_shared<const ReferenceClip>(std::move(aligned));
+                }
+            }
+            if (it->container && it->versionOverride && !visible.versionOverride) {
+                visible.useAligned = it->useAligned;
+                visible.versionOverride = true;
+            }
+            if (it->container && visible.beat == 0.0 && it->fadeIn >= 0.0) {
+                visible.fadeIn = it->fadeIn;
+                visible.curveIn = it->curveIn;
+            }
+            if (it->container && visible.beat + visible.beats == it->beats && it->fadeOut >= 0.0) {
+                visible.fadeOut = it->fadeOut;
+                visible.curveOut = it->curveOut;
+            }
+            append(std::move(visible));
+        }
+    }
+    if (!validReferenceClip(joined)) return false;
+    *first = std::move(joined);
+    lane.erase(std::next(first), std::next(last));
+    return true;
+}
+
+inline double referenceGridStep(double pixelsPerBeat, double beatUnit, int beatsPerBar) {
+    for (double fraction : {0.0625, 0.125, 0.25, 0.5, 1.0})
+        if (pixelsPerBeat * beatUnit * fraction >= 11.0) return beatUnit * fraction;
+    const auto barLength = beatUnit * beatsPerBar;
+    return barLength * std::pow(2.0, std::ceil(std::log2(std::max(1.0, 11.0 / (pixelsPerBeat * barLength)))));
 }
 
 namespace timelineDetail {
@@ -326,6 +449,58 @@ inline std::pair<std::vector<float>, std::vector<float>> renderClipStereo(const 
 
 } // namespace timelineDetail
 
+struct ReferenceFadeEnvelope {
+    double start, end, inEnd, outStart;
+    double inCurve, outCurve;
+};
+
+inline double bendReferenceFade(double t, double curve) {
+    return t + curve * t * (1 - t);
+}
+
+inline std::vector<ReferenceFadeEnvelope> referenceFadeEnvelopes(const ReferenceLane& lane) {
+    std::vector<ReferenceFadeEnvelope> shapes;
+    shapes.reserve(lane.size());
+    for (const auto& clip : lane) {
+        const double half = clip.beats * 0.5;
+        shapes.push_back({clip.beat, clip.beat + clip.beats,
+            clip.beat + std::clamp(clip.fadeIn, 0.0, half),
+            clip.beat + clip.beats - std::clamp(clip.fadeOut, 0.0, half), clip.curveIn, clip.curveOut});
+    }
+    // Borrow hidden audio around a join. Both sides use one complementary ramp.
+    for (size_t i = 1; i < lane.size(); ++i) {
+        const auto& a = lane[i - 1];
+        const auto& b = lane[i];
+        const double edge = a.beat + a.beats, gap = b.beat - edge;
+        if (gap < -1e-8 || gap > 0.1 || a.muted || b.muted || !validReferenceClip(a) || !validReferenceClip(b)) continue;
+        const double requested = a.fadeOut >= 0 ? a.fadeOut : b.fadeIn >= 0 ? b.fadeIn : 0.024;
+        if (requested <= 0) continue;
+        const double half = std::min(a.beats, b.beats) * 0.5;
+        const auto extension = [](const ReferenceClip& clip, double first, double last) {
+            if (!(clip.useAligned && clip.aligned)) return resizeReferenceClip(clip, first, last);
+            auto audible = *clip.aligned;
+            audible.beat = clip.beat;
+            return resizeReferenceClip(audible, first, last);
+        };
+        auto left = extension(a, a.beat, edge + half);
+        auto right = extension(b, b.beat - half, b.beat + b.beats);
+        if (!validReferenceClip(left) || !validReferenceClip(right)) continue;
+        const double availableEnd = left.container ? (a.events.empty() ? edge :
+            std::clamp(a.beat + a.events.back().beat + a.events.back().beats, edge, edge + half)) : left.beat + left.beats;
+        const double availableStart = right.container ? (b.events.empty() ? b.beat :
+            std::clamp(b.beat + b.events.front().beat, b.beat - half, b.beat)) : right.beat;
+        const double width = std::min({requested, half, availableEnd - availableStart});
+        if (width <= 1e-9) continue;
+        const double start = std::max(availableStart, std::min(edge + (gap - width) * 0.5, availableEnd - width));
+        auto& outgoing = shapes[i - 1];
+        auto& incoming = shapes[i];
+        outgoing.outStart = incoming.start = start;
+        outgoing.end = incoming.inEnd = start + width;
+        incoming.inCurve = outgoing.outCurve;
+    }
+    return shapes;
+}
+
 // beatToSeconds must provide the project tempo map at every requested beat.
 // Call off the audio thread. An empty result indicates an invalid range or mapping.
 inline std::pair<std::vector<float>, std::vector<float>> renderReferenceStereo(const ReferenceLane& lane, double firstBeat, double lastBeat, unsigned rate,
@@ -357,43 +532,7 @@ inline std::pair<std::vector<float>, std::vector<float>> renderReferenceStereo(c
         }
         return renderReferenceStereo(selected, firstBeat, lastBeat, rate, beatToSeconds);
     }
-    struct Envelope {
-        double start, end, inEnd, outStart;
-        double inCurve, outCurve;
-    };
-    std::vector<Envelope> shapes;
-    shapes.reserve(lane.size());
-    for (const auto& clip : lane) {
-        const double half = clip.beats * 0.5;
-        shapes.push_back({clip.beat, clip.beat + clip.beats,
-            clip.beat + std::clamp(clip.fadeIn, 0.0, half),
-            clip.beat + clip.beats - std::clamp(clip.fadeOut, 0.0, half), clip.curveIn, clip.curveOut});
-    }
-    // Borrow hidden audio around a join. Both sides use one complementary ramp.
-    for (size_t i = 1; i < lane.size(); ++i) {
-        const auto& a = lane[i - 1];
-        const auto& b = lane[i];
-        const double edge = a.beat + a.beats, gap = b.beat - edge;
-        if (gap < -1e-8 || gap > 0.1 || a.muted || b.muted || !validReferenceClip(a) || !validReferenceClip(b)) continue;
-        const double requested = a.fadeOut >= 0 ? a.fadeOut : b.fadeIn >= 0 ? b.fadeIn : 0.024;
-        if (requested <= 0) continue;
-        const double half = std::min(a.beats, b.beats) * 0.5;
-        auto left = resizeReferenceClip(a, a.beat, edge + half);
-        auto right = resizeReferenceClip(b, b.beat - half, b.beat + b.beats);
-        if (!validReferenceClip(left) || !validReferenceClip(right)) continue;
-        const double availableEnd = a.container ? (a.events.empty() ? edge :
-            std::clamp(a.beat + a.events.back().beat + a.events.back().beats, edge, edge + half)) : left.beat + left.beats;
-        const double availableStart = b.container ? (b.events.empty() ? b.beat :
-            std::clamp(b.beat + b.events.front().beat, b.beat - half, b.beat)) : right.beat;
-        const double width = std::min({requested, half, availableEnd - availableStart});
-        if (width <= 1e-9) continue;
-        const double start = std::max(availableStart, std::min(edge + (gap - width) * 0.5, availableEnd - width));
-        auto& outgoing = shapes[i - 1];
-        auto& incoming = shapes[i];
-        outgoing.outStart = incoming.start = start;
-        outgoing.end = incoming.inEnd = start + width;
-        incoming.inCurve = outgoing.outCurve;
-    }
+    const auto shapes = referenceFadeEnvelopes(lane);
     for (size_t i = 0; i < lane.size(); ++i) {
         const auto& original = lane[i];
         const auto& shape = shapes[i];
@@ -413,11 +552,10 @@ inline std::pair<std::vector<float>, std::vector<float>> renderReferenceStereo(c
             ? renderReferenceStereo(events, clip.beat, clip.beat + clip.beats, rate, beatToSeconds)
             : timelineDetail::renderClipStereo(clip, int(clipLast - clipFirst), rate, beatToSeconds);
         if (rendered.first.empty()) return {};
-        const auto bend = [](double x, double curve) { return x + curve * x * (1 - x); };
         for (auto frame = begin; frame < end; ++frame) {
             double gain = 1;
-            if (frame < fadeInEnd) gain *= bend(double(frame - clipFirst) / (fadeInEnd - clipFirst), shape.inCurve);
-            if (frame >= fadeOutStart) gain *= 1 - bend(double(frame - fadeOutStart) / (clipLast - fadeOutStart), shape.outCurve);
+            if (frame < fadeInEnd) gain *= bendReferenceFade(double(frame - clipFirst) / (fadeInEnd - clipFirst), shape.inCurve);
+            if (frame >= fadeOutStart) gain *= 1 - bendReferenceFade(double(frame - fadeOutStart) / (clipLast - fadeOutStart), shape.outCurve);
             output[size_t(frame - first)] += float(gain) * rendered.first[size_t(frame - clipFirst)];
             rightOutput[size_t(frame - first)] += float(gain) * rendered.second[size_t(frame - clipFirst)];
         }

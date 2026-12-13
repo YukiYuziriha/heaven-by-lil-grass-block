@@ -209,6 +209,10 @@ void VocalEngine::prepare(double sampleRate, int inputChannels, int outputChanne
         }
         for (auto* spectral : {&leadSpectral, &sidechainSpectral})
             for (auto& harmony : spectral->harmony) harmony.prepare(rate, latencySamples);
+        for (auto& voice : recordedVoices) {
+            voice.spectral.stretch.configure(2, window, hop);
+            for (auto& harmony : voice.spectral.harmony) harmony.prepare(rate, latencySamples);
+        }
         articulationDelay.prepare(latencySamples + maxDoubleDelay + 2);
     }
     for (auto* delays : {&dryDelay, &levelDelay, &auxiliaryDelay})
@@ -216,6 +220,8 @@ void VocalEngine::prepare(double sampleRate, int inputChannels, int outputChanne
             delay.prepare(latencySamples + 2);
     for (auto* delays : {&leadLocalDelay, &sidechainLocalDelay})
         for (auto& delay : *delays) delay.prepare(maxDoubleDelay + 2);
+    for (auto& voice : recordedVoices)
+        for (auto& delay : voice.delay) delay.prepare(maxDoubleDelay + 2);
 
     parameterStep = coefficient(0.018);
     rmsStep = coefficient(0.043);
@@ -272,7 +278,8 @@ void VocalEngine::reset(const Settings& requested) {
     for (size_t index = 0; index < voices.size(); ++index) {
         auto& voice = voices[index];
         voice.controls = bounded(initialVoices[index]);
-        voice.running = voiceRequested(index, voice.controls, settings.doubleOn, initialMix > 0.0f);
+        voice.running = !(settings.realVoices & (1u << index))
+            && voiceRequested(index, voice.controls, settings.doubleOn, initialMix > 0.0f);
         articulationRunning |= voice.running;
         voice.presence = voice.running ? 1.0f : 0.0f;
         voice.harmonyRunning = voice.running && voice.controls.pitchSemitones != 0;
@@ -292,6 +299,7 @@ void VocalEngine::reset(const Settings& requested) {
         voice.random = voice.initialSeed;
         voice.time = voice.pitch = voice.tone = voice.remaining = 0;
     }
+    resetRecorded = true;
     for (auto* delays : {&dryDelay, &levelDelay, &auxiliaryDelay, &rackDryDelay})
         for (auto& delay : *delays)
             delay.clear();
@@ -529,6 +537,98 @@ StereoSample VocalEngine::applyLocalVoice(Voice& voice, std::array<DelayLine, 2>
         delay[1].read(voice.delaySamples) * voice.amplitude * std::min(1.0f, 1.0f + v.pan)};
 }
 
+void VocalEngine::prepareRecordedSpan(int offset, int count, bool updateSpectral) {
+    if (resetRecorded) {
+        for (auto& voice : recordedVoices) voice.running = false;
+        resetRecorded = false;
+    }
+    for (size_t slot = 0; slot < recordedVoices.size(); ++slot) {
+        auto& voice = recordedVoices[slot];
+        if (!(targets.realVoices & (1u << slot))) {
+            voice.running = false;
+            continue;
+        }
+        const auto& target = targets.realVoiceSettings[slot];
+        const bool available = alignPlayback && alignPlayback->lanes[slot].assigned
+            && (routedVoices & (1u << slot));
+        if (!available || (!target.enabled && (!voice.running || voice.motion.amplitude == 0.f))) {
+            voice.running = false;
+            snapshots[slot] = {true, target.enabled, target.pan, target.pitchSemitones,
+                target.detuneCents, target.delayMs, target.formantSemitones, target.gainDb, 0};
+            continue;
+        }
+        auto& motion = voice.motion;
+        const bool waking = !voice.running;
+        if (waking) {
+            motion.controls = target;
+            motion.amplitude = dbToGain(target.gainDb);
+            motion.delaySamples = float(rate * 0.001) * target.delayMs;
+            motion.measuredEnergy = 0;
+            motion.random = motion.initialSeed;
+            motion.time = motion.pitch = motion.tone = motion.remaining = 0;
+            motion.targetTime = motion.targetPitch = motion.targetTone = 0;
+            voice.spectral.running = voice.spectral.harmonyRunning = false;
+            voice.spectralBlend = 0;
+            for (auto& delay : voice.delay) delay.clear();
+        }
+        voice.running = true;
+        if (waking || updateSpectral) {
+            advanceLocalVoice(motion, float(quantum / rate));
+            const float local = motion.appliedFormant;
+            motion.appliedFormant += controls.formant * controls.formantMix;
+            voice.spectralBlend = std::max(localSpectralBlend(local, motion.finePitch, motion.appliedPitch),
+                controls.formantMix * std::min(1.0f, std::abs(controls.formant) * 5.0f));
+        }
+        const bool spectral = latencySamples != 0 && (localSpectralRequested(target, targets.human)
+            || (targets.formantOn && targets.formant != 0.f) || voice.spectralBlend > spectralEpsilon);
+        if (spectral) {
+            for (int i = 0; i < count; ++i) {
+                const double beat = alignBeat + double(offset + i) * alignBeatStep;
+                const auto raw = alignPlayback->sample(slot, beat);
+                voice.spectral.input[0][i] = raw[0];
+                voice.spectral.input[1][i] = raw[1];
+            }
+        }
+        renderStereoSpectral(voice.spectral, motion, spectral, true, waking || updateSpectral, 2, count);
+    }
+}
+
+void VocalEngine::renderRecordedSample(RoutingSources& sources, int offset, int i, float timeStep) {
+    sources.recordedVoices = targets.realVoices;
+    const double beat = alignBeat + double(offset + i - latencySamples) * alignBeatStep;
+    for (size_t slot = 0; slot < recordedVoices.size(); ++slot) {
+        if (!(targets.realVoices & (1u << slot))) continue;
+        sources.voices[slot] = {};
+        sources.activity[slot] = 0;
+        auto& voice = recordedVoices[slot];
+        if (!voice.running) continue;
+
+        auto& motion = voice.motion;
+        const auto& target = targets.realVoiceSettings[slot];
+        smoothLocalVoice(motion.controls, target, true);
+        const float amplitude = target.enabled ? dbToGain(motion.controls.gainDb) : 0.f;
+        motion.amplitude = mix(motion.amplitude, amplitude, parameterStep);
+        if (std::abs(motion.amplitude - amplitude) < spectralEpsilon) motion.amplitude = amplitude;
+        bool present = false;
+        const auto raw = alignPlayback->sample(slot, beat, &present);
+        float blend = voice.spectralBlend;
+        auto sample = blendStereoSpectral(voice.spectral, {raw[0], raw[1]}, i, 1, blend);
+        if (!present) sample = {};
+        sample = applyLocalVoice(motion, voice.delay, sample, timeStep);
+        if (motion.delaySamples != 0.f)
+            alignPlayback->sample(slot, beat - motion.delaySamples * alignBeatStep, &present);
+        if (!present) sample = {};
+        sources.voices[slot] = sample;
+        // Keep the mixer gain constant across clip boundaries.
+        sources.activity[slot] = target.enabled || motion.amplitude > 0.f ? 1.f : 0.f;
+        auto& energy = motion.measuredEnergy;
+        energy = mix(energy, .5f * (sample.left * sample.left + sample.right * sample.right), activityStep);
+        snapshots[slot] = {true, target.enabled, motion.controls.pan, motion.appliedPitch, motion.appliedDetune,
+            motion.delaySamples * float(1000.0 / rate), motion.appliedFormant, motion.controls.gainDb,
+            std::sqrt(std::max(0.f, energy))};
+    }
+}
+
 void VocalEngine::process(const float* const* input, float* const* output, int count,
                           const Settings& settings, bool hostBypass,
                           const float* const* auxiliary, int auxiliaryChannels,
@@ -609,10 +709,11 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
     for (size_t index = 0; index < voices.size(); ++index) {
         auto& voice = voices[index];
         const auto& target = chunkTargets[index];
-        const bool wanted = voiceRequested(index, target, targets.doubleOn, mainMixActive);
+        const bool real = (targets.realVoices & (1u << index)) != 0;
+        const bool wanted = !real && voiceRequested(index, target, targets.doubleOn, mainMixActive);
         // Main Mix alone already fades its wet pin. DOUBLE, Mute and removal
         // must fade the voice source itself, including any independent taps.
-        const bool fading = (!targets.doubleOn || !target.present || !target.enabled)
+        const bool fading = !real && (!targets.doubleOn || !target.present || !target.enabled)
             && voice.running && (voice.amplitude != 0.0f || voice.presence != 0.0f);
         if (!wanted && !fading) {
             voice.running = false;
@@ -708,6 +809,7 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
     if (renderSidechain)
         renderStereoSpectral(sidechainSpectral, sidechainMotion, sidechainWanted, true,
                              updateSpectral, 2, count);
+    prepareRecordedSpan(offset, count, updateSpectral);
     const float* voiceIn[] = {monoInput.data()};
     for (auto& voice : voices) {
         if (!voice.running) continue;
@@ -870,18 +972,7 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
             }
         }
 
-        // Recorded voices replace the generated source at the routing graph input.
-        // Match the vocal engine's algorithmic delay before graph processing.
-        if (alignAssigned && !targets.bypass) {
-            const double beat = alignBeat + double(offset + i - latencySamples) * alignBeatStep;
-            for (size_t slot = 0; slot < sources.voices.size(); ++slot) {
-                if (!(alignAssigned & (1u << slot))) continue;
-                const auto recorded = alignPlayback && alignPlaying ? alignPlayback->sample(slot, beat)
-                                                                    : std::array<float, 2>{};
-                sources.voices[slot] = {recorded[0], recorded[1]};
-                sources.activity[slot] = 1.0f;
-            }
-        }
+        if (targets.realVoices != 0) renderRecordedSample(sources, offset, i, timeStep);
 
         // The routing mask includes both main and independent taps, so wait
         // conservatively for all requested voices before bringing up the main wet pin.

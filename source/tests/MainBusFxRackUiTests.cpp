@@ -105,6 +105,108 @@ void pump() {
     } while (juce::Time::getMillisecondCounter() < until);
 #endif
 }
+void tuneHistorySnapshots(const juce::File& output) {
+    constexpr int rate = 48000, blockSize = 480;
+    const auto owner = std::make_unique<Processor>();
+    const Graph graph{{{1, NodeType::lead}, {100, NodeType::tune}, {13, NodeType::output}},
+                      {{1, 100, 0}, {100, 13, 0}}};
+    juce::String error;
+    expect(owner->setRoutingGraph(graph, error), "publish Tune history fixture");
+    using P = CreativeParameter;
+    set(*owner, creativeParameterId(1, size_t(P::tuneScale)), 2);
+    set(*owner, creativeParameterId(1, size_t(P::tuneImpact)), 80);
+    set(*owner, creativeParameterId(1, size_t(P::tuneTail)), 55);
+    owner->prepareToPlay(rate, blockSize);
+    juce::Component host;
+    CreativeEffectPanel panel(*owner, 1, CreativeKind::tune);
+    panel.getProperties().set(vocalstackAnimationTimeOverrideProperty, 0.0);
+    host.addAndMakeVisible(panel);
+    const auto place = [&](int width) {
+        host.removeFromDesktop();
+        panel.setInspectorLayout(width < 400);
+        panel.setSize(width, width < 400 ? 920 : 500);
+        const auto work = guiTestDisplay::selected().userArea.reduced(12);
+        const float scale = (std::min)({1.f, float(work.getWidth()) / panel.getWidth(), float(work.getHeight()) / panel.getHeight()});
+        panel.setTransform(juce::AffineTransform::scale(scale));
+        host.setSize(int(std::ceil(panel.getWidth() * scale)), int(std::ceil(panel.getHeight() * scale)));
+        guiTestDisplay::attach(host);
+        pump();
+    };
+    auto* history = find(panel, "tuneDisplay");
+    expect(history, "production Tune history component exists");
+    constexpr float notes[]{57.26f, 59.63f, 61.08f, 0.f, 67.4f, 64.27f};
+    juce::AudioBuffer<float> audio(owner->getTotalNumOutputChannels(), blockSize);
+    juce::MidiBuffer midi;
+    double phase = 0;
+    int position = 0;
+    const auto feed = [&](int blocks) {
+        for (int block = 0; block < blocks; ++block) {
+            audio.clear();
+            for (int i = 0; i < blockSize; ++i, ++position) {
+                const double time = double(position) / rate;
+                const int phrase = int(time / .42);
+                const float note = notes[phrase % std::size(notes)];
+                if (note == 0) continue;
+                const double beat = time - phrase * .42;
+                const double envelope = (std::min)({1., beat / .015, (.42 - beat) / .025});
+                phase += juce::MathConstants<double>::twoPi * 440.0 / rate
+                         * std::pow(2., (note - 69 + .18 * std::sin(34 * time)) / 12);
+                const float sample = float(envelope * (.40 * std::sin(phase) + .17 * std::sin(2 * phase)));
+                audio.setSample(0, i, sample);
+                audio.setSample(1, i, sample);
+            }
+            owner->processBlock(audio, midi);
+        }
+        pump();
+        pump();
+    };
+    const auto samePixels = [](const juce::Image& a, const juce::Image& b) {
+        const juce::Image::BitmapData x(a, juce::Image::BitmapData::readOnly), y(b, juce::Image::BitmapData::readOnly);
+        if (x.width != y.width || x.height != y.height || x.pixelStride != y.pixelStride) return false;
+        for (int row = 0; row < x.height; ++row)
+            if (std::memcmp(x.getLinePointer(row), y.getLinePointer(row), size_t(x.width * x.pixelStride)) != 0) return false;
+        return true;
+    };
+    const auto plot = [&] { return history->createComponentSnapshot(history->getLocalBounds()); };
+    place(880);
+    // Let the visible component subscribe before producing samples.
+    pump();
+    for (int pass = 0; pass < 4; ++pass) feed(150);
+    const auto published = std::make_unique<FxMonitorFrame>();
+    expect(owner->readFxMonitor(1, *published) && published->nodeKind == int(NodeType::tune)
+               && published->historySamples > 2 * published->historyBinSamples * published->history.size(),
+           "Tune pitch history receives more than two full sweeps");
+    expect(std::any_of(published->history.begin(), published->history.end(), [](const auto& bin) { return bin.inputPitch <= 0; })
+               && std::any_of(published->history.begin(), published->history.end(), [](const auto& bin) { return bin.inputPitch > 0; }),
+           "Tune history contains voiced audio and silence");
+    const auto frozen = plot();
+    pump(); pump(); pump();
+    expect(samePixels(frozen, plot()), "Tune sweep freezes when audio stops");
+    set(*owner, creativeParameterId(1, size_t(P::tuneScale)), 0);
+    pump(); pump();
+    expect(!samePixels(frozen, plot()), "Tune history updates highlighted scale rows without audio");
+    set(*owner, creativeParameterId(1, size_t(P::tuneScale)), 2);
+
+    for (int skin = 0; skin < 4; ++skin) {
+        owner->setSkin(skin);
+        panel.getProperties().set(vocalstackThemeProperty, skin);
+        panel.setNeon(skin == 1);
+        for (const int width : {300, 880}) {
+            place(width);
+            writeSnapshot(panel, output, "Tune-History-" + juce::String(skin) + "-" + juce::String(width));
+        }
+    }
+    const auto priorEpoch = published->epoch;
+    owner->releaseResources();
+    owner->prepareToPlay(rate, blockSize);
+    feed(20);
+    expect(owner->readFxMonitor(1, *published) && published->epoch != priorEpoch
+               && published->historyUsed > 0 && published->historyUsed < published->history.size(),
+           "Tune sweep receives a fresh history after a processor reset");
+    host.removeFromDesktop();
+    owner->releaseResources();
+    std::cout << "Tune pitch sweep rendered in all four skins at 300 and 880 px\n";
+}
 void wheelAt(juce::Component& root, juce::Component& target, float dx, float dy) {
     const auto point = root.getLocalPoint(&target, target.getLocalBounds().getCentre());
     auto* hovered = root.getComponentAt(point);
@@ -1882,7 +1984,9 @@ int main(int argc, char** argv) {
         if (argc == 3 && juce::String(argv[1]) == "--tune") {
             auto out = juce::File::getCurrentWorkingDirectory().getChildFile(argv[2]);
             expect(out.createDirectory().wasOk(), "create Tune screenshot directory");
-            tuneSnapshots(out); return 0;
+            tuneSnapshots(out);
+            tuneHistorySnapshots(out);
+            return 0;
         }
         if (argc == 2 && juce::String(argv[1]) == "--geometry") { stackRackGeometry(); return 0; }
         const bool multibandPhase = argc > 1 && juce::String(argv[1]) == "--multiband-phase-screenshots";

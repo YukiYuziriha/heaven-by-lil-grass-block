@@ -197,7 +197,7 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
             if (wheel.deltaY != 0) panel.zoomAt(e.getEventRelativeTo(&panel.canvas).position, wheel.deltaY > 0 ? 1.12f : 1 / 1.12f);
         }
         void refresh(const RoutingNode& n) {
-            if (n.type == NodeType::voice) setAlpha(panel.doublesOn() ? 1.f : inactiveVoiceAlpha);
+            if (n.type == NodeType::voice) setAlpha(panel.doublesOn() || panel.owner.isVoiceReal(size_t(n.voiceSlot)) ? 1.f : inactiveVoiceAlpha);
             if (n.type == NodeType::sidechainBlend) {
                 auto& knob = *knobs.front();
                 const bool available = panel.sidechainAvailable();
@@ -903,6 +903,7 @@ private:
     bool doublesOn() const { return toneui::value(owner, "doubleOn", 1.f) >= .5f; }
     bool voicePresent(int slot) const {
         if (slot < 0 || slot >= 8) return false;
+        if (owner.isVoiceReal(size_t(slot))) return true;
         if (toneui::value(owner, "advancedOn", 0) < 0.5f)
             return basicVoiceSettings(0).at(size_t(slot)).present;
         return toneui::value(owner, voicePresentParameterId(size_t(slot)), slot < 2 ? 1.0f : 0.0f) >= 0.5f;
@@ -1427,7 +1428,7 @@ private:
             const auto nodeAccent = sidechain || blend ? sidechainAccent : n.type == NodeType::voice
                 ? (theme == Theme::device ? VoiceMonitor::voiceColour(size_t(juce::jlimit(0, 7, n.voiceSlot))) : palette.secondary)
                 : accent;
-            const bool dim = dimVoices && n.type == NodeType::voice;
+            const bool dim = dimVoices && n.type == NodeType::voice && !owner.isVoiceReal(size_t(n.voiceSlot));
             juce::Graphics::ScopedSaveState chrome(g);
             if (dim) {
                 g.reduceClipRegion(screen.getSmallestIntegerContainer().expanded(int(std::ceil(6 * zoom))));

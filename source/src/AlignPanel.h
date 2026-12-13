@@ -81,7 +81,15 @@ class AlignPanel final : public juce::Component, private juce::Timer {
         }
     };
 public:
-    ~AlignPanel() override { stopTimer(); mix.setLookAndFeel(nullptr); }
+    ~AlignPanel() override {
+        stopTimer();
+        if (reference) reference->cancelInteraction();
+        mix.setLookAndFeel(nullptr);
+    }
+
+    void visibilityChanged() override {
+        if (reference && !isVisible()) reference->cancelInteraction();
+    }
     enum class Layout { tab, tabSide, stackStrip, routingStrip };
 
     explicit AlignPanel(Layout l, heaven::align::Session* s = nullptr, ReferenceViewCallbacks references = {})
@@ -185,7 +193,7 @@ public:
         reset.setTooltip("Back to the Default Tightest Timing preset");
         reset.onClick = [this] { session->setSettings(heaven::align::Settings{}); loadControls(); };
         buildSettingsControls();
-        startTimerHz(10);
+        startTimerHz(reference ? 60 : 10);
         refresh();
     }
 
@@ -253,7 +261,7 @@ public:
         addToggle(0, "Gap Absorb", &AS::smartAlign, "Lets gaps absorb timing changes instead of stretching sung words");
         addToggle(0, "Fewer edits", &AS::fewerEdits, "Smoother result with fewer small timing corrections");
         addToggle(0, "Protect transients", &AS::protectTransients, "Keep the start of consonants and attacks un-stretched");
-        addToggle(0, "Use pitch in alignment", &AS::usePitchInAlignment, "Also match the sung pitch when finding the timing");
+        addToggle(0, "Use pitch cues", &AS::usePitchInAlignment, "Also match the sung pitch when finding the timing");
         // Pitch
         addToggle(1, "Match pitch", &AS::pitchEdit, "Move the dub's notes towards the guide's notes");
         addKnob(1, "Strength", &AS::strengthPitch, 0, 100, 1, 1, " %", "How far the dub moves towards the guide's pitch");
@@ -269,7 +277,7 @@ public:
         addKnob(2, "Gain offset", &AS::levelGainOffset, -24, 24, 0.1, 1, " dB", "Extra gain on the result");
         addKnob(2, "Attack", &AS::attackLevel, 1, 200, 1, 1000, " ms", "How fast loudness rises are followed");
         addKnob(2, "Release", &AS::decayLevel, 1, 500, 1, 1000, " ms", "How fast loudness drops are followed");
-        addToggle(2, "Keep dub's average level", &AS::useDubForAverageLevel, "Keep the dub's overall loudness instead of the guide's");
+        addToggle(2, "Keep dub level", &AS::useDubForAverageLevel, "Keep the dub's overall loudness instead of the guide's");
         addToggle(2, "Soft limiter", &AS::softLimiting, "Gently limit peaks above 0.9");
         // Detect
         addKnob(3, "Render quality", &AS::renderQuality, 1, 20, 1, 1, "", "Higher searches more candidates when joining audio");
@@ -338,8 +346,43 @@ public:
         presetBox.setSelectedId(id, juce::dontSendNotification);
     }
 
+    bool handleEditorKey(const juce::KeyPress& key) {
+        return reference && reference->keyPressed(key);
+    }
+
+    void layoutRenderControls() {
+        auto body = controlsR.reduced(10, 7);
+        auto menu = body.removeFromLeft(216);
+        menu.removeFromTop(22);
+        presetBox.setBounds(menu.removeFromTop(25));
+        menu.removeFromTop(6);
+        for (int i = 0; i < 4; ++i)
+            tabBtn[size_t(i)].setBounds(menu.getX() + i % 2 * 110, menu.getY() + i / 2 * 29, 106, 25);
+        reset.setBounds(menu.getX(), menu.getY() + 60, 106, 24);
+        const int knobCountForTab = settingsTab == 0 ? 3 : settingsTab == 3 ? 1 : 5;
+        body.setWidth(juce::jmin(body.getWidth(), knobCountForTab * 114 + 228));
+        auto options = body.removeFromRight(settingsTab == 3 ? 228 : 190);
+        const int step = juce::jmin(114, body.getWidth() / knobCountForTab);
+        for (auto& k : ctlKnobs) {
+            k->s.setVisible(k->tab == settingsTab);
+            if (k->s.isVisible()) k->s.setBounds(body.removeFromLeft(step).withSizeKeepingCentre(90, 100).translated(0, 7));
+        }
+        for (auto& t : ctlToggles) {
+            t->b.setVisible(t->tab == settingsTab);
+            if (t->b.isVisible()) t->b.setBounds(options.removeFromTop(27));
+        }
+        for (auto& range : ctlRanges) {
+            range->box.setVisible(settingsTab == 3);
+            if (settingsTab == 3) {
+                options.removeFromTop(20);
+                range->box.setBounds(options.removeFromTop(26));
+            }
+        }
+    }
+
     void layoutSession() {
         if (!session) return;
+        if (reference) { layoutRenderControls(); return; }
         const auto& c = controlsR;
         const int x0 = c.getX() + 14, w = c.getWidth() - 28;
         mix.setBounds(x0, c.getY() + 32, w, 24);
@@ -395,7 +438,13 @@ public:
 
     void refresh() {
         using S = heaven::align::Session;
-        if (reference && isShowing()) reference->refresh();
+        if (reference) {
+            if (isShowing()) {
+                reference->refresh();
+                if (!(session->settings() == lastSettings)) loadControls();
+            }
+            return;
+        }
         const auto st = session->state();
         const auto t = session->take();
         const bool hasTake = t != nullptr && (st == S::State::ready || st == S::State::working || st == S::State::captured);
@@ -434,7 +483,15 @@ public:
                     ? "No guide signal was heard on the sidechain." : "";
         repaint();
     }
-    void timerCallback() override { refresh(); }
+    void timerCallback() override {
+        if (reference) {
+            if (!isShowing()) return;
+            if (++clockTicks < 6) { reference->pollTransport(); return; }
+            clockTicks = 0;
+        }
+        refresh();
+    }
+    int clockTicks = 0;
 
     static int stripHeight(Layout l) { return l == Layout::stackStrip ? 176 : 156; }
 
@@ -470,6 +527,12 @@ public:
         };
 
         if (layout == Layout::tab || layout == Layout::tabSide) {
+            if (reference) {
+                card(controlsR, p.accent);
+                head("ALIGN SETTINGS", controlsR.withTrimmedLeft(10).withHeight(28), p.accent);
+                drawKnobNames(g, p, knobCount());
+                return;
+            }
             card(captureR, p.secondary);
             head("CAPTURE", captureR.withTrimmedLeft(14).withHeight(26).translated(0, 6), p.accent);
             small("Dub: track / Guide: SC", captureR.withTrimmedLeft(14).withHeight(18).translated(0, 30), p.muted);
@@ -522,6 +585,16 @@ public:
     }
 
     void resized() override {
+        if (reference) {
+            for (auto* c : std::initializer_list<juce::Component*>{&capture, &clear, &import, &ab, &rerun,
+                                                                 &exportWav, &dragWav, &mix})
+                c->setVisible(false);
+            auto area = getLocalBounds();
+            controlsR = area.removeFromBottom(158);
+            reference->setBounds(area.withTrimmedBottom(8));
+            layoutSession();
+            return;
+        }
         const int W = getWidth(), H = getHeight();
         const auto place = [](juce::Component& c, int x, int y, int w, int h) { c.setBounds(x, y, w, h); };
         const auto hideAll = [&] {

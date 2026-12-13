@@ -591,6 +591,20 @@ public:
         slider.updateText(); setNeon(false);
         setWantsKeyboardFocus(false); setMouseClickGrabsKeyboardFocus(false);
     }
+    // Source banks use the same units, but have independent defaults and automation.
+    void bindVoiceBank(Processor& processor, const juce::String& id) {
+        link.reset();
+        setComponentID(id + "Control");
+        slider.bindModulation(processor, id);
+        auto display = slider.textFromValueFunction;
+        auto parse = slider.valueFromTextFunction;
+        link = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.parameters, id, slider);
+        slider.textFromValueFunction = std::move(display);
+        slider.valueFromTextFunction = std::move(parse);
+        if (auto* param = processor.parameters.getParameter(id))
+            slider.setDoubleClickReturnValue(true, param->convertFrom0to1(param->getDefaultValue()));
+        slider.updateText();
+    }
     void setLinear(bool value) {
         if (value && slider.getComponentID().startsWith("fx") && slider.getComponentID().endsWith("Mix"))
             configureFxMixSlider(slider);

@@ -16,6 +16,7 @@ namespace heaven::align {
 // updates and PCM garbage collection across independently hosted instances.
 class ReferenceStore {
 public:
+    static constexpr int maxAssetSamples() { return maxSamples; }
     struct Peer {
         juce::String id, label;
         ReferenceLane lane;
@@ -192,7 +193,7 @@ private:
 
     static bool validClip(const ReferenceClip& clip) {
         return validReferenceClip(clip) && (clip.container || (clip.sampleRate >= 8000 && clip.sampleRate <= 384000
-            && clip.samples && clip.samples->size() <= size_t(maxSamples))) && clip.sourceWarp.size() <= 20000;
+            && clip.samples && clip.samples->size() <= size_t(maxSamples))) && clip.sourceWarp.size() <= 20000 && clip.backingWarp.size() <= 20002;
     }
 
     template <class StoreAudio>
@@ -239,10 +240,12 @@ private:
             item.setProperty("curveIn", clip.curveIn, nullptr);
             item.setProperty("curveOut", clip.curveOut, nullptr);
             item.setProperty("muted", clip.muted, nullptr);
+            if (clip.versionOverride) item.setProperty("version", clip.useAligned, nullptr);
             if (clip.aligned) {
                 if (depth >= 2) return false;
                 juce::ValueTree version("Aligned");
                 version.setProperty("active", clip.useAligned, nullptr);
+                if (!clip.versionOverride) version.setProperty("inherits", true, nullptr);
                 if (!encodeClips(version, {*clip.aligned}, store, depth + 1, &written)) return false;
                 item.appendChild(version, nullptr);
             }
@@ -252,12 +255,16 @@ private:
                 if (!encodeClips(events, clip.events, store, depth + 1, &written)) return false;
                 item.appendChild(events, nullptr);
             }
-            for (const auto& [beat, second] : clip.sourceWarp) {
-                juce::ValueTree knot("Warp");
-                knot.setProperty("beat", beat, nullptr);
-                knot.setProperty("second", second, nullptr);
-                item.appendChild(knot, nullptr);
-            }
+            const auto writeWarp = [&](const auto& warp, const char* type) {
+                for (const auto& [beat, second] : warp) {
+                    juce::ValueTree knot(type);
+                    knot.setProperty("beat", beat, nullptr);
+                    knot.setProperty("second", second, nullptr);
+                    item.appendChild(knot, nullptr);
+                }
+            };
+            writeWarp(clip.sourceWarp, "Warp");
+            writeWarp(clip.backingWarp, "BackingWarp");
             tree.appendChild(item, nullptr);
         }
         return true;
@@ -289,14 +296,20 @@ private:
             clip.curveIn = double(item.getProperty("curveIn", 0.0));
             clip.curveOut = double(item.getProperty("curveOut", 0.0));
             clip.muted = bool(item.getProperty("muted", false));
-            if (item.getNumChildren() > 20001) return false;
+            clip.versionOverride = item.hasProperty("version");
+            clip.useAligned = bool(item.getProperty("version", false));
+            if (item.getNumChildren() > 40004) return false;
             for (const auto& knot : item) {
                 if (knot.hasType("Aligned")) {
                     ReferenceLane version;
                     if (depth >= 2 || clip.aligned || !decodeClips(knot, version, load, depth + 1)
                         || version.size() != 1 || version.front().aligned) return false;
                     clip.aligned = std::make_shared<ReferenceClip>(std::move(version.front()));
-                    clip.useAligned = bool(knot.getProperty("active", false));
+                    // Legacy clips already made their own Original/Aligned selection.
+                    if (!item.hasProperty("version")) {
+                        clip.versionOverride = !knot.hasProperty("inherits");
+                        clip.useAligned = bool(knot.getProperty("active", false));
+                    }
                     continue;
                 }
                 if (knot.hasType("Events")) {
@@ -304,8 +317,10 @@ private:
                         || !decodeClips(knot, clip.events, load, depth + 1)) return false;
                     continue;
                 }
-                if (!knot.hasType("Warp") || !knot.hasProperty("beat") || !knot.hasProperty("second")) return false;
-                clip.sourceWarp.emplace_back(double(knot["beat"]), double(knot["second"]));
+                if ((!knot.hasType("Warp") && !knot.hasType("BackingWarp"))
+                    || !knot.hasProperty("beat") || !knot.hasProperty("second")) return false;
+                auto& warp = knot.hasType("Warp") ? clip.sourceWarp : clip.backingWarp;
+                warp.emplace_back(double(knot["beat"]), double(knot["second"]));
             }
             if (!validClip(clip) || !ids.insert(clip.id).second) return false;
             next.push_back(std::move(clip));

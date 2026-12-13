@@ -1,5 +1,6 @@
 #include "AlignReferenceController.h"
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <optional>
 
 namespace vocalstack {
 namespace {
@@ -16,6 +17,23 @@ bool extraVoice(const std::string& id)
     return id.size() == 6 && id.starts_with("voice") && id.back() >= '2' && id.back() <= '8';
 }
 
+std::optional<size_t> voiceSlot(const std::string& id)
+{
+    if (id == "local") return 0;
+    if (extraVoice(id)) return size_t(id.back() - '1');
+    return {};
+}
+
+void resolveVersion(ReferenceClip& clip, bool inherited)
+{
+    const bool choice = clip.versionOverride ? clip.useAligned : inherited;
+    const bool eventOverrides = std::any_of(clip.events.begin(), clip.events.end(),
+        [](const auto& event) { return event.versionOverride; });
+    if (eventOverrides) clip.aligned.reset();
+    for (auto& event : clip.events) resolveVersion(event, choice);
+    clip.useAligned = choice && hasAlignedReference(clip);
+}
+
 juce::File exportFile()
 {
     const auto folder = juce::File::getSpecialLocation(juce::File::userMusicDirectory)
@@ -25,14 +43,84 @@ juce::File exportFile()
         + " " + juce::Uuid().toString().substring(0, 8) + ".wav");
 }
 
+std::shared_ptr<const ReferenceClip> alignAudio(const ReferenceClip& original, double origin,
+    const ReferenceLane& guide, const TempoMap& clock, unsigned rate, const Settings& settings,
+    const std::atomic<bool>& cancel)
+{
+    if (cancel.load() || !original.samples) return {};
+    auto source = original;
+    source.beat += origin;
+    source.useAligned = false;
+    source.fadeIn = source.fadeOut = -1;
+    source.muted = false;
+    const auto seconds = [&clock](double beat) { return clock.secondsAt(beat); };
+    const double last = source.beat + source.beats;
+    const auto duration = seconds(last) - seconds(source.beat);
+    if (!(duration > 0) || duration * rate > ReferenceStore::maxAssetSamples()) return {};
+
+    auto reference = renderReferenceStereo(guide, source.beat, last, rate, seconds);
+    auto dub = renderReferenceStereo({source}, source.beat, last, rate, seconds);
+    const auto energy = [](const auto& pcm) {
+        return std::inner_product(pcm.begin(), pcm.end(), pcm.begin(), 0.0);
+    };
+    const auto& g = energy(reference.first) >= energy(reference.second) ? reference.first : reference.second;
+    const bool right = energy(dub.second) > energy(dub.first);
+    const auto& d = right ? dub.second : dub.first;
+    if (energy(g) < 1e-8 || energy(d) < 1e-8 || cancel.load()) return {};
+
+    const auto ga = analyze(g, rate, rangeHz(settings.guideRange), settings.pitchEdit || settings.usePitchInAlignment);
+    const auto da = analyze(d, rate, rangeHz(settings.dubRange), settings.usePitchInAlignment);
+    std::vector<float> map, leftPCM, rightPCM;
+    auto& main = right ? rightPCM : leftPCM;
+    auto& linked = right ? leftPCM : rightPCM;
+    if (!timeMap(ga, da, settings, map, &cancel) || map.empty()
+        || !wsola(d, map, ga.hop, g.size(), rate, settings.renderQuality,
+                  main, &cancel, right ? &dub.first : &dub.second, &linked)) return {};
+    if (settings.pitchEdit) {
+        const auto output = analyze(main, rate, rangeHz(settings.dubRange), true);
+        main = psola(main, rate, ga.hop, output.pitch, pitchRatios(ga.pitch, output.pitch, settings), settings, &linked);
+    }
+    if (settings.levelEdit) {
+        const auto db = levelGain(g, main, rate, ga.hop, settings);
+        for (size_t i = 0; i < main.size(); ++i) {
+            const float frame = float(i) / float(ga.hop);
+            const size_t k = std::min(size_t(frame), db.size() - 1);
+            const auto gain = std::pow(10.0f, std::lerp(db[k], db[std::min(k + 1, db.size() - 1)], frame - float(k)) / 20.0f);
+            main[i] *= gain;
+            linked[i] *= gain;
+        }
+    }
+    if (settings.softLimiting)
+        for (auto* channel : {&main, &linked})
+            for (float& sample : *channel) {
+                const auto magnitude = std::abs(sample);
+                if (magnitude > 0.9f) sample = std::copysign(0.9f + 0.1f * std::tanh((magnitude - 0.9f) / 0.1f), sample);
+            }
+    if (cancel.load()) return {};
+    const auto durationPCM = double(leftPCM.size()) / rate;
+    auto version = std::make_shared<ReferenceClip>(ReferenceClip{original.id + "/aligned", 0, original.beats, 0, durationPCM, rate,
+        std::make_shared<const std::vector<float>>(std::move(leftPCM)), {},
+        std::make_shared<const std::vector<float>>(std::move(rightPCM))});
+    for (const auto& point : clock.observations()) {
+        if (point.beat <= source.beat || point.beat >= last) continue;
+        const double offset = seconds(point.beat) - seconds(source.beat);
+        if (offset > 0 && offset < durationPCM) version->sourceWarp.emplace_back(point.beat - source.beat, offset);
+    }
+    if (version->sourceWarp.size() > 20000 || !validReferenceClip(*version)) return {};
+    return version;
+}
+
 } // namespace
 
-AlignReferenceController::AlignReferenceController(Session& s, std::function<void()> changedCallback, juce::File storage)
-    : session(s), changed(std::move(changedCallback)), store(std::move(storage)) {}
+AlignReferenceController::AlignReferenceController(Session& s, std::function<void()> changedCallback, juce::File storage,
+                                                   std::function<void(size_t)> importedVoiceCallback)
+    : session(s), changed(std::move(changedCallback)), importedVoice(std::move(importedVoiceCallback)), store(std::move(storage)) {}
 
 AlignReferenceController::~AlignReferenceController()
 {
     alive->store(false, std::memory_order_release);
+    cancelRenders.store(true, std::memory_order_release);
+    alignment.removeAllJobs(true, -1);
     exports.removeAllJobs(true, -1);
 }
 
@@ -187,6 +275,16 @@ ReferenceViewSnapshot AlignReferenceController::snapshot()
         if (peer.id != store.instanceId())
             result.lanes.push_back({peer.id.toStdString(), peer.label.isNotEmpty() ? peer.label.toStdString()
                 : "Local " + peer.id.substring(0, 6).toStdString(), peer.lane, false});
+    for (auto& lane : result.lanes) {
+        lane.reference = lane.id == voiceReference;
+        if (const auto slot = voiceSlot(lane.id)) lane.useAligned = alignedVoices[*slot];
+        lane.hasAligned = std::any_of(lane.clips.begin(), lane.clips.end(), hasAlignedReference);
+        if (const auto status = renders.find(lane.id); status != renders.end()) {
+            lane.aligning = status->second.working;
+            lane.alignmentMessage = status->second.message;
+        }
+        for (auto& clip : lane.clips) resolveVersion(clip, lane.useAligned);
+    }
     return result;
 }
 
@@ -245,20 +343,38 @@ bool AlignReferenceController::edit(const std::string& id, const std::function<b
     const auto sep = id.starts_with("detail/") ? id.find('/', 7) : std::string::npos;
     const auto parent = sep == std::string::npos ? id : id.substr(7, sep - 7);
     if (parent == "shared") return editLane(id, action);
-    History before{local, voices};
+    History before{local, voices, alignedVoices};
     if (!editLane(id, action)) return false;
     if (history.size() >= 32) history.erase(history.begin());
     history.push_back(std::move(before));
     return true;
 }
 
-bool AlignReferenceController::copyVoiceLanes(uint64_t& previous, std::array<ReferenceLane, 8>& out)
+AlignReferenceController::ReferenceLane AlignReferenceController::audibleLane(const std::string& id) const
+{
+    if (id.starts_with("detail/")) {
+        const auto sep = id.find('/', 7);
+        if (sep == std::string::npos) return {};
+        for (const auto& clip : audibleLane(id.substr(7, sep - 7)))
+            if (clip.id == id.substr(sep + 1)) return clipEvents(clip);
+        return {};
+    }
+    const auto* lane = findLane(id);
+    if (!lane) return {};
+    auto audible = *lane;
+    const auto slot = voiceSlot(id);
+    for (auto& clip : audible) resolveVersion(clip, slot && alignedVoices[*slot]);
+    return audible;
+}
+
+bool AlignReferenceController::copyVoiceLanes(uint64_t& previous, std::array<ReferenceLane, 8>& out, TempoMap* clock)
 {
     std::lock_guard<std::mutex> lock(mutex);
     if (previous == revision) return false;
     previous = revision;
-    out[0] = local;
-    std::copy(voices.begin(), voices.end(), out.begin() + 1);
+    out[0] = audibleLane("local");
+    for (size_t i = 1; i < out.size(); ++i) out[i] = audibleLane("voice" + std::to_string(i + 1));
+    if (clock) *clock = tempo;
     return true;
 }
 
@@ -275,11 +391,11 @@ bool AlignReferenceController::editLane(const std::string& id, const std::functi
                 auto result = clip;
                 result.container = true;
                 result.events = std::move(events);
-                result.aligned.reset();
-                result.useAligned = false;
+                if (!clip.container) result.aligned.reset();
                 result.samples.reset();
                 result.rightSamples.reset();
                 result.sourceWarp.clear();
+                result.backingWarp.clear();
                 if (!validReferenceClip(result)) return false;
                 clip = std::move(result);
                 return true;
@@ -302,6 +418,17 @@ bool AlignReferenceController::editLane(const std::string& id, const std::functi
     if (store.groupId().isEmpty() && !changeGroup(ReferenceStore::newId(), false)) return false;
     if (!store.editShared(action)) return false;
     refreshStore();
+    return true;
+}
+
+bool AlignReferenceController::setVoiceReference(const std::string& id)
+{
+    std::lock_guard lock(mutex);
+    if (!voiceSlot(id)) return false;
+    if (voiceReference == id) return true;
+    voiceReference = id;
+    ++referenceRevision;
+    ++revision;
     return true;
 }
 
@@ -369,7 +496,7 @@ void AlignReferenceController::render(const std::string& id, double first, doubl
     {
         std::lock_guard<std::mutex> lock(mutex);
         drainClock();
-        if (const auto* found = findLane(id)) lane = *found;
+        lane = audibleLane(id);
         if (!clipId.empty()) {
             std::erase_if(lane, [&](const auto& clip) { return clip.id != clipId; });
             if (!lane.empty()) { first = lane.front().beat; last = first + lane.front().beats; }
@@ -401,9 +528,133 @@ void AlignReferenceController::render(const std::string& id, double first, doubl
     });
 }
 
+void AlignReferenceController::align(const std::string& lane, const std::string& clipId,
+                                     std::function<void(juce::String)> done)
+{
+    const auto sep = lane.starts_with("detail/") ? lane.find('/', 7) : std::string::npos;
+    const auto parentId = sep == std::string::npos ? lane : lane.substr(7, sep - 7);
+    const auto containerId = sep == std::string::npos ? std::string{} : lane.substr(sep + 1);
+    ReferenceLane original, guide, targets;
+    TempoMap clock;
+    std::string guideId;
+    double origin = 0;
+    uint64_t guideRevision = 0, job = 0;
+    juce::String error;
+    {
+        std::lock_guard lock(mutex);
+        drainClock();
+        if (parentId == voiceReference) error = "Choose another reference before aligning this lane.";
+        else if (!voiceSlot(parentId) && parentId != "shared") error = "Select a clip on an editable lane.";
+        else if (const auto* found = findLane(parentId)) original = *found;
+        if (error.isEmpty()) {
+            guideId = voiceReference;
+            guideRevision = referenceRevision;
+            guide = audibleLane(guideId);
+            if (const auto* found = findLane(lane)) targets = *found;
+            if (!clipId.empty()) std::erase_if(targets, [&](const auto& clip) { return clip.id != clipId; });
+            if (sep != std::string::npos)
+                for (const auto& container : original)
+                    if (container.id == containerId) origin = container.beat;
+            if (targets.empty()) error = "There are no audio clips to align.";
+            else if (guide.empty()) error = "The reference lane has no audio.";
+        }
+        if (error.isEmpty()) {
+            clock = tempo;
+            job = ++nextRenderJob;
+            renders[parentId] = {job, true, "Aligning…"};
+        } else if (!renders[parentId].working) {
+            renders[parentId] = {0, false, error};
+        }
+        ++revision;
+    }
+    if (error.isNotEmpty()) {
+        if (done) done(error);
+        return;
+    }
+
+    const auto rate = unsigned(renderRate.load(std::memory_order_relaxed));
+    const auto settings = session.settings();
+    alignment.addJob([this, lane, parentId, clipId, original = std::move(original), guide = std::move(guide),
+                      targets = std::move(targets), clock = std::move(clock), guideId, guideRevision,
+                      job, origin, rate, settings, done = std::move(done)]() mutable {
+        int rendered = 0, skipped = 0;
+        juce::String message;
+        ReferenceLane results;
+        try {
+            for (auto& clip : targets) {
+                if (cancelRenders.load()) return;
+                bool renderedClip = false;
+                if (clip.container) {
+                    for (auto& event : clip.events) {
+                        if (event.beat >= clip.beats || event.beat + event.beats <= 0) continue;
+                        if (auto version = alignAudio(event, origin + clip.beat, guide, clock, rate, settings, cancelRenders)) {
+                            event.aligned = std::move(version);
+                            renderedClip = true;
+                        } else ++skipped;
+                    }
+                } else if (auto version = alignAudio(clip, origin, guide, clock, rate, settings, cancelRenders)) {
+                    clip.aligned = std::move(version);
+                    renderedClip = true;
+                }
+                if (!renderedClip) {
+                    if (!clip.container || clip.events.empty()) ++skipped;
+                    continue;
+                }
+                if (clip.container) clip.aligned.reset();
+                if (!clipId.empty()) clip.versionOverride = clip.useAligned = true;
+                results.push_back(std::move(clip));
+                ++rendered;
+            }
+        } catch (const std::exception&) {
+            results.clear();
+            message = "Alignment failed. Previous versions are still available.";
+        }
+        bool attached = false;
+        {
+            std::lock_guard lock(mutex);
+            const auto current = renders.find(parentId);
+            if (current == renders.end() || current->second.job != job || cancelRenders.load()) return;
+            const auto* destination = findLane(parentId);
+            if (message.isEmpty()) {
+                if (guideRevision != referenceRevision || guide != audibleLane(guideId) || !destination || *destination != original) {
+                    message = "Alignment discarded because clips or the reference changed.";
+                } else if (rendered == 0) {
+                    message = "No clips could be aligned. Check for audible overlapping reference audio.";
+                } else {
+                    attached = edit(lane, [&](auto& clips) {
+                        for (auto& clip : clips) {
+                            const auto next = std::find_if(results.begin(), results.end(),
+                                [&](const auto& result) { return result.id == clip.id; });
+                            if (next != results.end()) clip = std::move(*next);
+                        }
+                        return true;
+                    });
+                    if (!attached) message = "Alignment could not be saved.";
+                    else if (clipId.empty())
+                        if (const auto slot = voiceSlot(lane)) alignedVoices[*slot] = true;
+                }
+            }
+            current->second.working = false;
+            current->second.message = message.isNotEmpty() ? message : juce::String(rendered) + " aligned";
+            if (attached && skipped > 0) {
+                message = juce::String(rendered) + " aligned, " + juce::String(skipped)
+                    + " skipped. Check for audible overlapping reference audio.";
+                current->second.message = message;
+            }
+            ++revision;
+        }
+        juce::MessageManager::callAsync([flag = alive, notify = changed, attached, done = std::move(done), message] {
+            if (!flag->load(std::memory_order_acquire)) return;
+            if (attached) notify();
+            if (done) done(message);
+        });
+    });
+}
+
 ReferenceViewCallbacks AlignReferenceController::callbacks()
 {
     ReferenceViewCallbacks cb;
+    cb.readBeat = [this] { return playheadBeat.load(std::memory_order_relaxed); };
     cb.snapshot = [this] { return snapshot(); };
     cb.setShared = [this](bool on) { if (setMode(on)) changed(); };
     cb.join = [this](const std::string& id) { const bool ok = join(id); if (ok) changed(); return ok; };
@@ -426,9 +677,9 @@ ReferenceViewCallbacks AlignReferenceController::callbacks()
             formats.registerBasicFormats();
             for (const auto& path : paths) {
                 const juce::File file(path);
-                if (file.hasFileExtension("bwclip")) { error = "Bitwig clips cannot yet be imported directly. Drop rendered audio instead."; break; }
+                if (file.hasFileExtension("bwclip")) { error = "Render the clip in Bitwig and drop the resulting audio. A .bwclip can refer to multiple sources and edits."; break; }
                 std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
-                if (!reader || reader->lengthInSamples <= 0 || reader->lengthInSamples > 48000 * 600
+                if (!reader || reader->lengthInSamples <= 0 || reader->lengthInSamples > ReferenceStore::maxAssetSamples()
                     || reader->sampleRate < 8000 || reader->sampleRate > 384000 || reader->numChannels == 0 || reader->numChannels > 2) {
                     error = "Could not read audio file: " + file.getFileName(); break;
                 }
@@ -448,7 +699,7 @@ ReferenceViewCallbacks AlignReferenceController::callbacks()
             if (error.isEmpty()) {
                 std::lock_guard<std::mutex> lock(mutex);
                 drainClock();
-                double cursor = beat;
+                double cursor = std::max(0.0, beat);
                 for (auto& clip : clips) {
                     clip.beat = cursor;
                     const double target = tempo.secondsAt(cursor) + clip.sourceDuration;
@@ -464,10 +715,15 @@ ReferenceViewCallbacks AlignReferenceController::callbacks()
                     lane = std::move(copy);
                     return true;
                 })) error = "Could not add audio to this lane.";
+                else latestImport = clips.back();
             }
-            juce::MessageManager::callAsync([done = std::move(done), error, flag = alive, notify = changed] {
+            juce::MessageManager::callAsync([done = std::move(done), error, flag = alive, notify = changed,
+                                             slot = voiceSlot(laneId), activate = importedVoice] {
                 if (!flag->load(std::memory_order_acquire)) return;
-                if (error.isEmpty()) notify();
+                if (error.isEmpty()) {
+                    if (slot && activate) activate(*slot);
+                    notify();
+                }
                 if (done) done(error);
             });
         });
@@ -477,7 +733,11 @@ ReferenceViewCallbacks AlignReferenceController::callbacks()
             std::lock_guard lock(mutex);
             if (!edit(lane, [&](auto& clips) {
                 for (auto& clip : clips)
-                    if (clip.id == id && clip.aligned) { clip.useAligned = enabled; return true; }
+                    if (clip.id == id && hasAlignedReference(clip)) {
+                        clip.versionOverride = true;
+                        clip.useAligned = enabled;
+                        return true;
+                    }
                 return false;
             })) return false;
         }
@@ -485,88 +745,26 @@ ReferenceViewCallbacks AlignReferenceController::callbacks()
         return true;
     };
     cb.alignClip = [this](const std::string& lane, const std::string& id, std::function<void(juce::String)> done) {
-        ReferenceClip original;
-        ReferenceLane guide;
-        TempoMap clock;
-        double origin = 0;
+        if (!id.empty()) align(lane, id, std::move(done));
+    };
+    cb.alignLane = [this](const std::string& lane, std::function<void(juce::String)> done) {
+        align(lane, {}, std::move(done));
+    };
+    cb.setVoiceReference = [this](const std::string& lane) {
+        const auto ok = setVoiceReference(lane);
+        if (ok) changed();
+        return ok;
+    };
+    cb.useLaneAligned = [this](const std::string& lane, bool enabled) {
+        const auto slot = voiceSlot(lane);
+        if (!slot) return false;
         {
             std::lock_guard lock(mutex);
-            drainClock();
-            clock = tempo;
-            if (const auto* found = findLane(activeLane)) guide = *found;
-            if (const auto* found = findLane(lane))
-                for (const auto& clip : *found) if (clip.id == id) original = clip;
-            if (lane.starts_with("detail/")) {
-                const auto slash = lane.find('/', 7);
-                if (slash != std::string::npos)
-                    if (const auto* parent = findLane(lane.substr(7, slash - 7)))
-                        for (const auto& clip : *parent) if (clip.id == lane.substr(slash + 1)) origin = clip.beat;
-            }
+            if (alignedVoices[*slot] == enabled) return true;
+            if (!edit(lane, [&](auto&) { alignedVoices[*slot] = enabled; return true; })) return false;
         }
-        const auto rate = unsigned(renderRate.load(std::memory_order_relaxed));
-        auto settings = session.settings();
-        settings.timeAlign = true;
-        exports.addJob([this, lane, id, original, guide = std::move(guide), clock = std::move(clock),
-                        origin, rate, settings, done = std::move(done)]() mutable {
-            juce::String message;
-            try {
-                auto source = original;
-                source.beat += origin;
-                source.useAligned = false;
-                source.fadeIn = source.fadeOut = -1;
-                source.muted = false;
-                const double last = source.beat + source.beats;
-                const auto seconds = [&clock](double beat) { return clock.secondsAt(beat); };
-                const auto duration = seconds(last) - seconds(source.beat);
-                if (source.id.empty() || !(duration > 0) || duration > 600 || guide.empty())
-                    throw std::runtime_error("Select a reference with audio at this clip's time.");
-                auto reference = renderReferenceStereo(guide, source.beat, last, rate, seconds);
-                auto dub = renderReferenceStereo({source}, source.beat, last, rate, seconds);
-                const auto energy = [](const auto& pcm) {
-                    return std::inner_product(pcm.begin(), pcm.end(), pcm.begin(), 0.0);
-                };
-                const auto& g = energy(reference.first) >= energy(reference.second) ? reference.first : reference.second;
-                const bool right = energy(dub.second) > energy(dub.first);
-                const auto& d = right ? dub.second : dub.first;
-                if (energy(g) < 1e-8 || energy(d) < 1e-8)
-                    throw std::runtime_error("The reference and clip need audible audio in this range.");
-                const auto ga = analyze(g, rate, rangeHz(settings.guideRange), settings.usePitchInAlignment);
-                const auto da = analyze(d, rate, rangeHz(settings.dubRange), settings.usePitchInAlignment);
-                std::vector<float> map, leftPCM, rightPCM;
-                if (!timeMap(ga, da, settings, map) || map.empty()
-                    || !wsola(d, map, ga.hop, g.size(), rate, settings.renderQuality,
-                              right ? rightPCM : leftPCM, nullptr, right ? &dub.first : &dub.second,
-                              right ? &leftPCM : &rightPCM))
-                    throw std::runtime_error("The clip could not be aligned.");
-                const auto durationPCM = double(leftPCM.size()) / rate;
-                ReferenceClip version{id + "/aligned", 0, original.beats, 0, durationPCM, rate,
-                    std::make_shared<const std::vector<float>>(std::move(leftPCM)), {},
-                    std::make_shared<const std::vector<float>>(std::move(rightPCM))};
-                for (const auto& point : clock.observations()) {
-                    if (point.beat <= source.beat || point.beat >= last) continue;
-                    const double offset = seconds(point.beat) - seconds(source.beat);
-                    if (offset > 0 && offset < durationPCM)
-                        version.sourceWarp.emplace_back(point.beat - source.beat, offset);
-                }
-                std::lock_guard lock(mutex);
-                if (!edit(lane, [&](auto& clips) {
-                    for (auto& clip : clips) {
-                        if (clip != original) continue;
-                        clip.aligned = std::make_shared<ReferenceClip>(std::move(version));
-                        clip.useAligned = true;
-                        return validReferenceClip(clip);
-                    }
-                    return false;
-                })) message = "The clip changed before alignment finished.";
-            } catch (const std::exception& e) {
-                message = juce::String(e.what());
-            }
-            juce::MessageManager::callAsync([flag = alive, notify = changed, done = std::move(done), message] {
-                if (!flag->load(std::memory_order_acquire)) return;
-                if (message.isEmpty()) notify();
-                if (done) done(message);
-            });
-        });
+        changed();
+        return true;
     };
     cb.undo = [this] {
         {
@@ -574,6 +772,7 @@ ReferenceViewCallbacks AlignReferenceController::callbacks()
             if (history.empty()) return false;
             local = std::move(history.back().first);
             voices = std::move(history.back().rest);
+            alignedVoices = history.back().aligned;
             history.pop_back();
             ++revision;
             if (store.groupId().isNotEmpty()) store.publishLocal(local);
@@ -623,9 +822,10 @@ ReferenceViewCallbacks AlignReferenceController::callbacks()
         {
             std::lock_guard<std::mutex> lock(mutex);
             ReferenceClip seed;
-            if (const auto* lane = findLane(from))
-                for (const auto& clip : *lane) if (clip.id == key) seed = clip;
             const bool detail = id.starts_with("detail/");
+            if (detail && key.empty() && latestImport.samples) seed = latestImport;
+            if (seed.id.empty()) if (const auto* lane = findLane(from))
+                for (const auto& clip : *lane) if (clip.id == key) seed = clip;
             if (detail && seed.id.empty()) {
                 const auto* lane = findLane(id);
                 if (!lane || lane->empty()) return false;
@@ -639,8 +839,9 @@ ReferenceViewCallbacks AlignReferenceController::callbacks()
             result.beats = last - first;
             if (seed.beats > 0) {
                 const auto events = clipEvents(seed);
-                if (result.beats / seed.beats > 4096) return false;
-                for (int i = 0; i * seed.beats < result.beats && i < 4096; ++i) {
+                const int repetitions = detail && key.empty() ? 1 : 4096;
+                if (repetitions != 1 && result.beats / seed.beats > repetitions) return false;
+                for (int i = 0; i * seed.beats < result.beats && i < repetitions; ++i) {
                     const double offset = i * seed.beats;
                     for (const auto& event : events) {
                         auto piece = referenceSlice(event, 0, std::min(seed.beats, result.beats - offset));
@@ -716,9 +917,41 @@ ReferenceViewCallbacks AlignReferenceController::callbacks()
         if (ok) changed();
         return ok;
     };
+    cb.splitMany = [this](const std::string& id, const std::vector<double>& beats) {
+        bool ok;
+        {
+            std::lock_guard lock(mutex);
+            ok = edit(id, [&](auto& lane) {
+                bool cut = false;
+                for (const double beat : beats) {
+                    const auto* clip = findReferenceClip(lane, beat);
+                    if (!clip || beat <= clip->beat || beat >= clip->beat + clip->beats) continue;
+                    auto tail = referenceSlice(*clip, beat, clip->beat + clip->beats);
+                    tail.id = juce::Uuid().toString().toStdString();
+                    cut |= addReferenceClip(lane, std::move(tail));
+                }
+                return cut;
+            });
+        }
+        if (ok) changed();
+        return ok;
+    };
+    cb.joinClips = [this](const std::string& id, const std::vector<std::string>& clips) {
+        bool ok;
+        {
+            std::lock_guard lock(mutex);
+            ok = edit(id, [&](auto& lane) { return joinReferenceClips(lane, clips); });
+        }
+        if (ok) changed();
+        return ok;
+    };
     cb.transfer = [this](const std::string& source, const std::string& clip, const std::string& target, double beat, bool copy) {
         const bool ok = transfer(source, clip, target, beat, copy);
-        if (ok) changed();
+        if (ok) {
+            if (source != target && importedVoice)
+                if (const auto slot = voiceSlot(target)) importedVoice(*slot);
+            changed();
+        }
         return ok;
     };
     cb.renderClip = [this](const std::string& lane, const std::string& id, auto complete) {
@@ -734,11 +967,15 @@ juce::ValueTree AlignReferenceController::save()
 {
     std::lock_guard<std::mutex> lock(mutex);
     drainClock();
-    if (local.empty() && store.groupId().isEmpty() && activeLane == "local"
+    if (local.empty() && store.groupId().isEmpty() && activeLane == "local" && voiceReference == "local"
+        && std::none_of(alignedVoices.begin(), alignedVoices.end(), [](bool enabled) { return enabled; })
         && std::all_of(voices.begin(), voices.end(), [](const auto& lane) { return lane.empty(); })) return {};
     juce::ValueTree state("AlignReference");
     state.setProperty("group", store.groupId(), nullptr);
     state.setProperty("shared", shared, nullptr);
+    state.setProperty("voiceReference", juce::String(voiceReference), nullptr);
+    for (size_t i = 0; i < alignedVoices.size(); ++i)
+        if (alignedVoices[i]) state.setProperty("voiceAligned" + juce::String(int(i + 1)), true, nullptr);
     state.setProperty("active", activeLane == "local" || activeLane == "shared" || extraVoice(activeLane)
         ? juce::String(activeLane) : shared ? "shared" : "local", nullptr);
     for (size_t i = 0; i < voices.size(); ++i)
@@ -762,6 +999,14 @@ void AlignReferenceController::restore(const juce::ValueTree& state)
 {
     std::lock_guard<std::mutex> lock(mutex);
     history.clear();
+    renders.clear();
+    latestImport = {};
+    ++referenceRevision;
+    for (size_t i = 0; i < alignedVoices.size(); ++i)
+        alignedVoices[i] = bool(state.getProperty("voiceAligned" + juce::String(int(i + 1)), false));
+    const auto legacyReference = state.getProperty("active", "local");
+    voiceReference = state.getProperty("voiceReference", legacyReference).toString().toStdString();
+    if (!voiceSlot(voiceReference)) voiceReference = "local";
     voices = {};
     for (size_t i = 0; i < voices.size(); ++i)
         ReferenceStore::decodeLane(state.getChildWithName(juce::Identifier("Voice" + juce::String(int(i + 2)))), voices[i]);

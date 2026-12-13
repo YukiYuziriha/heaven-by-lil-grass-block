@@ -45,7 +45,9 @@ private:
         FluidBackground arcTexture{FluidBackground::Material::control};
         juce::Label* createSliderTextBox(juce::Slider& slider) override {
             auto* label = createPassiveSliderTextBox(juce::LookAndFeel_V4::createSliderTextBox(slider));
-            label->setFont(themeFont(slider, 14.f));
+            const auto font = themeFont(slider, 14.f);
+            label->setFont(slider.getComponentID() == "double"
+                ? typography::fit(font, "100% Stack", {0, 0, 86, 24}) : font);
             label->setMinimumHorizontalScale(1.f);
             return label;
         }
@@ -74,6 +76,8 @@ private:
     void rememberWindow();
     void revealParameter(const juce::String&);
     bool keyPressed(const juce::KeyPress&) override;
+    void mouseDown(const juce::MouseEvent&) override;
+    void focusArranger();
 
     Processor& owner;
     PresetBar presets;

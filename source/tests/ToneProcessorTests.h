@@ -43,7 +43,7 @@ inline Graph graph(NodeType type) {
 inline void parameterContract() {
     auto processor = std::make_unique<Processor>();
     auto& p = *processor;
-    require(p.getParameters().size() == 4259 && parameterIds.size() == 4259 && creativeParameterStart == 1007
+    require(p.getParameters().size() == 4339 && parameterIds.size() == 4339 && creativeParameterStart == 1007
         && legacyCreativeParameterCount == 48 && creativeParameterCount == 80
         && utilityParameterStart == 1772 && legacyUtilityParameterCount == 21,
             "Incorrect host count or appended parameter layout");

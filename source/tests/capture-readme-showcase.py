@@ -1,4 +1,4 @@
-"""Render and verify the README's two offscreen Routing showcases."""
+"""Render and verify the README's offscreen UI showcases."""
 
 import argparse
 import json
@@ -11,7 +11,12 @@ PROJECT = Path(__file__).resolve().parents[2]
 MEDIA = PROJECT / 'docs/showcase'
 DEFAULT_EXE = PROJECT / 'source/build/VocalStackEditorTests_artefacts/Release/VocalStackEditorTests.exe'
 FPS, FRAME_COUNT, WIDTH, HEIGHT = 25, 100, 1600, 1060
-POSTER = {'multiband': 22, 'granular': 37}
+SCENES = {
+    'multiband': ('multiband-routing', 22),
+    'granular': ('granular-routing', 37),
+    'neon': ('neon-routing', None),
+    'grass': ('grass-block-stack', None),
+}
 
 
 def run(*command, **kwargs):
@@ -25,8 +30,11 @@ def verify(gif, png):
                      '-of', 'json', path, capture_output=True, text=True)
         return json.loads(result.stdout)['streams'][0]
 
-    video, still = probe(gif), probe(png)
-    for path, stream, count in ((gif, video, FRAME_COUNT), (png, still, 1)):
+    video = probe(gif)
+    streams = [(gif, video, FRAME_COUNT)]
+    if png is not None:
+        streams.append((png, probe(png), 1))
+    for path, stream, count in streams:
         if (stream['width'], stream['height'], int(stream['nb_read_frames'])) != (WIDTH, HEIGHT, count):
             raise RuntimeError(f'{path.name}: unexpected image geometry or frame count: {stream}')
     if abs(float(video['duration']) - FRAME_COUNT / FPS) > .01:
@@ -46,6 +54,7 @@ def verify(gif, png):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--exe', type=Path, default=DEFAULT_EXE)
+    parser.add_argument('--scene', choices=SCENES, action='append')
     args = parser.parse_args()
     if not args.exe.is_file():
         parser.error(f'Build VocalStackEditorTests first: {args.exe}')
@@ -56,19 +65,24 @@ def main():
     with tempfile.TemporaryDirectory(prefix='heaven-showcase-') as temp:
         scratch = Path(temp)
         assets = []
-        for slug, poster in POSTER.items():
+        for slug in args.scene or SCENES:
+            name, poster = SCENES[slug]
             frames = scratch / slug
             run(args.exe.resolve(), '--render-readme-showcase', slug, frames, cwd=PROJECT)
             if len(list(frames.glob('frame-*.png'))) != FRAME_COUNT:
                 raise RuntimeError(f'{slug}: incomplete capture')
-            gif, png = (scratch / f'{slug}-routing.{extension}' for extension in ('gif', 'png'))
+            gif = scratch / f'{name}.gif'
+            png = None
             run('ffmpeg', '-v', 'error', '-y', '-framerate', str(FPS), '-i', frames / 'frame-%03d.png',
                 '-filter_complex', 'split[a][b];[a]palettegen=stats_mode=full[p];'
                 '[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle',
                 '-loop', '0', gif)
-            shutil.copyfile(frames / f'frame-{poster:03d}.png', png)
+            if poster is not None:
+                png = scratch / f'{name}.png'
+                shutil.copyfile(frames / f'frame-{poster:03d}.png', png)
+                assets.append(png)
             verify(gif, png)
-            assets.extend((gif, png))
+            assets.append(gif)
         for asset in assets:
             shutil.copyfile(asset, MEDIA / asset.name)
 

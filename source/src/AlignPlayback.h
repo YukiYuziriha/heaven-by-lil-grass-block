@@ -1,5 +1,6 @@
 #pragma once
 #include "AlignTimeline.h"
+#include "AlignTempoMap.h"
 #include <array>
 #include <atomic>
 #include <memory>
@@ -11,17 +12,34 @@ namespace vocalstack {
 // gaps do not require huge silent buffers. A snapshot is acquired once per block.
 struct AlignPlayback {
     struct Clip { double beat = 0, beats = 0; std::vector<float> left, right; };
-    struct Lane { bool assigned = false; std::vector<Clip> clips; };
+    struct Lane {
+        bool assigned = false;
+        std::vector<Clip> clips;
+        std::vector<std::pair<double, double>> audioSpans;
+    };
     std::array<Lane, 8> lanes;
     double rate = 48000, bpm = 120;
+    heaven::align::TempoMap tempo;
     uint64_t generation = 0;
     static std::unique_ptr<AlignPlayback> render(const std::array<heaven::align::ReferenceLane, 8>& lanes,
-                                                  double rate, double bpm) {
+                                                  double rate, double bpm, const heaven::align::TempoMap* tempo = nullptr) {
         if (!(rate >= 8000 && rate <= 384000 && bpm >= 10 && bpm <= 1000)) return {};
         auto out = std::make_unique<AlignPlayback>(); out->rate = rate; out->bpm = bpm;
-        const auto seconds = [bpm](double beat) { return beat * 60.0 / bpm; };
+        if (tempo) out->tempo = *tempo;
+        const auto seconds = [&out](double beat) { return out->secondsAt(beat); };
         for (size_t n = 0; n < lanes.size(); ++n) {
             out->lanes[n].assigned = !lanes[n].empty();
+            auto& spans = out->lanes[n].audioSpans;
+            for (const auto& clip : lanes[n]) {
+                if (clip.muted) continue;
+                const double end = clip.beat + clip.beats;
+                if (!clip.container) spans.emplace_back(clip.beat, end);
+                else for (const auto& event : clip.events) {
+                    const double first = std::max(clip.beat, clip.beat + event.beat);
+                    const double last = std::min(end, clip.beat + event.beat + event.beats);
+                    if (!event.muted && last > first) spans.emplace_back(first, last);
+                }
+            }
             // Render connected clip groups together so their crossfades are preserved,
             // without allocating buffers covering unrelated gaps on the timeline.
             for (size_t begin = 0; begin < lanes[n].size();) {
@@ -32,7 +50,7 @@ struct AlignPlayback {
                     last = std::max(last, lanes[n][end].beat + lanes[n][end].beats);
                     ++end;
                 }
-                const double frames = (last - first) * 60.0 / bpm * rate;
+                const double frames = (seconds(last) - seconds(first)) * rate;
                 if (!(last > first) || !std::isfinite(frames) || frames >= double(std::numeric_limits<int>::max())) return {};
                 heaven::align::ReferenceLane group(lanes[n].begin() + begin, lanes[n].begin() + end);
                 auto audio = heaven::align::renderReferenceStereo(group, first, last, unsigned(rate), seconds);
@@ -43,18 +61,35 @@ struct AlignPlayback {
         }
         return out;
     }
-    std::array<float, 2> sample(size_t slot, double beat) const noexcept {
-        const auto& clips = lanes[slot].clips;
+    std::array<float, 2> sample(size_t slot, double beat, bool* present = nullptr) const noexcept {
+        if (present) *present = false;
+        if (slot >= lanes.size()) return {};
+        const auto& lane = lanes[slot];
+        const auto& clips = lane.clips;
         const auto it = std::upper_bound(clips.begin(), clips.end(), beat,
             [](double b, const Clip& c) { return b < c.beat; });
         if (it == clips.begin()) return {};
         const auto& c = *std::prev(it);
         if (beat >= c.beat + c.beats) return {};
-        const double pos = (beat - c.beat) * 60.0 / bpm * rate;
+        const double pos = (secondsAt(beat) - secondsAt(c.beat)) * rate;
         if (!(pos >= 0.0 && pos < double(c.left.size()))) return {};
         const size_t i = size_t(pos), j = std::min(i + 1, c.left.size() - 1);
         const float frac = float(pos - double(i));
-        return {std::lerp(c.left[i], c.left[j], frac), std::lerp(c.right[i], c.right[j], frac)};
+        const auto left = std::lerp(c.left[i], c.left[j], frac);
+        const auto right = std::lerp(c.right[i], c.right[j], frac);
+        if (present) {
+            const auto upper = std::upper_bound(lane.audioSpans.begin(), lane.audioSpans.end(), beat,
+                [](double b, const auto& span) { return b < span.first; });
+            *present = left != 0.0f || right != 0.0f
+                || (upper != lane.audioSpans.begin() && beat < std::prev(upper)->second);
+        }
+        return {left, right};
+    }
+
+private:
+    double secondsAt(double beat) const noexcept {
+        if (tempo.observations().empty()) return beat * 60.0 / bpm;
+        return tempo.secondsAt(beat);
     }
 };
 

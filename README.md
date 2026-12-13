@@ -4,25 +4,41 @@
 
 **Build a vocal stack. Split it into parallel effects. Or run just the delay.**
 
-HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn one take into **up to eight generated voices plus an independent Lead**, shape each branch, and bring it all back together in a modular effects graph. Stack, Routing and FX Only are three views of the same patch. The editor reopens in the last selected view. Each view remembers its own window size: Stack and FX Only resize vertically, and Routing can resize both ways without going smaller than Stack.
+HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn one take into **up to eight generated voices plus an independent Lead**, shape each branch, and bring it all back together in a modular effects graph. Stack, Align, Routing and FX Only are four views of the same patch. The editor reopens in the last selected view. Each view remembers its own window size: Stack and FX Only resize vertically, and Align and Routing can resize both ways without going smaller than Stack.
 
 [Download the latest release](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/latest) · [Included FX](#included-fx) · [Routing](#routing-in-neon) · [Install](#download--install) · [First patch](#first-patch)
 
 ## Align and separate vocal outputs
 
-Drop a mono or stereo audio file onto a voice in Align. Voice 1 is the initial reference. Click a lane header to choose another reference. Double-click a clip to edit its audio events in the lower pane. Choose **Align** to match the selected clip or event to the reference, then use **Original / Aligned** to switch takes. Alt-drag from the body of a clip outside the editor to export the chosen version as WAV. Alt-dragging an edge stretches the clip.
+HEAVEN 1.20.1 fixes CLAP project recall for plugin states over 1 MiB, including projects with embedded original and aligned audio.
+
+### Recorded voices in 1.20.0
+
+Drop mono or stereo audio onto any of the eight voice lanes at the desired time. The drop enables that voice and selects **Real**. Only its clips play, including silence in gaps. **Double** and the generated voice count control the Fake voices. The live Lead has its own route and can still be heard on the main output. Switch a voice between Fake and Real to recall each set of controls independently.
+
+Voice 1 starts as the timing reference. Click **REF** on another lane to change it. Adjust the settings beneath the timeline, then click the alignment icon on a destination lane to render its clips offline. To process one clip or event, select it and click **Align**. Use **Original / Aligned** to compare versions. A new file drop never starts an alignment render.
+
+![Neon Align view with three recorded voice lanes, Voice 1 set as the reference, an aligned recording on Voice 2, and its clip detail open below the arranger](docs/showcase/align-arranger.png)
+
+With the transport stopped, press **Play** for the selected clip or event, or the triangle on a lane for the whole lane. This preview temporarily solos the edited recording on Main Out before voice and rack processing. The other outputs are silent. Esc or DAW playback ends the preview. The host needs to keep processing audio while stopped for preview to work.
+
+Click a clip to edit its events in the lower pane. The tool keys are **1** Pointer, **2** Time, **3** Pencil, **4** Spray, **5** Knife and **6** Eraser. Drag a header to move, Ctrl-drag to copy, drag an edge to trim or Alt-drag the edge to stretch. Shift bypasses the zoom-dependent grid. Ctrl-click the clips in a run on one lane, then press **Ctrl+J**. This joins them and preserves the gaps as silence. Use **Ctrl+Z** to undo.
+
+Ctrl-wheel zooms horizontally, Alt-wheel pans and Shift-wheel changes lane height. Alt-drag a clip or event body to the DAW to export the chosen version as WAV. When the host supplies a proprietary `.bwclip` instead of audio, bounce the selection to an audio file first. The timeline follows stopped seeks only when the host sends the new position.
 
 In Routing, connect your lead, voice, mix or FX nodes to **Main Out**, **Out 2** or **Out 3**. The host sees **Stack Out**, **Out 2** and **Out 3**. In Bitwig, open the device's multi-out chain controls, then choose the desired chain in another track's audio input or in an Audio Receiver.
 
 ## Included FX
 
-### Tune · new in 1.18.0
+### Tune
 
-Add **Tune** to the Stack FX rack or put one on each solo vocal in Routing before combining voices. Stereo channels share one pitch detector. Start with **Hard** for immediate correction, **Smooth** for a gentler pull or **Push** for exaggerated jumps. Tune starts fully wet in C chromatic. Choose a key and scale or tap individual notes to make a custom scale. Changing the key transposes that pattern.
+**Tune a lead vocal or turn sharp note changes into an effect.** Add Tune to the Stack FX rack or put one on each solo vocal in Routing before combining voices. Stereo channels share one pitch detector. Start with **Hard** for fast correction, **Smooth** for a gentler pull or **Push** for an exaggerated snap. Choose a key and scale or tap individual notes to build a custom scale.
 
-**Retune** ranges from 0 to 400 ms. **Note Hold** sets how far the pitch must cross a note boundary before switching. **Pitch History** shows detected input and the correction applied before Mix. In **Accent Shape**, drag up for more Impact and right for a longer Tail.
+![Tune’s Pitch History in Neon, with a wrapping sweep cursor, scale rows and separate detected and estimated tuned pitch traces](docs/showcase/tune-pitch-history.png)
 
-Tune adds 10 ms of processing delay per serial stage at standard sample rates. Five parallel instances add 10 ms to the longest path, five in series add 50 ms. Other processing and the audio interface can add delay.
+**Retune** sets the glide from 0 to 400 ms. **Note Hold** sets how far pitch crosses a note boundary before switching. **Flex** softens correction for pitches farther from target, and **Humanize** eases the glide on held notes. In **Accent Shape**, drag up to increase the pitch kick with **Impact**, then right to extend its decay with **Tail**. **Pitch History** sweeps across the selected scale and shows the detected input and estimated tuned pitch before Mix.
+
+Tune adds **10 ms of processing delay** per serial stage at standard sample rates from 44.1 to 192 kHz. Five parallel instances add 10 ms to the longest path. Five in series add 50 ms. Other processing and the audio interface can add delay.
 
 | Category | Effects |
 | --- | --- |
@@ -46,7 +62,7 @@ Tune adds 10 ms of processing delay per serial stage at standard sample rates. F
 
 **Frequency and gain are just the first two dimensions.** Give any of the eight bands its own **Depth**: leave a surgical cut at 0% for direct EQ only, then push a different band back for a spatial effect. The live input spectrum runs beneath the band curves, so you can see where your signal sits as you shape it.
 
-![HEAVEN’s 3D EQ in the Main Bus FX rack, with two colored band curves above the live input spectrum and Frequency, Gain, Q, and Depth controls beside the plot](docs/showcase/3d-eq-1.16.8.png)
+![HEAVEN’s 3D EQ in the Main Bus FX rack, with the band controls and an interactive spatial response plot](docs/showcase/3d-eq.png)
 
 Drag the diamonds to shape your bands, middle-drag to orbit the plot, or switch to **Top** or **Front** when you want a flat view. Add **3D EQ** in the Main Bus FX rack, or drop it anywhere in your Routing patch and open the graph in a resizable window from the Routing inspector.
 
@@ -80,7 +96,7 @@ Try routing **Granular Wet Out → Delay → Reverb → Granular Wet Return** to
 
 ![Neon Routing at 100% Motion: Lead through Granular to Output, with a separate Delay and Reverb wet path](docs/showcase/neon-routing.gif)
 
-*Neon Routing in v1.15.1, with visual motion set to 100%.*
+*Neon Routing with visual motion set to 100%.*
 
 Build per-voice or main-bus chains, branch into parallel FX, or patch effects into a **wet pocket** without sending the dry signal through them. Drag a disconnected node over a cable: an accent outline means it can splice in; red means the drop won’t change the wiring. One Undo restores the cable and node position. Resize expanded cards from their bottom-right grip, and use **Fit** to bring the whole patch into view. [Patch your first wet path](docs/Getting-Started.md#shape-only-the-wet-signal).
 

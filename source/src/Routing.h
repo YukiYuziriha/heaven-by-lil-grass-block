@@ -192,6 +192,7 @@ struct RoutingSources {
     std::array<float, 8> activity{};
     bool sidechainVoiceAvailable = false;
     StereoSample sidechainVoice; // Same algorithmic latency as the raw sidechain tap.
+    uint8_t recordedVoices = 0;
 };
 struct FxSettings {
     bool enabled = true;
@@ -564,16 +565,25 @@ private:
                 incoming.audio = step.wireAudio[wire];
                 return incoming;
             };
-            const auto input = [&](int pin) -> Value {
+            const auto input = [&](int pin, bool recorded = false) -> Value {
+                const bool doublesPin = n.type == NodeType::mix && n.mainControls && pin == 1;
+                const auto includes = [&](int wire) {
+                    if (step.inputPins[wire] != pin) return false;
+                    if (!doublesPin) return true;
+                    const auto& source = active->steps[step.inputs[wire]].node;
+                    const bool recordedTap = source.type == NodeType::voice
+                        && (sources.recordedVoices & (1u << source.voiceSlot)) != 0;
+                    return recordedTap == recorded;
+                };
                 int contributors = 0, single = 0;
                 for (int wire = 0; wire < step.inputCount; ++wire)
-                    if (step.inputPins[wire] == pin) { ++contributors; single = wire; }
+                    if (includes(wire)) { ++contributors; single = wire; }
                 if (contributors == 1)
                     return incomingValue(single);
                 if (contributors == 0) return {};
                 Value merged{};
                 for (int wire = 0; wire < step.inputCount; ++wire) {
-                    if (step.inputPins[wire] != pin) continue;
+                    if (!includes(wire)) continue;
                     const auto incoming = incomingValue(wire);
                     for (size_t s = 0; s < merged.lineage.size(); ++s) merged.lineage[s] += incoming.lineage[s];
                 }
@@ -588,7 +598,7 @@ private:
                 }
                 merged = {};
                 for (int wire = 0; wire < step.inputCount; ++wire) {
-                    if (step.inputPins[wire] != pin) continue;
+                    if (!includes(wire)) continue;
                     const auto incoming = incomingValue(wire);
                     float scale = 1;
                     for (int region = 0; region < active->regions; ++region)
@@ -650,6 +660,15 @@ private:
                 value.available = dry.available || wet.available;
                 value.audio = {blend(dry.audio.left, wet.audio.left, m), blend(dry.audio.right, wet.audio.right, m)};
                 for (size_t s = 0; s < value.lineage.size(); ++s) value.lineage[s] = blend(dry.lineage[s], wet.lineage[s], m);
+                // Default voice edges can carry recorded audio independently of
+                // the artificial blend. Both still feed the same downstream FX.
+                if (n.mainControls && sources.recordedVoices != 0) {
+                    const auto real = input(1, true);
+                    value.available |= real.available;
+                    value.audio.left += real.audio.left;
+                    value.audio.right += real.audio.right;
+                    for (size_t s = 0; s < value.lineage.size(); ++s) value.lineage[s] += real.lineage[s];
+                }
                 break;
             }
             case NodeType::sidechainBlend: {

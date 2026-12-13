@@ -88,7 +88,7 @@ void advancedParameterContract() {
     Processor& owner = *ownerStorage;
     const std::array<const char*, 10> originalNames{"Leveler", "Mix", "Human", "Width", "Formant",
         "Leveler Active", "Doubler Active", "Formant Active", "Bypass", "Output"};
-    expect(owner.getParameters().size() == 4259, "Expected 4079 existing controls and 180 appended Tune controls");
+    expect(owner.getParameters().size() == 4339, "Expected 4259 existing controls and 80 Real voice controls");
     for (size_t slot = 1; slot < 16; ++slot) {
         for (size_t field = 0; field < vocalstack::creativeParameterCount; ++field) {
             const auto expectedIndex = field < 48 ? 1007 + (slot - 1) * 48 + field
@@ -1061,9 +1061,13 @@ int main(int argc, char** argv) {
     if (argc == 4 && juce::String(argv[1]) == "--render-readme-showcase") {
         try {
             const juce::String effect(argv[2]);
-            if (effect != "multiband" && effect != "granular") throw std::runtime_error("Expected multiband or granular");
             const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(argv[3]);
-            vocalstack::showcaseCapture::run(effect == "multiband", directory);
+            if (effect == "multiband" || effect == "granular")
+                vocalstack::showcaseCapture::run(effect == "multiband", directory);
+            else if (effect == "neon" || effect == "grass")
+                vocalstack::showcaseCapture::runAppearance(effect == "grass", directory);
+            else
+                throw std::runtime_error("Expected multiband, granular, neon, or grass");
             return 0;
         } catch (const std::exception& error) { std::cerr << "[FAIL] README showcase: " << error.what() << '\n'; return 1; }
     }

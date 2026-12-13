@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(VocalStack VERSION 1.19.1 LANGUAGES C CXX)
+project(VocalStack VERSION 1.20.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
@@ -49,6 +49,7 @@ if(VOCALSTACK_BUILD_PLUGIN)
     include(cmake/PatchClapTail.cmake)
     include(cmake/PatchClapSidechain.cmake)
     include(cmake/PatchClapGlitchClock.cmake)
+    include(cmake/PatchClapStateLoad.cmake)
 
     juce_add_plugin(VocalStack
         COMPANY_NAME "lil grass block"
@@ -60,7 +61,7 @@ if(VOCALSTACK_BUILD_PLUGIN)
         VST3_CATEGORIES Fx Tools
         VST3_AUTO_MANIFEST FALSE
         NEEDS_MIDI_INPUT TRUE
-        EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+        EDITOR_WANTS_KEYBOARD_FOCUS TRUE
         COPY_PLUGIN_AFTER_BUILD FALSE)
     juce_add_binary_data(VocalStackFonts SOURCES
         assets/PixelifySans.ttf
@@ -203,8 +204,9 @@ if(VOCALSTACK_BUILD_TESTS)
         add_test(NAME VocalStackAlignHost COMMAND VocalStackAlignHostTests)
         set_tests_properties(VocalStackAlignHost PROPERTIES TIMEOUT 30)
         add_executable(vocalstack_clap_smoke tests/ClapSmoke.cpp)
-        target_compile_definitions(vocalstack_clap_smoke PRIVATE VOCALSTACK_EXPECTED_VERSION="${PROJECT_VERSION}")
-        target_link_libraries(vocalstack_clap_smoke PRIVATE clap-core ${CMAKE_DL_LIBS})
+        target_include_directories(vocalstack_clap_smoke PRIVATE src)
+        target_compile_definitions(vocalstack_clap_smoke PRIVATE VOCALSTACK_EXPECTED_VERSION="${PROJECT_VERSION}" JUCE_USE_CURL=0)
+        target_link_libraries(vocalstack_clap_smoke PRIVATE clap-core juce::juce_data_structures signalsmith-stretch ${CMAKE_DL_LIBS})
         add_test(NAME VocalStackCLAP COMMAND vocalstack_clap_smoke $<TARGET_FILE:VocalStack_CLAP>)
 
         juce_add_console_app(VocalStackTypographyTests PRODUCT_NAME "HEAVEN Typography Tests")

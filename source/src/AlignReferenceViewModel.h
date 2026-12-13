@@ -9,6 +9,8 @@ struct ReferenceViewLane {
     std::string id, name;
     heaven::align::ReferenceLane clips;
     bool editable = false;
+    bool reference = false, useAligned = false, hasAligned = false, aligning = false;
+    juce::String alignmentMessage;
 };
 
 struct ReferenceViewSnapshot {
@@ -25,13 +27,22 @@ struct ReferenceViewSnapshot {
 };
 
 struct ReferenceViewCallbacks {
+    std::function<void(size_t, double, double)> audition;
+    std::function<void()> stopAudition;
+    std::function<bool()> auditionActive;
     std::function<bool(const std::string&, const std::string&, bool, double, double)> fade;
     std::function<bool(const std::string&, const std::string&)> mute;
     std::function<bool()> undo;
     std::function<void(const std::string&, const std::string&, std::function<void(juce::String)>)> alignClip;
     std::function<bool(const std::string&, const std::string&, bool)> useAligned;
+    std::function<bool(const std::string&, bool)> useLaneAligned;
+    std::function<bool(const std::string&)> setVoiceReference;
+    std::function<void(const std::string&, std::function<void(juce::String)>)> alignLane;
+    std::function<bool(const std::string&, const std::vector<std::string>&)> joinClips;
+    std::function<bool(const std::string&, const std::vector<double>&)> splitMany;
     std::function<void(const std::string&, const std::string&, std::function<void(juce::File)>)> renderClip;
     std::function<bool(const std::string&, double, double, const std::string&, const std::string&)> draw;
+    std::function<double()> readBeat;
     std::function<ReferenceViewSnapshot()> snapshot;
     std::function<void(bool)> setShared;
     std::function<bool(const std::string&)> join;

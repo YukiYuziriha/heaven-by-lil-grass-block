@@ -101,6 +101,78 @@ inline float sample(int index, int channel) {
         + .012 * tone(10144, 1000, .75)));
 }
 
+inline void runAppearance(bool grass, const juce::File& destination) {
+    guiTestDisplay::enumerate();
+    ui::require(destination.createDirectory().wasOk(), "Cannot create showcase frame directory");
+    const auto owner = std::make_unique<Processor>();
+    owner->setSkin(grass ? int(Theme::grass) : int(Theme::neon));
+    owner->setMotionPercent(100);
+    juce::ValueTree layout("RoutingLayout");
+    layout.setProperty("stackEditorHeight", 1082, nullptr);
+    layout.setProperty("routingEditorWidth", 1600, nullptr);
+    layout.setProperty("routingEditorHeight", 1082, nullptr);
+    layout.setProperty("inspectorVisible", false, nullptr);
+    layout.setProperty("modulationVisible", false, nullptr);
+    if (!grass) {
+        const auto wetOut = wetBoundaryId(effectId, false), wetReturn = wetBoundaryId(effectId, true);
+        Graph graph{{{leadId, NodeType::lead}, {effectId, NodeType::granular}, {outputId, NodeType::output},
+                     {101, NodeType::delay}, {102, NodeType::reverb}, {wetOut, NodeType::wetInput},
+                     {wetReturn, NodeType::wetOutput}},
+                    {{leadId, effectId, 0}, {effectId, outputId, 0}, {wetOut, 101, 0}, {101, 102, 0}, {102, wetReturn, 0}}};
+        for (auto& node : graph.nodes)
+            if (node.id == 101 || node.id == 102 || node.id == wetOut || node.id == wetReturn) node.wetOwner = effectId;
+        place(layout, leadId, 0, 60);
+        place(layout, effectId, 260, 60);
+        place(layout, outputId, 720, 60);
+        place(layout, 101, 520, 265);
+        place(layout, 102, 75, 265);
+        juce::String error;
+        ui::require(owner->setRoutingGraph(graph, error), "Showcase wet graph: " + error);
+    }
+    owner->setRoutingLayout(layout);
+    owner->prepareToPlay(sampleRate, blockSize);
+    juce::Component host;
+    Editor editor(*owner);
+    editor.setVisible(true);
+    ui::action(editor, grass ? "Stack" : "Routing");
+    editor.setSize(1600, 1082);
+    const auto work = guiTestDisplay::selected().userArea.reduced(12);
+    const float scale = std::min({1.f, float(work.getWidth()) / editor.getWidth(), float(work.getHeight()) / editor.getHeight()});
+    host.setSize(int(std::ceil(editor.getWidth() * scale)), int(std::ceil(editor.getHeight() * scale)));
+    editor.setTransform(juce::AffineTransform::scale(scale));
+    host.addAndMakeVisible(editor);
+    guiTestDisplay::attach(host);
+    if (!grass) {
+        auto* routing = ui::find<RoutingPanel>(editor, [](auto& panel) { return panel.isShowing(); });
+        ui::require(routing, "Neon showcase needs the Routing view");
+        ui::action(*routing, "Fit");
+    }
+
+    juce::AudioBuffer<float> audio(owner->getTotalNumOutputChannels(), blockSize);
+    juce::MidiBuffer midi;
+    int position = 0;
+    for (int frame = 0; frame < frameCount; ++frame) {
+        for (int remaining = sampleRate / fps; remaining > 0;) {
+            const auto count = std::min(blockSize, remaining);
+            audio.setSize(audio.getNumChannels(), count, false, false, true);
+            audio.clear();
+            for (int i = 0; i < count; ++i, ++position)
+                for (int channel = 0; channel < 2; ++channel)
+                    audio.setSample(channel, i, sample(position, channel));
+            owner->processBlock(audio, midi);
+            remaining -= count;
+        }
+        juce::Thread::sleep(40);
+        juce::Timer::callPendingTimersSynchronously();
+        editor.getProperties().set(vocalstackAnimationTimeOverrideProperty, 1000. * frame / fps);
+        const auto image = editor.createComponentSnapshot(editor.getLocalBounds().withTrimmedBottom(22));
+        const auto path = destination.getChildFile("frame-" + juce::String(frame).paddedLeft('0', 3) + ".png");
+        juce::FileOutputStream stream(path);
+        ui::require(stream.openedOk() && juce::PNGImageFormat().writeImageToStream(image, stream), "Cannot write " + path.getFullPathName());
+    }
+    owner->releaseResources();
+}
+
 inline void run(bool multiband, const juce::File& destination) {
     const juce::String name = multiband ? "Multiband" : "Granular";
     guiTestDisplay::enumerate();

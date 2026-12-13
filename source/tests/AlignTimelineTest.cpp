@@ -56,13 +56,59 @@ void testEditing() {
     const auto restored = resizeReferenceClip(half, 1.0, 5.0);
     check(validReferenceClip(restored) && restored.samples == source && near(restored.sourceOffset, 0.0)
         && near(restored.sourceDuration, 4.0) && near(restored.beats, 4.0), "extension did not restore original audio");
+    const auto restoredWarp = resizeReferenceClip(trimmed, warped.beat, warped.beat + warped.beats);
+    check(validReferenceClip(restoredWarp) && restoredWarp.samples == source
+        && near(sourceSecondsAt(restoredWarp, 1.0), 0.5) && near(sourceSecondsAt(restoredWarp, 3.0), 3.5),
+        "extending the split clip changed the source timing of hidden audio");
     const auto stretched = stretchReferenceClip(warped, 1.0, 9.0);
     check(validReferenceClip(stretched) && near(stretched.sourceDuration, 4.0)
         && near(stretched.sourceWarp[0].first, 2.0) && near(sourceSecondsAt(stretched, 2.0), 0.5),
         "stretch changed source audio or misplaced a warp marker");
+    auto withAlignment = linear;
+    withAlignment.beats = 2.0;
+    withAlignment.sourceDuration = 2.0;
+    withAlignment.sourceOffset = 1.0;
+    withAlignment.useAligned = withAlignment.versionOverride = true;
+    withAlignment.aligned = std::make_shared<ReferenceClip>(ReferenceClip{"render", 0.0, 2.0, 0.0, 2.0,
+        rate, tone(rate * 2, 220.0)});
+    const auto alignedSlice = referenceSlice(withAlignment, 1.5, 2.5);
+    check(validReferenceClip(alignedSlice) && alignedSlice.useAligned && alignedSlice.aligned
+        && near(alignedSlice.aligned->sourceOffset, 0.5), "split replaced the selected aligned audio");
+    const auto alignedTrim = resizeReferenceClip(withAlignment, 1.5, 2.5);
+    check(validReferenceClip(alignedTrim) && alignedTrim.useAligned && alignedTrim.versionOverride && alignedTrim.aligned
+        && near(alignedTrim.aligned->sourceOffset, 0.5), "trim replaced the selected aligned audio");
+    const auto beyondRender = resizeReferenceClip(withAlignment, 0.5, 2.5);
+    check(validReferenceClip(beyondRender) && !beyondRender.aligned && !beyondRender.versionOverride,
+        "an extension beyond the aligned recording retained an unusable override");
     auto invalid = warped;
     invalid.sourceWarp.emplace_back(3.2, 0.9);
     check(!addReferenceClip(lane, std::move(invalid)), "a nonmonotone source warp was accepted");
+}
+
+void testJoinAndCrossfade() {
+    const auto source = tone(rate * 4, 192.0);
+    const auto right = tone(rate * 4, 320.0);
+    ReferenceLane lane{{"first", 1.0, 1.0, 0.0, 1.0, rate, source},
+                       {"second", 3.0, 1.0, 2.0, 1.0, rate, source}};
+    lane.back().rightSamples = right;
+    check(joinReferenceClips(lane, {"first", "second"}) && lane.size() == 1, "could not join clips");
+    const auto& joined = lane.front();
+    check(joined.container && near(joined.beat, 1.0) && near(joined.beats, 3.0) && joined.events.size() == 2,
+        "join did not retain the clip positions");
+    check(near(joined.events[1].beat, 2.0) && joined.events[1].rightSamples == right,
+        "join moved an event or discarded stereo backing");
+    const auto rendered = renderReferenceStereo(lane, 1.0, 4.0, rate, secondsPerBeat);
+    check(rendered.first.size() == rate * 3 && rendered.second.size() == rate * 3
+        && std::all_of(rendered.first.begin() + rate, rendered.first.begin() + rate * 2,
+            [](float sample) { return sample == 0.0f; }), "join did not retain silence between clips");
+
+    const ReferenceLane touching{{"a", 1.0, 1.0, 0.0, 1.0, rate, source},
+                                 {"b", 2.0, 1.0, 1.0, 1.0, rate, source}};
+    const auto shape = referenceFadeEnvelopes(touching);
+    check(shape[0].end > 2.0 && shape[1].start < 2.0 && near(shape[0].outStart, shape[1].start)
+        && near(shape[0].end, shape[1].inEnd), "crossfade did not use complementary overlap");
+    check(referenceGridStep(160.0, 1.0, 4) < referenceGridStep(15.0, 1.0, 4),
+        "zooming in did not expose a finer snap interval");
 }
 
 void testSelection() {
@@ -156,6 +202,7 @@ void testObservedTempoMap() {
 int main() {
     try {
         testEditing();
+        testJoinAndCrossfade();
         testSelection();
         testTempo();
         testObservedTempoMap();

@@ -32,6 +32,8 @@ struct Settings {
     std::array<bool, 16> fxVolumeMatch{};
     std::array<uint64_t, 16> fxVolumeMatchRequests{};
     std::array<VoiceSettings, 8> voiceSettings = basicVoiceSettings(0.35f);
+    std::array<VoiceSettings, 8> realVoiceSettings{};
+    uint8_t realVoices = 0;
     bool choraleOn = false;
     float choraleMix = 0.25f, choraleMotion = 0.35f;
     std::array<FxSettings, 16> fxSettings{};
@@ -77,8 +79,14 @@ public:
                  const Settings&, bool hostBypass = false,
                  const float* const* auxiliary = nullptr, int auxiliaryChannels = 0,
                  Vst3SpatialEqAutomation* spatialAutomation = nullptr, int hostOffset = 0);
-    void setAlignPlayback(const AlignPlayback* playback, uint8_t assigned, double beat, double beatStep, bool playing) noexcept {
-        alignPlayback = playback; alignAssigned = assigned; alignBeat = beat; alignBeatStep = beatStep; alignPlaying = playing;
+    void setAlignPlayback(const AlignPlayback* playback, double beat, double beatStep, bool discontinuity = false) noexcept {
+        const auto generation = playback ? playback->generation : 0;
+        resetRecorded |= discontinuity || (alignPlayback == nullptr) != (playback == nullptr)
+            || generation != alignGeneration;
+        alignPlayback = playback;
+        alignGeneration = generation;
+        alignBeat = beat;
+        alignBeatStep = beatStep;
     }
     void setAuxiliaryOutputs(float* out2L, float* out2R, float* out3L, float* out3R) noexcept {
         extraOutputs = {out2L, out2R, out3L, out3R};
@@ -169,6 +177,15 @@ private:
         double outputGainDb;
     };
 
+    struct RecordedVoice {
+        explicit RecordedVoice(unsigned seed) : motion(seed), spectral(seed + 1) {}
+        Voice motion;
+        StereoSpectral spectral;
+        std::array<DelayLine, 2> delay;
+        float spectralBlend = 0;
+        bool running = false;
+    };
+
     void updateControls(const Settings&, bool hostBypass);
     void resetLeveler() noexcept;
     float leveler(float power);
@@ -182,6 +199,8 @@ private:
     StereoSample blendStereoSpectral(StereoSpectral&, StereoSample reference, int sample,
                                      int rightChannel, float& blend);
     StereoSample applyLocalVoice(Voice&, std::array<DelayLine, 2>&, StereoSample, float timeStep);
+    void prepareRecordedSpan(int offset, int count, bool updateSpectral);
+    void renderRecordedSample(RoutingSources&, int offset, int sample, float timeStep);
     void processChunk(const float* const* input, float* const* output, int offset, int count,
                       const float* const* auxiliary, int auxiliaryChannels,
                       Vst3SpatialEqAutomation*, int hostOffset);
@@ -190,8 +209,8 @@ private:
     std::array<float*, 4> extraOutputs{};
     const AlignPlayback* alignPlayback = nullptr;
     double alignBeat = 0.0, alignBeatStep = 0.0;
-    bool alignPlaying = false;
-    uint8_t alignAssigned = 0;
+    uint64_t alignGeneration = 0;
+    bool resetRecorded = false;
     double rate = 48000.0;
     int inChannels = 1, outChannels = 2, latencySamples = 0, maxDoubleDelay = 0, untilUpdate = 0;
     Settings targets{};
@@ -212,6 +231,9 @@ private:
     bool leadIndependentFormant = false, sidechainRunning = false;
     std::array<Voice, 8> voices{Voice{1471}, Voice{5417}, Voice{7919}, Voice{104729},
                               Voice{130363}, Voice{155921}, Voice{196613}, Voice{262147}};
+    std::array<RecordedVoice, 8> recordedVoices{RecordedVoice{271}, RecordedVoice{293},
+        RecordedVoice{313}, RecordedVoice{353}, RecordedVoice{397}, RecordedVoice{419},
+        RecordedVoice{457}, RecordedVoice{499}};
     RoutingExecutor routing;
     std::array<VoiceSnapshot, 8> snapshots{};
     VoiceSnapshot leadState{};

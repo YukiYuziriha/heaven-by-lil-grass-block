@@ -318,9 +318,10 @@ Editor::Editor(Processor& processor)
                                                   alignPreview ? ReferenceViewCallbacks{} : owner.referenceViewCallbacks());
         layoutCanvas.addChildComponent(*alignPanel);
         if (alignProto == "A" || alignProto == "D") {
+            alignTab.setComponentID("alignViewTab");
             alignTab.setButtonText("Align");
-            alignTab.setTooltip("Capture, review and tune vocal alignment");
-            alignTab.onClick = [this] { openView(View::align); };
+            alignTab.setTooltip("Edit recorded voices and align them to a reference voice");
+            alignTab.onClick = [this] { openView(View::align); focusArranger(); };
             layoutCanvas.addAndMakeVisible(alignTab);
         }
     }
@@ -346,7 +347,8 @@ Editor::Editor(Processor& processor)
     meterPanel.onReset = [this] { owner.requestMeterReset(); };
     meterPanel.setMeters(owner.getMeters());
     const auto savedView = owner.getRoutingLayout().getProperty("editorView").toString();
-    view = savedView == "routing" ? View::routing : savedView == "fxOnly" ? View::fxOnly : View::stack;
+    addMouseListener(this, true);
+    view = savedView == "align" ? View::align : savedView == "routing" ? View::routing : savedView == "fxOnly" ? View::fxOnly : View::stack;
     syncDrawer();
     applyTheme();
     restoreViewWindow();
@@ -362,6 +364,7 @@ Editor::Editor(Processor& processor)
 }
 
 Editor::~Editor() {
+    removeMouseListener(this);
     stopTimer();
     motion.setLookAndFeel(nullptr);
 
@@ -376,7 +379,8 @@ Editor::~Editor() {
 void Editor::openView(View next) {
     if (view == next) return;
     rememberWindow();
-    if (next == View::fxOnly && owner.modulationAssignmentId() != 0) owner.endModulationAssignment();
+    if (view == View::align && hasKeyboardFocus(false)) giveAwayKeyboardFocus();
+    if ((next == View::fxOnly || next == View::align) && owner.modulationAssignmentId() != 0) owner.endModulationAssignment();
     view = next;
     rememberView();
     stackViewport.setViewPosition(0, 0);
@@ -565,7 +569,15 @@ void Editor::resized() {
     const int routingTop = routingStrip ? 100 + AlignPanel::stripHeight(AlignPanel::Layout::routingStrip) + 8 : 100;
     routingPanel.setBounds(18, routingTop, jmax(0, getWidth() - 36), jmax(0, contentHeight - routingTop - 18));
     if (alignPanel) {
-        if (view == View::align) alignPanel->setBounds(18, 76, jmax(0, getWidth() - 36 - stackViewport.getScrollBarThickness()), jmax(0, contentHeight - 76 - 12));
+        if (view == View::align) {
+            const int shift = sectionWidth / 2 - 398;
+            switches[1].setBounds(left + shift + 139, 86, 86, 28);
+            switches[2].setBounds(left + shift + 456, 86, 88, 28);
+            for (size_t i = 1; i < knobs.size(); ++i) {
+                labels[i].setTopLeftPosition(labels[i].getX() + shift, labels[i].getY());
+                knobs[i].setTopLeftPosition(knobs[i].getX() + shift, knobs[i].getY());
+            }
+        }
         else if (routingStrip) alignPanel->setBounds(18, 100, jmax(0, getWidth() - 36), AlignPanel::stripHeight(AlignPanel::Layout::routingStrip));
     }
     const int assignmentY = routing ? 70 : stackAssignmentY;
@@ -582,6 +594,17 @@ void Editor::layoutStackRack() {
     const int canvasWidth = stackViewport.getWidth() - stackViewport.getScrollBarThickness();
     const int fixedWidth = fixedStackWidth(stackViewport) - 2 * canvasInset;
     if (fixedWidth <= 0) return;
+    if (view == View::align && alignPanel) {
+        const int width = canvasWidth - 2 * canvasInset;
+        advancedPanel.setHeaderWidth(width);
+        const int cardHeight = advancedPanel.preferredHeightForWidth(width);
+        constexpr int y = 282;
+        const int timelineHeight = jmax(620, stackViewport.getHeight() - y - cardHeight - 22);
+        alignPanel->setBounds(canvasInset, y, width, timelineHeight);
+        advancedPanel.setBounds(canvasInset, alignPanel->getBottom() + 10, width, cardHeight);
+        layoutCanvas.setSize(canvasWidth, advancedPanel.getBottom() + 12);
+        return;
+    }
     int rackY = fxOnlyRackY;
     if (view == View::stack) {
         const int voiceWidth = canvasWidth - 2 * canvasInset;
@@ -599,7 +622,6 @@ void Editor::layoutStackRack() {
     mainBusFxRack.setBounds((canvasWidth - fixedWidth) / 2, rackY, fixedWidth, rackHeight);
     const bool pinnedPadding = view == View::fxOnly && latencyLabel.isVisible();
     layoutCanvas.setSize(canvasWidth, mainBusFxRack.getBottom() + (pinnedPadding ? 0 : stackBottomPadding));
-    if (view == View::align) layoutCanvas.setSize(canvasWidth, jmax(1, stackViewport.getHeight()));
 }
 
 void Editor::syncDrawer() {
@@ -608,11 +630,11 @@ void Editor::syncDrawer() {
     const bool align = view == View::align;
     if (alignPanel) alignPanel->setVisible(align || (alignProto == "B" && stack) || (alignProto == "C" && routing));
     for (size_t i = 1; i < knobs.size(); ++i) {
-        knobs[i].setVisible(stack);
-        labels[i].setVisible(stack);
+        knobs[i].setVisible(stack || align);
+        labels[i].setVisible(stack || align);
     }
     for (size_t i = 1; i < switches.size() - 1; ++i)
-        switches[i].setVisible(stack);
+        switches[i].setVisible(stack || align);
     for (auto* button : {&theme, &reset, &copy, &paste}) button->setVisible(stack);
     presets.setVisible(view != View::fxOnly);
     alignTab.setToggleState(align, dontSendNotification);
@@ -620,7 +642,8 @@ void Editor::syncDrawer() {
     meterPanel.setVisible(stack);
     sidechainBlendControls.setVisible(stack);
     mainBusFxRack.setVisible(!routing && !align);
-    advancedPanel.setVisible(stack);
+    advancedPanel.setArranger(align);
+    advancedPanel.setVisible(stack || align);
     routingPanel.setVisible(routing);
     stackTab.setToggleState(stack, dontSendNotification);
     routingTab.setToggleState(routing, dontSendNotification);
@@ -741,7 +764,7 @@ void Editor::timerCallback() {
     } else {
         decorativeMotion.pause();
     }
-    if (view == View::stack) advancedPanel.sync();
+    if (view == View::stack || view == View::align) advancedPanel.sync();
     if (themeFromInt(owner.getSkin()) != componentTheme(*this))
         applyTheme();
     if (feedbackTicks > 0 && --feedbackTicks == 0) {
@@ -763,7 +786,7 @@ void Editor::timerCallback() {
         for (auto* child : component.getChildren()) if (child->isVisible()) self(self, *child);
     };
     repaintSwitches(repaintSwitches, *this);
-    const bool showAssignment = assigning != 0 && view != View::fxOnly;
+    const bool showAssignment = assigning != 0 && view != View::fxOnly && view != View::align;
     assignmentBanner.setVisible(showAssignment);
     endAssignment.setVisible(showAssignment);
     if (showAssignment) {
@@ -801,9 +824,8 @@ void Editor::revealParameter(const String& id) {
 }
 
 void Editor::rememberView() {
-    if (view == View::align) return;
     auto layout = owner.getRoutingLayout();
-    const String name = view == View::routing ? "routing" : view == View::fxOnly ? "fxOnly" : "stack";
+    const String name = view == View::align ? "align" : view == View::routing ? "routing" : view == View::fxOnly ? "fxOnly" : "stack";
     if (layout.getProperty("editorView", "stack").toString() != name) {
         layout.setProperty("editorView", name, nullptr);
         owner.setRoutingLayout(layout);
@@ -857,10 +879,26 @@ void Editor::rememberWindow() {
     if (changed) owner.setRoutingLayout(layout);
 }
 
+void Editor::focusArranger() {
+    if (view != View::align || !isShowing()) return;
+    setWantsKeyboardFocus(true);
+    grabKeyboardFocus();
+}
+
+void Editor::mouseDown(const MouseEvent& e) {
+    if (view != View::align) return;
+    for (auto* c = e.originalComponent; c != nullptr; c = c->getParentComponent())
+        if (dynamic_cast<TextEditor*>(c)) return;
+    focusArranger();
+}
+
 bool Editor::keyPressed(const KeyPress& key) {
     if (key == KeyPress::escapeKey && owner.modulationAssignmentId() != 0) {
         owner.endModulationAssignment(); return true;
     }
+    if (view == View::align && alignPanel && key.getKeyCode() != KeyPress::spaceKey
+        && hasKeyboardFocus(false) && !Component::getCurrentlyModalComponent())
+        return alignPanel->handleEditorKey(key);
     return false;
 }
 
@@ -890,6 +928,20 @@ void Editor::drawCanvas(Graphics& g) {
     text(*this, g, "HEAVEN", {78, 16, 142, 27}, p.text, 23.0f, true);
     text(*this, g, "by lil grass block", {78, 42, 142, 18}, p.text, 12.0f);
 
+    if (view == View::align) {
+        g.addTransform(AffineTransform::translation(float(headerWidth / 2 - 398), 0.f));
+        const std::array<Rectangle<int>, 3> plates{{{128, 76, 312, 198}, {448, 76, 104, 198}, {560, 76, 108, 198}}};
+        for (size_t i = 0; i < plates.size(); ++i) {
+            controlBackgrounds[i + 1].paint(g, plates[i], p.panel, p.accent, phase, 1.f, 24);
+            g.setColour(p.border);
+            g.drawRect(plates[i]);
+            g.setColour(i == 1 ? p.secondary : p.accent);
+            g.fillRect(plates[i].getX(), 76, plates[i].getWidth(), 2);
+        }
+        text(*this, g, "FINAL GAIN", {570, 88, 88, 23}, p.accent, 12.f, true, Justification::centred);
+        text(*this, g, "GENERATED VOICES", {237, 88, 192, 23}, p.muted, 12.f, true, Justification::centred);
+        return;
+    }
     if (view != View::stack) return;
 
     for (size_t i = 0; i < controlPlates.size(); ++i) {
@@ -977,7 +1029,7 @@ void Editor::Style::drawButtonBackground(Graphics& g, Button& button, const Colo
     const auto area = button.getLocalBounds().toFloat().reduced(0.7f);
     const bool lit = button.getToggleState();
     const auto name = button.getButtonText();
-    const bool viewTab = name == "Routing" || name == "Stack" || name == "FX Only";
+    const bool viewTab = name == "Routing" || name == "Stack" || name == "FX Only" || button.getComponentID() == "alignViewTab";
     const bool routingAction = name == "Open Routing" || viewTab;
     const auto selectedTheme = componentTheme(button);
     const bool grassTab = selectedTheme == Theme::grass && viewTab;

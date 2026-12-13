@@ -5,6 +5,7 @@
 #include "AlignTakeExport.h"
 #include "AlignTempoMap.h"
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <unordered_map>
 
 namespace vocalstack {
 
@@ -14,13 +15,18 @@ public:
     using Session = heaven::align::Session;
     using ReferenceLane = heaven::align::ReferenceLane;
 
-    explicit AlignReferenceController(Session&, std::function<void()> changed, juce::File storage = {});
+    explicit AlignReferenceController(Session&, std::function<void()> changed, juce::File storage = {},
+                                      std::function<void(size_t)> importedVoice = {});
     ~AlignReferenceController();
 
+    // A stopped host can report PPQ without a sample clock or tempo.
+    void observePlayhead(double beat) noexcept {
+        if (std::isfinite(beat)) playheadBeat.store(beat, std::memory_order_relaxed);
+    }
     void observeTransport(double beat, double bpm, int64_t sample, double rate, bool playing) noexcept;
     void observeMeter(int numerator, int denominator, double barStart, int64_t bar) noexcept;
     void tick();
-    bool copyVoiceLanes(uint64_t&, std::array<ReferenceLane, 8>&);
+    bool copyVoiceLanes(uint64_t&, std::array<ReferenceLane, 8>&, heaven::align::TempoMap* = nullptr);
     ReferenceViewCallbacks callbacks();
     juce::ValueTree save();
     void restore(const juce::ValueTree&);
@@ -34,6 +40,9 @@ private:
     bool join(const std::string&);
     bool selectLane(const std::string&);
     bool setReference();
+    bool setVoiceReference(const std::string&);
+    void align(const std::string&, const std::string&, std::function<void(juce::String)>);
+    ReferenceLane audibleLane(const std::string&) const;
     bool edit(const std::string&, const std::function<bool(ReferenceLane&)>&);
     bool transfer(const std::string&, const std::string&, const std::string&, double, bool);
     void render(const std::string&, double, double, std::function<void(juce::File)>, const std::string& clipId = {});
@@ -42,17 +51,24 @@ private:
 
     Session& session;
     std::function<void()> changed;
+    std::function<void(size_t)> importedVoice;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
     std::mutex mutex;
     heaven::align::ReferenceStore store;
     heaven::align::ReferenceStore::Snapshot sharedSnapshot;
     ReferenceLane local, lastGuide;
     std::array<ReferenceLane, 7> voices;
-    struct History { ReferenceLane first; std::array<ReferenceLane, 7> rest; };
+    std::array<bool, 8> alignedVoices{};
+    struct History { ReferenceLane first; std::array<ReferenceLane, 7> rest; std::array<bool, 8> aligned; };
     std::vector<History> history;
     bool editLane(const std::string&, const std::function<bool(ReferenceLane&)>&);
     mutable ReferenceLane detailCache;
     std::string activeLane = "local";
+    std::string voiceReference = "local";
+    uint64_t referenceRevision = 0, nextRenderJob = 0;
+    struct RenderStatus { uint64_t job = 0; bool working = false; juce::String message; };
+    std::unordered_map<std::string, RenderStatus> renders;
+    heaven::align::ReferenceClip latestImport;
     bool shared = false;
     uint64_t revision = 0;
     uint32_t lastRefresh = 0, lastHeartbeat = 0;
@@ -65,6 +81,8 @@ private:
     std::array<heaven::align::TempoPoint, 513> pendingClock{};
     juce::AbstractFifo clockQueue{int(pendingClock.size())};
     juce::ThreadPool exports{1};
+    juce::ThreadPool alignment{1};
+    std::atomic<bool> cancelRenders{false};
 };
 
 } // namespace vocalstack

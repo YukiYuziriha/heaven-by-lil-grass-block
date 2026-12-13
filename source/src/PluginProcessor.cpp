@@ -118,7 +118,7 @@ Processor::Processor(juce::File alignReferenceStorage)
         .withOutput("Out 3", juce::AudioChannelSet::stereo(), true)),
       parameters(*this, nullptr, stateType, makeParameters()),
       alignReference(align, [this] { updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true)); },
-                     std::move(alignReferenceStorage)) {
+                     std::move(alignReferenceStorage), [this](size_t slot) { activateRecordedVoice(slot); }) {
     engine.setFxMonitor(&fxMonitor);
 
     for (size_t i = 0; i < values.size(); ++i) {
@@ -431,6 +431,16 @@ State::ParameterLayout Processor::makeParameters() {
                 layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{id, 6}, name, names, 0));
             } else appendDescriptor(id, name, d, 6);
         }
+    for (size_t slot = 0; slot < 8; ++slot) {
+        std::array<const char*, 9> ids;
+        for (size_t field = 0; field < ids.size(); ++field)
+            ids[field] = voiceRealParameterId(slot, field);
+        const auto name = "Voice " + juce::String(int(slot + 1));
+        addVoiceCard(ids, name + " Real", true, 7);
+        layout.add(std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID{voiceRealModeParameterId(slot), 7}, name + " Source",
+            juce::StringArray{"Fake", "Real"}, 0));
+    }
     return layout;
 }
 
@@ -459,6 +469,11 @@ Settings Processor::settingsFromValues(const std::array<float, parameterIds.size
         result.voiceSettings[v] = {value(i) >= 0.5f, value(i + 1), value(i + 2), value(i + 3),
                                    value(i + 4), value(i + 5), value(i + 6), value(i + 7),
                                    value(78 + v), value(86 + v) >= 0.5f};
+        const size_t real = realVoiceParameterIndex(v, 0);
+        result.realVoiceSettings[v] = {value(real) >= .5f, value(real + 1), value(real + 2), value(real + 3),
+                                       value(real + 4), value(real + 5), value(real + 6), value(real + 7),
+                                       value(real + 8), true};
+        if (value(real + 9) >= .5f) result.realVoices |= uint8_t(1u << v);
     }
     result.choraleOn = value(43) >= 0.5f;
     result.choraleMix = value(44) * 0.01f;
@@ -570,6 +585,7 @@ void Processor::prepareToPlay(double sampleRate, int maxBlock) {
 }
 
 void Processor::releaseResources() {
+    stopAlignAudition();
     const std::lock_guard<std::recursive_mutex> lock(controlMutex);
     prepared = false; // Called by the host with processing quiescent.
 }
@@ -674,6 +690,93 @@ void Processor::resetFilterMotionRuntime() noexcept {
         for (auto& envelope : slot) envelope.publish({});
 }
 
+ReferenceViewCallbacks Processor::referenceViewCallbacks() {
+    auto callbacks = alignReference.callbacks();
+    callbacks.audition = [this](size_t slot, double first, double last) {
+        startAlignAudition(slot, first, last);
+    };
+    callbacks.stopAudition = [this] { stopAlignAudition(); };
+    callbacks.auditionActive = [this] {
+        return alignAuditionToken.load(std::memory_order_acquire) != 0;
+    };
+    return callbacks;
+}
+
+void Processor::startAlignAudition(size_t slot, double firstBeat, double lastBeat) {
+    if (slot >= 8 || !std::isfinite(firstBeat) || !std::isfinite(lastBeat)
+        || firstBeat < 0.0 || lastBeat <= firstBeat) return;
+    const std::lock_guard<std::recursive_mutex> lock(controlMutex);
+    alignAuditionToken.store(0, std::memory_order_release);
+    alignAuditionSlot.store(slot, std::memory_order_relaxed);
+    alignAuditionFirst.store(firstBeat, std::memory_order_relaxed);
+    alignAuditionLast.store(lastBeat, std::memory_order_relaxed);
+    alignAuditionToken.store(++alignAuditionSerial, std::memory_order_release);
+}
+
+void Processor::stopAlignAudition() noexcept {
+    alignAuditionToken.store(0, std::memory_order_release);
+}
+
+void Processor::renderAlignAudition(juce::AudioBuffer<float>& audio, const AlignPlayback* playback) noexcept {
+    auto token = alignAuditionToken.load(std::memory_order_acquire);
+    if (token == 0) return;
+    const auto slot = alignAuditionSlot.load(std::memory_order_relaxed);
+    const auto first = alignAuditionFirst.load(std::memory_order_relaxed);
+    const auto last = alignAuditionLast.load(std::memory_order_relaxed);
+    if (token != alignAuditionToken.load(std::memory_order_acquire)) return;
+    if (audioAuditionToken != token) {
+        audioAuditionToken = token;
+        audioAuditionFrames = audioAuditionWaitFrames = 0;
+    }
+    const auto finish = [&] {
+        alignAuditionToken.compare_exchange_strong(token, 0, std::memory_order_acq_rel);
+    };
+    // Audition monitors a single baked version on Main Out, independently of
+    // the voice's routing and controls. Clear every output for this block.
+    for (int channel = 0; channel < std::min(audio.getNumChannels(), getTotalNumOutputChannels()); ++channel)
+        audio.clear(channel, 0, audio.getNumSamples());
+    if (!playback) {
+        audioAuditionWaitFrames += uint64_t(audio.getNumSamples());
+        if (audioAuditionWaitFrames >= uint64_t(2.0 * processingSampleRate)) finish();
+        return;
+    }
+    if (!playback->lanes[slot].assigned) {
+        finish();
+        return;
+    }
+    audioAuditionWaitFrames = 0;
+    auto main = getBusBuffer(audio, false, 0);
+    auto* left = main.getWritePointer(0);
+    auto* right = main.getNumChannels() == 2 ? main.getWritePointer(1) : nullptr;
+
+    const auto& tempo = playback->tempo;
+    const auto& points = tempo.observations();
+    const auto secondsAt = [&](double beat) {
+        return points.empty() ? beat * 60.0 / playback->bpm : tempo.secondsAt(beat);
+    };
+    const auto beatAt = [&](double seconds) {
+        if (points.empty()) return seconds * playback->bpm / 60.0;
+        const auto next = std::upper_bound(points.begin(), points.end(), seconds,
+            [](double target, const auto& point) { return target < point.seconds; });
+        if (next == points.begin())
+            return next->beat + (seconds - next->seconds) * next->bpm / 60.0;
+        const auto& prior = *std::prev(next);
+        if (next == points.end())
+            return prior.beat + (seconds - prior.seconds) * prior.bpm / 60.0;
+        return prior.beat + (next->beat - prior.beat) * (seconds - prior.seconds) / (next->seconds - prior.seconds);
+    };
+    const auto start = secondsAt(first);
+    const auto end = secondsAt(last);
+    for (int i = 0; i < main.getNumSamples(); ++i, ++audioAuditionFrames) {
+        const double seconds = start + double(audioAuditionFrames) / processingSampleRate;
+        if (seconds >= end) { finish(); break; }
+        const auto sample = playback->sample(slot, beatAt(seconds));
+        if (right) { left[i] = sample[0]; right[i] = sample[1]; }
+        else left[i] = .5f * (sample[0] + sample[1]);
+    }
+    if (start + double(audioAuditionFrames) / processingSampleRate >= end) finish();
+}
+
 void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, bool hostBypass) {
     juce::ScopedNoDenormals noDenormals;
     if (!prepared)
@@ -681,7 +784,6 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
     if (meterResetRequested.exchange(false, std::memory_order_relaxed))
         engine.resetMeters();
     const int samples = audio.getNumSamples();
-    if (samples == 0) return;
     double ppq = std::numeric_limits<double>::quiet_NaN();
     double bpm = ppq;
     bool playing = false, hasSamplePosition = false;
@@ -693,7 +795,10 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
                 modulation.setTempo(bpm);
                 if (std::isfinite(bpm) && bpm > 0) hostTempo.store(bpm, std::memory_order_relaxed);
             }
-            if (auto beat = position->getPpqPosition()) ppq = *beat;
+            if (auto beat = position->getPpqPosition()) {
+                ppq = *beat;
+                if (std::isfinite(ppq)) alignReference.observePlayhead(ppq);
+            }
             if (const auto signature = position->getTimeSignature(); signature && signature->numerator > 0 && signature->denominator > 0) {
                 const double barLength = 4.0 * signature->numerator / signature->denominator;
                 const auto barStart = position->getPpqPositionOfLastBarStart().orFallback(0.0);
@@ -704,6 +809,9 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
             playing = position->getIsPlaying();
         }
     }
+    const bool bypassed = hostBypass || values[8]->load(std::memory_order_relaxed) >= .5f;
+    if (playing || bypassed) stopAlignAudition();
+    if (samples == 0) return;
     const bool hasPpq = playing && std::isfinite(ppq) && std::isfinite(bpm) && bpm > 0;
     const double beatPerSample = hasPpq ? bpm / (60.0 * processingSampleRate) : 0;
     const bool sampleClock = hasSamplePosition && glitchHadSamplePosition;
@@ -736,9 +844,9 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
         alignGuide, std::min(2, auxiliaryChannels), samples, playing && hasSamplePosition, samplePosition, alignedL, alignedR, ppq, bpm);
     const auto* playback = alignPlaybackExchange.acquire();
     const auto playbackGeneration = alignPlaybackGeneration.load(std::memory_order_acquire);
-    const auto playbackAssigned = alignPlaybackAssigned.load(std::memory_order_acquire);
-    const bool playbackReady = playback && playback->generation == playbackGeneration && hasPpq && std::abs(playback->bpm - bpm) < 1e-6
+    const bool playbackCurrent = playback && playback->generation == playbackGeneration
         && std::abs(playback->rate - processingSampleRate) < 1e-6;
+    const bool playbackReady = playbackCurrent && hasPpq;
     const bool modulationIdle = modulation.isIdle();
     const auto blockBaseSettings = settings();
     std::array<NodeType, 16> motionTypes{};
@@ -799,8 +907,8 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
         }
         engine.setAuxiliaryOutputs(extra[0], extra[1], extra[2], extra[3]);
         engine.setGlitchSpan(ppq + offset * beatPerSample, bpm, playing, offset == 0 && discontinuity, triggers);
-        engine.setAlignPlayback(playbackReady ? playback : nullptr, playbackAssigned,
-                                ppq + offset * beatPerSample, beatPerSample, playbackReady);
+        engine.setAlignPlayback(playbackReady ? playback : nullptr,
+                                ppq + offset * beatPerSample, beatPerSample, offset == 0 && discontinuity);
         const auto renderSpan = [&](const Settings& base) {
             if (!motionActive) {
                 engine.process(input, output, count, base, hostBypass, donor, auxiliaryChannels, vst3SpatialAutomation, offset);
@@ -837,6 +945,7 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
         processedSamples += uint64_t(count);
         offset += count;
     }
+    if (!playing && !bypassed) renderAlignAudition(audio, playbackCurrent ? playback : nullptr);
     alignPlaybackExchange.release();
     filterMotionMidiNote.store(filterMotionInput.mostRecentNote(), std::memory_order_relaxed);
     for (size_t slot = 1; slot < filterMotionEnvelopes.size(); ++slot) {
@@ -1363,12 +1472,12 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake) {
                     if (isUtilityEffect(node.type) && node.type != NodeType::autoLevel && processorRouting::fxSlot(node.id) == int(slot))
                         initial = node.utility.values[field];
             }
-            if (i >= tuneParameterStart) {
+            if (i >= tuneParameterStart && i < realVoiceParameterStart) {
                 const auto offset = i - tuneParameterStart;
                 for (const auto& node : active.nodes)
                     if (node.type == NodeType::tune && routingFxSlot(node.id) == int(1 + offset / tuneParameterCount))
                         initial = node.creative.values[preTuneCreativeParameterCount + offset % tuneParameterCount];
-            } else if (i >= crossoverSlopeParameterStart) {
+            } else if (i >= crossoverSlopeParameterStart && i < tuneParameterStart) {
                 const auto slot = 1 + i - crossoverSlopeParameterStart;
                 for (const auto& node : active.nodes)
                     if (node.type == NodeType::crossover && routingFxSlot(node.id) == int(slot))
@@ -1425,8 +1534,21 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake) {
     const auto alignSettings = heaven::align::settingsFromSpec(restored.getProperty("alignSettings", {}).toString().toStdString());
     const auto take = restored.getChildWithName("AlignTake");
     const auto reference = restored.getChildWithName("AlignReference");
+    uint8_t legacyRecorded = 0;
     if (withAlignTake) {
+        stopAlignAudition();
         alignReference.restore(reference);
+        std::array<heaven::align::ReferenceLane, 8> lanes;
+        auto revision = std::numeric_limits<uint64_t>::max();
+        if (alignReference.copyVoiceLanes(revision, lanes)) {
+            for (size_t slot = 0; slot < lanes.size(); ++slot) {
+                if (lanes[slot].empty() || xml.getChildByAttribute("id", voiceRealModeParameterId(slot))) continue;
+                restored.getChildWithProperty("id", voiceRealModeParameterId(slot)).setProperty("value", 1, nullptr);
+                legacyRecorded |= uint8_t(1u << slot);
+            }
+        }
+        alignPlaybackRevision = std::numeric_limits<uint64_t>::max();
+        alignPlaybackGeneration.fetch_add(1, std::memory_order_release);
         std::vector<float> dub, guide;
         const auto rate = int(take.getProperty("rate", 48000));
         if (take.isValid() && rate > 0) {
@@ -1481,6 +1603,14 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake) {
     }
     if (!processorRouting::validate(active)) active = defaultGraph(true, true);
     routingDraft = active;
+    for (size_t slot = 0; slot < 8; ++slot)
+        if ((legacyRecorded & (1u << slot)) != 0
+            && std::none_of(routingDraft.nodes.begin(), routingDraft.nodes.end(), [slot](const auto& node) {
+                return node.type == NodeType::voice && node.voiceSlot == int(slot);
+            }))
+            reconnectVoice(routingDraft, slot, true);
+    if (processorRouting::validate(routingDraft)) active = routingDraft;
+    else routingDraft = active;
     fxSlotOwners = std::move(savedOwners);
     fxSlotLineage = std::move(savedLineage);
     ++routingStateRevision;
@@ -1543,6 +1673,52 @@ void Processor::setParameterValue(const char* id, float value) {
     parameter->endChangeGesture();
 }
 
+bool Processor::isVoiceReal(size_t slot) const noexcept {
+    return slot < 8 && values[realVoiceParameterIndex(slot, 9)]->load(std::memory_order_relaxed) >= .5f;
+}
+
+void Processor::setVoiceReal(size_t slot, bool real) {
+    if (slot >= 8) return;
+    bool requestActivation = false;
+    {
+        const std::lock_guard<std::recursive_mutex> lock(controlMutex);
+        setParameterValue(voiceRealModeParameterId(slot), real ? 1.f : 0.f);
+        if (real) {
+            auto graph = routingDraft;
+            reconnectVoice(graph, slot, true);
+            if (graph.nodes.size() != routingDraft.nodes.size() || graph.links.size() != routingDraft.links.size()) {
+                juce::String error;
+                setRoutingGraphLocked(graph, error);
+            }
+        }
+        requestActivation = prepared && latencyDiffers(processingRequirements(processingGraph(routingDraft)));
+    }
+    if (requestActivation) updateHostDisplay(ChangeDetails{}.withLatencyChanged(true));
+}
+
+void Processor::activateRecordedVoice(size_t slot) {
+    if (slot >= 8) return;
+    setParameterValue(voiceRealParameterId(slot, 0), 1.f);
+    setVoiceReal(slot, true);
+}
+
+void Processor::activateFakeVoice(size_t slot) {
+    if (slot >= 8) return;
+    bool requestActivation = false;
+    {
+        const std::lock_guard<std::recursive_mutex> lock(controlMutex);
+        setAdvancedEnabled(true);
+        setParameterValue(voiceParameterId(slot, size_t(0)), 1.f);
+        setParameterValue(voicePresentParameterId(slot), 1.f);
+        auto graph = routingDraft;
+        reconnectVoice(graph, slot, true);
+        juce::String error;
+        setRoutingGraphLocked(graph, error);
+        requestActivation = restartPending;
+    }
+    updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true).withLatencyChanged(requestActivation));
+}
+
 void Processor::resetVoicesToBasic() {
     const std::lock_guard<std::recursive_mutex> lock(controlMutex);
     const auto basic = basicVoiceSettings(values[2]->load(std::memory_order_relaxed) * 0.01f);
@@ -1554,7 +1730,8 @@ void Processor::resetVoicesToBasic() {
             setParameterValue(voiceParameterId(v, f), fields[f]);
         setParameterValue(voicePitchParameterId(v), 0);
         setParameterValue(voicePresentParameterId(v), v < 2 ? 1.0f : 0.0f);
-        if (v < 2) reconnectVoiceLocked(v); else disconnectVoiceLocked(v);
+        if (v < 2) reconnectVoice(routingDraft, v);
+        else if (!isVoiceReal(v)) disconnectVoiceLocked(v);
     }
     juce::String error;
     setRoutingGraphLocked(routingDraft, error);
@@ -1609,18 +1786,15 @@ void Processor::timerCallback() {
         if (playbackTempo != alignPlaybackTempo || processingSampleRate != alignPlaybackRate)
             alignPlaybackRevision = std::numeric_limits<uint64_t>::max();
         std::array<heaven::align::ReferenceLane, 8> lanes;
-        if (alignReference.copyVoiceLanes(alignPlaybackRevision, lanes)) {
+        heaven::align::TempoMap tempo;
+        if (alignReference.copyVoiceLanes(alignPlaybackRevision, lanes, &tempo)) {
             alignPlaybackTempo = playbackTempo;
             alignPlaybackRate = processingSampleRate;
             const auto generation = alignPlaybackGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
-            uint8_t assigned = 0;
-            for (size_t i = 0; i < lanes.size(); ++i)
-                if (!lanes[i].empty()) assigned |= uint8_t(1u << i);
-            alignPlaybackAssigned.store(assigned, std::memory_order_release);
             const auto rate = processingSampleRate;
-            alignPlaybackWorker.addJob([this, lanes = std::move(lanes), generation, rate, playbackTempo] {
+            alignPlaybackWorker.addJob([this, lanes = std::move(lanes), tempo = std::move(tempo), generation, rate, playbackTempo] {
                 try {
-                    auto result = AlignPlayback::render(lanes, rate, playbackTempo);
+                    auto result = AlignPlayback::render(lanes, rate, playbackTempo, &tempo);
                     if (result && alignPlaybackGeneration.load(std::memory_order_acquire) == generation) {
                         result->generation = generation;
                         alignPlaybackExchange.publish(std::move(result));
@@ -1731,13 +1905,18 @@ Processor::ProcessingRequirements Processor::processingRequirements(const Graph&
         result.vocalLatency = raw(7) >= .5f || localSpectral(leadParameterStart);
     if (sidechainVoiceConnected && raw(sidechainParameterStart) >= .5f && raw(sidechainBlendParameterIndex) > 0)
         result.vocalLatency |= localSpectral(sidechainParameterStart);
-    // DOUBLE gates all voices, including taps outside the main wet branch.
-    // Keep the routing masks intact so only the latency requirement changes.
-    const auto voices = raw(6) >= .5f ? result.connectedVoices : uint8_t{};
+    const bool doubleOn = raw(6) >= .5f;
     const bool advanced = raw(10) >= .5f;
-    for (size_t slot = 0; slot < 8 && !result.vocalLatency; ++slot)
-        if (voices & (1u << slot))
+    for (size_t slot = 0; slot < 8 && !result.vocalLatency; ++slot) {
+        if (!(result.connectedVoices & (1u << slot))) continue;
+        if (isVoiceReal(slot)) {
+            const auto real = realVoiceParameterIndex(slot, 0);
+            result.vocalLatency = raw(real) >= .5f &&
+                ((raw(7) >= .5f && raw(4) != 0.f) || localSpectral(real));
+        } else if (doubleOn) {
             result.vocalLatency = advanced ? raw(86 + slot) >= .5f && raw(voiceParameterIndex(slot, 0)) >= .5f : slot < 2;
+        }
+    }
     return result;
 }
 
@@ -2149,35 +2328,40 @@ void Processor::disconnectVoiceLocked(size_t slot) {
     }), links.end());
 }
 
-void Processor::reconnectVoiceLocked(size_t slot) {
-    auto source = std::find_if(routingDraft.nodes.begin(), routingDraft.nodes.end(), [&](const RoutingNode& node) {
+void Processor::reconnectVoice(Graph& graph, size_t slot, bool directFallback) {
+    auto source = std::find_if(graph.nodes.begin(), graph.nodes.end(), [&](const RoutingNode& node) {
         return node.type == NodeType::voice && node.voiceSlot == int(slot);
     });
-    if (source == routingDraft.nodes.end()) {
-        if (routingDraft.nodes.size() >= RoutingExecutor::maxNodes) return;
+    if (source == graph.nodes.end()) {
+        if (graph.nodes.size() >= RoutingExecutor::maxNodes) return;
         std::uint32_t id = std::uint32_t(slot + 2);
         const auto occupied = [&](std::uint32_t candidate) {
-            return std::any_of(routingDraft.nodes.begin(), routingDraft.nodes.end(),
+            return std::any_of(graph.nodes.begin(), graph.nodes.end(),
                 [&](const RoutingNode& node) { return node.id == candidate; });
         };
         if (occupied(id)) {
             id = 200;
             while (occupied(id)) ++id;
         }
-        routingDraft.nodes.push_back({id, NodeType::voice, int(slot)});
-        source = std::prev(routingDraft.nodes.end());
+        graph.nodes.push_back({id, NodeType::voice, int(slot)});
+        source = std::prev(graph.nodes.end());
     }
     const auto sourceId = source->id;
-    if (std::any_of(routingDraft.links.begin(), routingDraft.links.end(),
+    if (std::any_of(graph.links.begin(), graph.links.end(),
         [&](const RoutingLink& link) { return link.source == sourceId; })) return;
     // New voices join the main wet input directly; compensation is automatic.
     // Do not invent a destination when a custom graph omits the main Mix.
-    for (const auto& mix : routingDraft.nodes) {
+    for (const auto& mix : graph.nodes) {
         if (mix.type != NodeType::mix || !mix.mainControls) continue;
-        if (routingDraft.links.size() < RoutingExecutor::maxLinks)
-            routingDraft.links.push_back({sourceId, mix.id, 1});
+        if (graph.links.size() < RoutingExecutor::maxLinks)
+            graph.links.push_back({sourceId, mix.id, 1});
         return;
     }
+    if (directFallback && graph.links.size() < RoutingExecutor::maxLinks &&
+        std::any_of(graph.nodes.begin(), graph.nodes.end(), [](const auto& node) {
+            return node.id == 13 && node.type == NodeType::output;
+        }))
+        graph.links.push_back({sourceId, 13, 0});
 }
 
 bool Processor::addVoice() {
@@ -2187,7 +2371,7 @@ bool Processor::addVoice() {
         size_t slot = 0;
         while (slot < 8 && values[86 + slot]->load(std::memory_order_relaxed) >= 0.5f) ++slot;
         if (slot == 8) return false;
-        reconnectVoiceLocked(slot);
+        reconnectVoice(routingDraft, slot);
         setParameterValue(voiceParameterId(slot, size_t(0)), 1);
         setParameterValue(voicePresentParameterId(slot), 1);
         juce::String error;
@@ -2205,6 +2389,8 @@ void Processor::removeVoice(size_t slot) {
     {
         const std::lock_guard<std::recursive_mutex> lock(controlMutex);
         setParameterValue(voicePresentParameterId(slot), 0);
+        setParameterValue(voiceRealParameterId(slot, 0), 0);
+        setParameterValue(voiceRealModeParameterId(slot), 0);
         auto state = modulationState;
         const auto prefix = "voice" + juce::String(int(slot + 1));
         state.assignments.erase(std::remove_if(state.assignments.begin(), state.assignments.end(),
@@ -2261,7 +2447,10 @@ bool Processor::setModulationState(const ModulationState& state, juce::String& e
         for (size_t i = 0; i < plan.modulatorCount; ++i) if (plan.modulators[i].id == a.modulatorId) source = i;
         for (size_t i = 0; i < parameterIds.size(); ++i) if (a.targetParameterId == parameterIds[i]) target = i;
         if (source == plan.modulatorCount || target == parameterIds.size()) return fail("Unknown modulation source or parameter ID");
-        if (target >= tuneParameterStart) {
+        if (target >= realVoiceParameterStart) {
+            const auto field = (target - realVoiceParameterStart) % realVoiceParameterStride;
+            if (field == 0 || field == 9) return fail("Real voice On and Source are host automation only");
+        } else if (target >= tuneParameterStart) {
             if (creativeParameters[preTuneCreativeParameterCount + (target - tuneParameterStart) % tuneParameterCount].discrete)
                 return fail("Discrete Tune controls are host automation only");
         } else if (target >= crossoverSlopeParameterStart) return fail("Multiband transition width is host automation only, not a modulation target");
@@ -2359,6 +2548,10 @@ ModulationSnapshot Processor::getModulationSnapshot() const {
     ModulationSnapshot result;
     result.targets.reserve(parameterIds.size());
     const auto isTarget = [](size_t i) {
+        if (i >= realVoiceParameterStart) {
+            const auto field = (i - realVoiceParameterStart) % realVoiceParameterStride;
+            return field != 0 && field != 9;
+        }
         if (i >= tuneParameterStart)
             return !creativeParameters[preTuneCreativeParameterCount + (i - tuneParameterStart) % tuneParameterCount].discrete;
         if (i == 8 || i == 10 || (i >= 86 && i < 94) || i >= stereoMonoParameterStart) return false;
