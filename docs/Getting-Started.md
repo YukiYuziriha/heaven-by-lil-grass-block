@@ -87,7 +87,7 @@ The main timeline fits three tracks vertically by default. Custom lane height, h
 
 In Routing, connect Lead, voice, mix or FX nodes to **Main Out**, **Out 2** or **Out 3**. The host sees **Stack Out**, **Out 2** and **Out 3**. In Bitwig, open the device's multi-out chain controls and select a chain in another track's audio input or in an Audio Receiver.
 
-HEAVEN 1.20.1 fixes CLAP project recall for plugin states larger than 1 MiB, including projects with embedded original and aligned audio.
+HEAVEN 1.20.3 speeds up CLAP state loading when a project contains long original and aligned recordings. It also speeds up re-enabling a track when the host reloads its plugin state.
 
 ## Add effects and routing
 

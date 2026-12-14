@@ -1,13 +1,13 @@
 {
-  "base_commit_not_producing_revision": "6f6d557a6d27aae18d6ddba0efbb3fcb095bd91d",
+  "base_commit_not_producing_revision": "56a83d39600ed42ce162b2e36b39e7d9b899d184",
   "build_directory": "source/build",
   "build_exit_code": 0,
-  "build_log": "source/build/zoom-release-evidence.log",
-  "build_log_sha256": "9f48cd1773ef5e141ea7f5c4cf3196dbe9c78f35ba5055a778b5b68e251914b4",
-  "observed_utc": "2026-12-14T11:00:58.395518+00:00",
+  "build_log": "source/build/align-final-build.log",
+  "build_log_sha256": "c2dc9c08e1ad4cfd3fce5791bccf49f705d1b66260137f140ef86c808f0ad182",
+  "observed_utc": "2026-12-14T12:18:02.365838+00:00",
   "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "ff845f4f17e619e82a77685a9797e5e2416102def0a6c13b0153d6f1f7a66316",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "d1916d9f066141b4746c618f26df8de12a0b0b613056148eb3c059375d3a9c5c"
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "726d9771a541f03a1755c71fa64201a7c8bc91ecc1d0e4298cafb783273b5853",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "c8758a90ef4b5ec26f7704822a1a82c4edde6d85805a551224d7aa164cb84cd3"
   },
   "source_inputs_sha256": {
     "ThirdParty/CLAP-Helpers.txt": "da7cee3f00825d45db7cad8e0c65abf150faad60f4acb0ab46137887ba536abe",
@@ -51,14 +51,14 @@
     "ThirdParty/Vital/src/synthesis/framework/utils.h": "03ab20657db95414fe8f4710413921cd0af6bf9cc06dc081d9ec054c4c5ebd74",
     "ThirdParty/Vital/src/synthesis/lookups/lookup_table.h": "f9a517b8a4443722f3b48557ac2178a204cec1f4f910525e7e313d956e882de4",
     "ThirdParty/Vital/src/synthesis/lookups/memory.h": "a74ac243b4b1a6c2b114c203ef247eb018b9bef61eec7d30d28eaf4343935b97",
-    "source/CMakeLists.txt": "3e8994581b60308aea20873e49cf1e4d9c0e441b8f911cecfed3384ab2eda703",
+    "source/CMakeLists.txt": "4ae710f7ada0e8ea3c5525c89b11f3ef3709707e9ca35b17513ad3fc5d3bafe5",
     "source/assets/OxaniumMedium.ttf": "d0676de4894cd22591b4bb538dae5b8e06c44e0fb943300a7cff3945fe643689",
     "source/assets/OxaniumSemiBold.ttf": "e2d77ec4ee67b0152166adf5d6393360550a012c2066e0d4589053e14a733cdc",
     "source/assets/PixelifySans.ttf": "9ba86cd010a4de309d263ceff8e8044092c9db7efda869620cb9ff1c4389e8a5",
     "source/cmake/PatchClap.cmake": "acaabdbdf80aa7421288846bdce38cf77ba3f28ef32acaa6d1cc9a1e6afd6b38",
     "source/cmake/PatchClapGlitchClock.cmake": "f4c462a2a569614fa34345f33404e9e3d17d151164447a83adec4ea4f4c9f949",
     "source/cmake/PatchClapSidechain.cmake": "af7b4c70713dc79563b7392e1628a4bcff330900dd44b0fe8c48c700a4dd736a",
-    "source/cmake/PatchClapStateLoad.cmake": "a0b54a8351a60f4b75cb73fcebb17384b071c41fd8a962fcbe10c41404edbc7f",
+    "source/cmake/PatchClapStateLoad.cmake": "8f8f731f00c8b971dca1805c1743dc5f4a9e82f898d64f04d51d6ff2a1f3861a",
     "source/cmake/PatchClapTail.cmake": "e2984899d94e48a8eba9c36a58817944a2f4ddbcaf1e7afa6ac59d5d13fa4d00",
     "source/cmake/PatchOpenGLWindowsClipping.cmake": "618d1ca0ed5c8ec1a6e234be92b8c1967de6d523f78639a456cafbfdff0a8dd3",
     "source/cmake/PatchVst3Activation.cmake": "d2d38d7ee261fa95e82c41074a0d044a3d34b058aa4618a39c3448e2f65fb450",
@@ -148,5 +148,5 @@
     "source/src/WetPinConnections.h": "3bec2e7ba70a73d3ac3da1d5b32e72c7bc2229f0956a05b38042e5c6b035cfe4"
   },
   "source_mode": "uncommitted-working-tree",
-  "version": "1.20.2"
+  "version": "1.20.3"
 }

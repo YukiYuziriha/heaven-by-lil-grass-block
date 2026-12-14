@@ -2,7 +2,7 @@
 # receive the state reader update as well as clean checkouts.
 set(wrapper "${clap_juce_SOURCE_DIR}/src/wrapper/clap-juce-wrapper.cpp")
 file(READ "${wrapper}" contents)
-if(NOT contents MATCHES "Vocal Stack large CLAP state reader")
+if(NOT contents MATCHES "Vocal Stack geometric CLAP state reader")
     set(before [=[        juce::ScopedLock lock(stateInformationLock);
         chunkMemory.reset();
 
@@ -42,7 +42,7 @@ if(NOT contents MATCHES "Vocal Stack large CLAP state reader")
 
         processor->setStateInformation(chunkMemory.getData(), (int)chunkMemory.getSize());
         chunkMemory.reset();]=])
-    set(after [=[        const juce::ScopedLock lock(stateInformationLock);
+    set(previous [=[        const juce::ScopedLock lock(stateInformationLock);
         juce::MemoryBlock state;
         // Vocal Stack large CLAP state reader: Align embeds recorded audio in the state.
         // JUCE's state API takes an int byte count.
@@ -70,11 +70,58 @@ if(NOT contents MATCHES "Vocal Stack large CLAP state reader")
         {
             return false;
         }]=])
+    set(after [=[        const juce::ScopedLock lock(stateInformationLock);
+        juce::MemoryBlock state;
+        // Vocal Stack geometric CLAP state reader: track used bytes separately
+        // from capacity so large Align projects do not reallocate on each read.
+        constexpr auto maxStateSize = static_cast<size_t>((std::numeric_limits<int>::max)());
+        constexpr size_t blockSize = 64 * 1024;
+        char block[blockSize];
+        size_t used = 0;
+        try
+        {
+            for (;;)
+            {
+                const auto read = stream->read(stream, block, blockSize);
+                if (read == 0)
+                    break;
+                if (read < 0 || read > static_cast<int64_t>(blockSize) ||
+                    static_cast<size_t>(read) > maxStateSize - used)
+                    return false;
+
+                const auto count = static_cast<size_t>(read);
+                const auto required = used + count;
+                const auto capacity = state.getSize();
+                if (required > capacity)
+                {
+                    const auto grown = (std::max)(blockSize, capacity + capacity / 2);
+                    state.setSize((std::min)(maxStateSize, (std::max)(required, grown)));
+                }
+                std::memcpy(static_cast<char*>(state.getData()) + used, block, count);
+                used = required;
+            }
+
+            const auto size = static_cast<int>(used);
+            if (size == 0 || !juce::AudioProcessor::getXmlFromBinary(state.getData(), size))
+                return false;
+            processor->setStateInformation(state.getData(), size);
+        }
+        catch (const std::bad_alloc &)
+        {
+            return false;
+        }]=])
+    string(FIND "${contents}" "${previous}" previous_found)
+    if(NOT previous_found EQUAL -1)
+        set(before "${previous}")
+    endif()
     string(FIND "${contents}" "${before}" found)
     if(found EQUAL -1)
         message(FATAL_ERROR "Pinned CLAP state reader changed; review large state support")
     endif()
-    string(REPLACE "#include <new>" "#include <new>\n#include <limits>" contents "${contents}")
+    if(NOT contents MATCHES "#include <limits>")
+        string(REPLACE "#include <new>" "#include <new>\n#include <limits>" contents "${contents}")
+    endif()
+    string(REPLACE "#include <limits>" "#include <limits>\n#include <cstring>" contents "${contents}")
     string(REPLACE "${before}" "${after}" contents "${contents}")
     file(WRITE "${wrapper}" "${contents}")
 endif()
