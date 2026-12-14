@@ -71,6 +71,8 @@ private:
     heaven::align::ReferenceClip latestImport;
     bool shared = false;
     uint64_t revision = 0;
+    ReferenceViewport viewport;
+    uint64_t viewportRestoreRevision = 0;
     uint32_t lastRefresh = 0, lastHeartbeat = 0;
     heaven::align::TempoMap tempo;
     std::atomic<double> playheadBeat{0.0}, renderRate{48000.0};

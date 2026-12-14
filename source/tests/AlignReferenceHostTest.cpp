@@ -257,6 +257,33 @@ bool checkStoppedPlayhead(vocalstack::Processor& processor)
     return processor.referenceViewCallbacks().snapshot().playheadBeat == 12.375;
 }
 
+bool checkViewportRecall()
+{
+    using namespace vocalstack;
+    auto processor = std::make_unique<Processor>();
+    auto callbacks = processor->referenceViewCallbacks();
+    const auto initial = callbacks.snapshot();
+    if (initial.viewport != ReferenceViewport{}) return false;
+    juce::MemoryBlock defaultState;
+    processor->getStateInformation(defaultState);
+
+    const ReferenceViewport viewport{4.125, 10.25, 117};
+    callbacks.saveViewport(viewport, initial.viewportRestoreRevision);
+    if (processor->referenceViewCallbacks().snapshot().viewport != viewport) return false;
+    juce::MemoryBlock zoomedState;
+    processor->getStateInformation(zoomedState);
+
+    auto reopened = std::make_unique<Processor>();
+    auto reopenedCallbacks = reopened->referenceViewCallbacks();
+    reopened->setStateInformation(zoomedState.getData(), int(zoomedState.getSize()));
+    const auto recalled = reopenedCallbacks.snapshot();
+    if (recalled.viewport != viewport) return false;
+
+    reopened->setStateInformation(defaultState.getData(), int(defaultState.getSize()));
+    reopenedCallbacks.saveViewport(viewport, recalled.viewportRestoreRevision);
+    return reopenedCallbacks.snapshot().viewport == ReferenceViewport{};
+}
+
 bool checkSourceSettings()
 {
     using namespace vocalstack;
@@ -341,6 +368,8 @@ bool checkStoppedAudition()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceScope;
+    std::cerr << "Checking arranger viewport recall\n";
+    if (!checkViewportRecall()) return 24;
     std::cerr << "Checking recorded sources\n";
     if (!checkRecordedSources()) return 20;
     std::cerr << "checkSourceSettings\n";

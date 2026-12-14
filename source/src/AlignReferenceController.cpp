@@ -261,6 +261,8 @@ ReferenceViewSnapshot AlignReferenceController::snapshot()
     result.group = store.groupId().toStdString();
     result.activeLane = activeLane;
     result.revision = revision;
+    result.viewport = viewport;
+    result.viewportRestoreRevision = viewportRestoreRevision;
     result.playheadBeat = playheadBeat.load(std::memory_order_relaxed);
     result.barStartBeat = barStartBeat.load(std::memory_order_relaxed);
     result.beatUnit = beatUnit.load(std::memory_order_relaxed);
@@ -656,6 +658,14 @@ ReferenceViewCallbacks AlignReferenceController::callbacks()
     ReferenceViewCallbacks cb;
     cb.readBeat = [this] { return playheadBeat.load(std::memory_order_relaxed); };
     cb.snapshot = [this] { return snapshot(); };
+    cb.saveViewport = [this](ReferenceViewport next, std::uint64_t restoreRevision) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (restoreRevision != viewportRestoreRevision || next == viewport) return;
+            viewport = next;
+        }
+        changed();
+    };
     cb.setShared = [this](bool on) { if (setMode(on)) changed(); };
     cb.join = [this](const std::string& id) { const bool ok = join(id); if (ok) changed(); return ok; };
     cb.selectReferenceLane = [this](const std::string& id) { if (selectLane(id)) changed(); };
@@ -967,10 +977,16 @@ juce::ValueTree AlignReferenceController::save()
 {
     std::lock_guard<std::mutex> lock(mutex);
     drainClock();
-    if (local.empty() && store.groupId().isEmpty() && activeLane == "local" && voiceReference == "local"
+    if (viewport == ReferenceViewport{} && local.empty() && store.groupId().isEmpty()
+        && activeLane == "local" && voiceReference == "local"
         && std::none_of(alignedVoices.begin(), alignedVoices.end(), [](bool enabled) { return enabled; })
         && std::all_of(voices.begin(), voices.end(), [](const auto& lane) { return lane.empty(); })) return {};
     juce::ValueTree state("AlignReference");
+    if (viewport.visibleBeats > 0.0) {
+        state.setProperty("firstBeat", viewport.firstBeat, nullptr);
+        state.setProperty("visibleBeats", viewport.visibleBeats, nullptr);
+    }
+    if (viewport.laneHeight > 0) state.setProperty("laneHeight", viewport.laneHeight, nullptr);
     state.setProperty("group", store.groupId(), nullptr);
     state.setProperty("shared", shared, nullptr);
     state.setProperty("voiceReference", juce::String(voiceReference), nullptr);
@@ -998,6 +1014,16 @@ juce::ValueTree AlignReferenceController::save()
 void AlignReferenceController::restore(const juce::ValueTree& state)
 {
     std::lock_guard<std::mutex> lock(mutex);
+    viewport = {};
+    ++viewportRestoreRevision;
+    const auto visibleBeats = double(state.getProperty("visibleBeats", 0.0));
+    const auto firstBeat = double(state.getProperty("firstBeat", 0.0));
+    if (std::isfinite(visibleBeats) && visibleBeats >= 0.25 && std::isfinite(firstBeat) && firstBeat >= 0.0) {
+        viewport.visibleBeats = visibleBeats;
+        viewport.firstBeat = firstBeat;
+    }
+    const auto laneHeight = int(state.getProperty("laneHeight", 0));
+    if (laneHeight >= 47 && laneHeight <= 2200) viewport.laneHeight = laneHeight;
     history.clear();
     renders.clear();
     latestImport = {};
