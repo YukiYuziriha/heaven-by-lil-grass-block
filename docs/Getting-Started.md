@@ -89,6 +89,8 @@ In Routing, connect Lead, voice, mix or FX nodes to **Main Out**, **Out 2** or *
 
 HEAVEN 1.20.3 speeds up CLAP state loading when a project contains long original and aligned recordings. It also speeds up re-enabling a track when the host reloads its plugin state.
 
+HEAVEN 1.20.4 speeds up saving projects with Align recordings. It embeds the original and aligned audio as full-precision samples in the host project, which can increase project size. HEAVEN 1.20.4 opens older projects. A project saved with Align audio in 1.20.4 requires HEAVEN 1.20.4 or later to restore that instance. Each instance's saved state is limited to about 2 GiB.
+
 ## Add effects and routing
 
 In Stack, **+ FX** adds an effect to the main-bus rack. Tabs select actual Routing

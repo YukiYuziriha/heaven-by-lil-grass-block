@@ -10,6 +10,7 @@
 #endif
 
 #include "AlignReferenceStore.h"
+#include "HostAlignAudio.h"
 
 #include <algorithm>
 #include <array>
@@ -20,6 +21,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <mutex>
@@ -349,7 +351,7 @@ void checkState(const clap_plugin_factory_t& factory) {
 }
 
 void checkLargeAlignState(const clap_plugin_factory_t& factory, size_t frames = 200000,
-                          int voiceCount = 1, bool benchmark = false) {
+                          int voiceCount = 1, bool benchmark = false, const char* legacyFixturePath = nullptr) {
     using namespace heaven::align;
     constexpr unsigned rate = 48000;
     const double duration = double(frames) / rate;
@@ -363,13 +365,19 @@ void checkLargeAlignState(const clap_plugin_factory_t& factory, size_t frames = 
         return audio;
     };
     const auto laneType = [](int voice) {
-        return juce::Identifier("Voice" + juce::String(voice + 2));
+        return voice == 0 ? juce::Identifier("Local") : juce::Identifier("Voice" + juce::String(voice + 1));
     };
     const auto makeClip = [&](int voice) {
         const auto seed = uint32_t(4 * voice + 7);
         ReferenceClip clip{"original-" + std::to_string(voice), 4.0 + voice, duration * 2, 0, duration, rate, recording(seed)};
         auto aligned = std::make_shared<ReferenceClip>(
             ReferenceClip{"aligned-" + std::to_string(voice), 0, clip.beats, 0, duration, rate, recording(seed + 1)});
+        clip.sourceWarp = {{0, 0}, {clip.beats / 2, duration / 2}, {clip.beats, duration}};
+        clip.fadeIn = .25;
+        clip.fadeOut = .5;
+        clip.curveOut = .25;
+        clip.versionOverride = true;
+        clip.useAligned = voice % 2 == 0;
         if (voiceCount > 1) {
             clip.rightSamples = recording(seed + 2);
             aligned->rightSamples = recording(seed + 3);
@@ -382,7 +390,7 @@ void checkLargeAlignState(const clap_plugin_factory_t& factory, size_t frames = 
     {
         juce::ValueTree root("VocalStack"), reference("AlignReference");
         for (int voice = 0; voice < voiceCount; ++voice) {
-            reference.setProperty("voiceAligned" + juce::String(voice + 2), true, nullptr);
+            reference.setProperty("voiceAligned" + juce::String(voice + 1), true, nullptr);
             const auto lane = ReferenceStore::encodeLane({makeClip(voice)}, laneType(voice));
             expect(lane.isValid(), "Could not serialize large Align fixture");
             reference.appendChild(lane, nullptr);
@@ -397,6 +405,12 @@ void checkLargeAlignState(const clap_plugin_factory_t& factory, size_t frames = 
         fixture.bytes.assign(bytes, bytes + binary.getDataSize());
     }
     expect(fixture.bytes.size() > 1024u * 1024u, "Align fixture must exceed the old CLAP state limit");
+    if (legacyFixturePath) {
+        std::ofstream output(std::filesystem::path(legacyFixturePath), std::ios::binary);
+        output.write(reinterpret_cast<const char*>(fixture.bytes.data()), std::streamsize(fixture.bytes.size()));
+        output.close();
+        expect(bool(output), "Could not export legacy Align state fixture for the VST3 host");
+    }
 
     Instance target(factory);
     const auto& targetState = target.get<clap_plugin_state_t>(CLAP_EXT_STATE);
@@ -427,7 +441,20 @@ void checkLargeAlignState(const clap_plugin_factory_t& factory, size_t frames = 
         expect(!targetState.load(target.plugin, &saved.input), "CLAP state reader accepted a stream that ended in an I/O error");
     }
 
-    expect(targetState.save(target.plugin, &reopened.output), "Could not save reopened Align state");
+    const auto save = [&](const char* description) {
+        const auto started = std::chrono::steady_clock::now();
+        expect(targetState.save(target.plugin, &reopened.output), "Could not save reopened Align state");
+        if (benchmark) {
+            const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
+            std::cout << "CLAP " << description << " wall time " << elapsed.count() << " s, "
+                      << reopened.bytes.size() << " bytes" << std::endl;
+        }
+    };
+    save("cold save");
+    if (benchmark) {
+        std::vector<uint8_t>().swap(reopened.bytes);
+        save("warm save");
+    }
     expect(reopened.bytes.size() > 8 && juce::ByteOrder::littleEndianInt(reopened.bytes.data()) == xmlMagic,
            "Reopened CLAP state is missing its XML envelope");
     const auto length = juce::ByteOrder::littleEndianInt(reopened.bytes.data() + 4);
@@ -435,26 +462,57 @@ void checkLargeAlignState(const clap_plugin_factory_t& factory, size_t frames = 
     const auto reopenedXml = juce::XmlDocument::parse(
         juce::String::fromUTF8(reinterpret_cast<const char*>(reopened.bytes.data() + 8), int(length)));
     expect(reopenedXml != nullptr, "Reopened Align state is unreadable");
-    const auto restored = juce::ValueTree::fromXml(*reopenedXml).getChildWithName("AlignReference");
+    vocalstack::hostAlign::Reader audio;
+    const bool binaryAudio = reopenedXml->hasTagName(vocalstack::hostAlign::projectTag);
+    const auto* stateXml = binaryAudio ? reopenedXml->getChildByName("VocalStack") : reopenedXml.get();
+    expect(stateXml != nullptr, "Reopened Align state lost its project settings");
+    if (binaryAudio)
+        expect(audio.open(reopened.bytes.data(), reopened.bytes.size()), "Saved CLAP state has a malformed audio payload");
+    const auto restored = juce::ValueTree::fromXml(*stateXml).getChildWithName("AlignReference");
     const auto audioMatches = [](const ReferenceClip& actual, const ReferenceClip& expected) {
+        // The legacy XML fixture can round a fractional warp time by one ULP.
+        const auto sameWarp = std::equal(actual.sourceWarp.begin(), actual.sourceWarp.end(),
+            expected.sourceWarp.begin(), expected.sourceWarp.end(), [](const auto& saved, const auto& original) {
+                return saved.first == original.first && saved.second == std::nextafter(original.second, saved.second);
+            });
         return actual.id == expected.id && actual.beat == expected.beat && actual.beats == expected.beats
             && actual.sourceOffset == expected.sourceOffset && actual.sourceDuration == expected.sourceDuration
+            && sameWarp && actual.fadeIn == expected.fadeIn
+            && actual.fadeOut == expected.fadeOut && actual.curveOut == expected.curveOut
+            && actual.versionOverride == expected.versionOverride && actual.useAligned == expected.useAligned
             && actual.sampleRate == expected.sampleRate && actual.samples && *actual.samples == *expected.samples
             && (expected.rightSamples ? actual.rightSamples && *actual.rightSamples == *expected.rightSamples
                                       : !actual.rightSamples);
     };
     for (int voice = 0; voice < voiceCount; ++voice) {
-        expect(bool(restored.getProperty("voiceAligned" + juce::String(voice + 2), false)),
+        expect(bool(restored.getProperty("voiceAligned" + juce::String(voice + 1), false)),
                "Reopened Align state lost the active aligned selection");
         ReferenceLane recordings;
-        expect(ReferenceStore::decodeLane(restored.getChildWithName(laneType(voice)), recordings) && recordings.size() == 1,
-               "Reopened Align state lost its voice clip");
+        const auto lane = restored.getChildWithName(laneType(voice));
+        const auto decoded = binaryAudio
+            ? ReferenceStore::decodeProjectLane(lane, recordings, [&](const auto& key) { return audio.get(key); })
+            : ReferenceStore::decodeLane(lane, recordings);
+        expect(decoded && recordings.size() == 1, "Reopened Align state lost its voice clip");
         const auto expected = makeClip(voice);
         const auto& actual = recordings.front();
         expect(audioMatches(actual, expected) && actual.aligned && audioMatches(*actual.aligned, *expected.aligned),
                "Reopened CLAP state changed the original or aligned recording");
     }
-    std::cout << "CLAP reopened " << inputSize << " bytes of state with original and aligned recordings intact\n";
+    if (binaryAudio && !benchmark) {
+        expect(audio.allUsed(), "Saved Align state contains audio with no clip reference");
+        const auto lastByte = reopened.bytes.back();
+        reopened.bytes.back() ^= 1;
+        expect(!targetState.load(target.plugin, &reopened.input), "CLAP accepted modified Align audio");
+        reopened.cursor = 0;
+        reopened.bytes.pop_back();
+        expect(!targetState.load(target.plugin, &reopened.input), "CLAP accepted truncated Align audio");
+        reopened.bytes.push_back(lastByte);
+        Stream afterFailure;
+        expect(targetState.save(target.plugin, &afterFailure.output), "Could not save after rejected CLAP state");
+        expect(afterFailure.bytes == reopened.bytes, "Invalid Align state modified the current project");
+    }
+    std::cout << "CLAP reopened " << inputSize << " bytes of state and saved " << reopened.bytes.size()
+              << " bytes with original and aligned recordings intact\n";
 }
 
 void checkLayout(const clap_plugin_factory_t& factory, clap_id configId, double sampleRate) {
@@ -1134,9 +1192,9 @@ int main(int argc, char** argv) {
     const bool offsetsOnly = argc == 3 && std::string_view(argv[2]) == "--spatial-eq-offsets";
     const bool controlsOnly = argc == 3 && std::string_view(argv[2]) == "--host-controls";
     const bool keytrackOnly = argc == 3 && std::string_view(argv[2]) == "--midi-keytrack";
-    const bool alignBenchmark = argc == 3 && std::string_view(argv[2]) == "--align-state-benchmark";
+    const bool alignBenchmark = (argc == 3 || argc == 4) && std::string_view(argv[2]) == "--align-state-benchmark";
     if (argc != 2 && !restartOnly && !offsetsOnly && !controlsOnly && !keytrackOnly && !alignBenchmark) {
-        std::cerr << "Usage: vocalstack_clap_smoke <plugin.clap> [--restart-only | --spatial-eq-offsets | --host-controls | --midi-keytrack | --align-state-benchmark]\n";
+        std::cerr << "Usage: vocalstack_clap_smoke <plugin.clap> [--restart-only | --spatial-eq-offsets | --host-controls | --midi-keytrack | --align-state-benchmark [legacy fixture output]]\n";
         return 2;
     }
     try {
@@ -1148,8 +1206,7 @@ int main(int argc, char** argv) {
         if (alignBenchmark) {
             expect(descriptor && descriptor->version, "Missing CLAP version");
             std::cout << "Benchmarking CLAP version " << descriptor->version << '\n';
-            checkLargeAlignState(*factory, 225000, 1, true);
-            checkLargeAlignState(*factory, 60 * 48000, 5, true);
+            checkLargeAlignState(*factory, 60 * 48000, 8, true, argc == 4 ? argv[3] : nullptr);
             return 0;
         }
         expect(descriptor && descriptor->version

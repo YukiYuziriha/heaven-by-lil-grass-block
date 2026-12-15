@@ -4,6 +4,7 @@
 #include "AlignReferenceViewModel.h"
 #include "AlignTakeExport.h"
 #include "AlignTempoMap.h"
+#include "HostAlignAudio.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <unordered_map>
 
@@ -28,8 +29,17 @@ public:
     void tick();
     bool copyVoiceLanes(uint64_t&, std::array<ReferenceLane, 8>&, heaven::align::TempoMap* = nullptr);
     ReferenceViewCallbacks callbacks();
+    using SavedLanes = std::array<ReferenceLane, 9>;
+    struct SaveSnapshot {
+        juce::ValueTree metadata;
+        SavedLanes lanes;
+        juce::ValueTree encode(hostAlign::Writer* = nullptr);
+    };
+    static juce::Identifier savedLaneType(size_t index);
+    void refreshForSave();
+    SaveSnapshot snapshotForSave();
     juce::ValueTree save();
-    void restore(const juce::ValueTree&);
+    void restore(const juce::ValueTree&, SavedLanes* decoded = nullptr);
 
 private:
     void drainClock();

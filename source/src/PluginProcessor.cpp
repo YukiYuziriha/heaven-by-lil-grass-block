@@ -1055,15 +1055,7 @@ bool Processor::remoteControlsPageFill(uint32_t index, juce::String& section, ui
 }
 
 namespace {
-// Align takes are saved raw (gzip + base64) so a reloaded project re-aligns to exactly the same output.
-juce::String encodeAlignSamples(const std::vector<float>& samples) {
-    juce::MemoryOutputStream raw;
-    {
-        juce::GZIPCompressorOutputStream gz(raw, 6);
-        gz.write(samples.data(), samples.size() * sizeof(float));
-    }
-    return juce::Base64::toBase64(raw.getData(), raw.getDataSize());
-}
+// Legacy projects contain base64-encoded compressed floats in their XML.
 bool decodeAlignSamples(const juce::String& text, std::vector<float>& out) {
     juce::MemoryOutputStream bytes;
     if (!juce::Base64::convertFromBase64(bytes, text)) return false;
@@ -1077,37 +1069,13 @@ bool decodeAlignSamples(const juce::String& text, std::vector<float>& out) {
 }
 } // namespace
 
-juce::ValueTree Processor::copyState(bool withAlignTake) {
+juce::ValueTree Processor::copyState() {
     const std::lock_guard<std::recursive_mutex> lock(controlMutex);
     auto state = parameters.copyState();
     state.setProperty("skin", getSkin(), nullptr);
     state.setProperty("alignMix", align.getMix(), nullptr);
     state.setProperty("alignAligned", align.getUseAligned(), nullptr);
     state.setProperty("alignSettings", juce::String(heaven::align::settingsToSpec(align.settings())), nullptr);
-    {
-        std::vector<float> dub, guide;
-        int64_t start = 0;
-        unsigned rate = 0;
-        heaven::align::Session::CaptureTiming timing;
-        if (withAlignTake && align.exportCapture(dub, guide, start, rate, &timing)) {
-            juce::ValueTree take("AlignTake");
-            take.setProperty("start", juce::String(start), nullptr);
-            take.setProperty("rate", int(rate), nullptr);
-            take.setProperty("dub", encodeAlignSamples(dub), nullptr);
-            take.setProperty("guide", encodeAlignSamples(guide), nullptr);
-            take.setProperty("beat", timing.beat, nullptr);
-            take.setProperty("beats", timing.beats, nullptr);
-            for (const auto& [beat, seconds] : timing.sourceWarp) {
-                juce::ValueTree anchor("Anchor");
-                anchor.setProperty("beat", beat, nullptr);
-                anchor.setProperty("seconds", seconds, nullptr);
-                take.addChild(anchor, -1, nullptr);
-            }
-            state.addChild(take, -1, nullptr);
-        }
-    }
-    if (withAlignTake)
-        if (auto reference = alignReference.save(); reference.isValid()) state.addChild(reference, -1, nullptr);
     state.setProperty("motionPercent", getMotionPercent(), nullptr);
     state.setProperty(themeProperty, isFlash(), nullptr);
     state.setProperty("advancedVisible", isAdvancedVisible(), nullptr);
@@ -1179,11 +1147,54 @@ juce::ValueTree Processor::copyState(bool withAlignTake) {
 }
 
 void Processor::getStateInformation(juce::MemoryBlock& data) {
-    if (auto xml = copyState().createXml())
-        copyXmlToBinary(*xml, data);
+    data.reset();
+    alignReference.refreshForSave();
+    juce::ValueTree state;
+    AlignReferenceController::SaveSnapshot reference;
+    std::shared_ptr<const heaven::align::Session::Recording> capture;
+    {
+        const std::lock_guard lock(controlMutex);
+        state = copyState();
+        reference = alignReference.snapshotForSave();
+        capture = align.captureForSave();
+    }
+
+    hostAlign::Writer audio;
+    if (capture && capture->dub.size() >= 2) {
+        juce::ValueTree take("AlignTake");
+        take.setProperty("start", juce::String(capture->start), nullptr);
+        take.setProperty("rate", int(capture->rate), nullptr);
+        const auto dub = audio.add({capture, &capture->dub});
+        const auto guide = audio.add({capture, &capture->guide});
+        if (dub.isEmpty() || guide.isEmpty()) return;
+        take.setProperty("dub", dub, nullptr);
+        take.setProperty("guide", guide, nullptr);
+        take.setProperty("beat", capture->timing.beat, nullptr);
+        take.setProperty("beats", capture->timing.beats, nullptr);
+        for (const auto& [beat, seconds] : capture->timing.sourceWarp) {
+            juce::ValueTree anchor("Anchor");
+            anchor.setProperty("beat", beat, nullptr);
+            anchor.setProperty("seconds", seconds, nullptr);
+            take.appendChild(anchor, nullptr);
+        }
+        state.appendChild(take, nullptr);
+    }
+    if (reference.metadata.isValid()) {
+        const auto encoded = reference.encode(&audio);
+        if (!encoded.isValid()) return;
+        state.appendChild(encoded, nullptr);
+    }
+    if (audio.empty()) {
+        if (auto xml = state.createXml()) copyXmlToBinary(*xml, data);
+    } else if (auto xml = state.createXml()) {
+        juce::XmlElement project(hostAlign::projectTag);
+        project.addChildElement(xml.release());
+        copyXmlToBinary(project, data);
+        if (!audio.appendTo(data)) data.reset();
+    }
 }
 
-bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake) {
+bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake, DecodedAlign* decoded) {
     if (!xml.hasTagName(stateType))
         return false;
     std::unique_lock<std::recursive_mutex> lock(controlMutex);
@@ -1537,7 +1548,7 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake) {
     uint8_t legacyRecorded = 0;
     if (withAlignTake) {
         stopAlignAudition();
-        alignReference.restore(reference);
+        alignReference.restore(reference, decoded ? &decoded->lanes : nullptr);
         std::array<heaven::align::ReferenceLane, 8> lanes;
         auto revision = std::numeric_limits<uint64_t>::max();
         if (alignReference.copyVoiceLanes(revision, lanes)) {
@@ -1551,7 +1562,10 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake) {
         alignPlaybackGeneration.fetch_add(1, std::memory_order_release);
         std::vector<float> dub, guide;
         const auto rate = int(take.getProperty("rate", 48000));
-        if (take.isValid() && rate > 0) {
+        if (decoded) {
+            dub = std::move(decoded->dub);
+            guide = std::move(decoded->guide);
+        } else if (take.isValid() && rate > 0) {
             if (!decodeAlignSamples(take.getProperty("dub").toString(), dub)
                 || !decodeAlignSamples(take.getProperty("guide").toString(), guide)) {
                 dub.clear();
@@ -1634,12 +1648,41 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake) {
 }
 
 void Processor::setStateInformation(const void* data, int size) {
-    if (auto xml = getXmlFromBinary(data, size))
-        restoreState(*xml, true);
+    loadHostState(data, size);
+}
+
+bool Processor::loadHostState(const void* data, int size) {
+    auto xml = data && size > 8 ? getXmlFromBinary(data, size) : nullptr;
+    if (!xml) return false;
+    if (!xml->hasTagName(hostAlign::projectTag)) return restoreState(*xml, true);
+    const auto* state = xml->getFirstChildElement();
+    if (!state || state->getNextElement() || !state->hasTagName(stateType)) return false;
+
+    hostAlign::Reader audio;
+    if (!audio.open(data, static_cast<size_t>(size))) return false;
+    DecodedAlign decoded;
+    if (const auto* element = state->getChildByName("AlignReference")) {
+        const auto reference = juce::ValueTree::fromXml(*element);
+        for (size_t i = 0; i < decoded.lanes.size(); ++i) {
+            const auto lane = reference.getChildWithName(AlignReferenceController::savedLaneType(i));
+            if (lane.isValid() && !heaven::align::ReferenceStore::decodeProjectLane(
+                    lane, decoded.lanes[i], [&](const auto& key) { return audio.get(key); })) return false;
+        }
+    }
+    if (const auto* take = state->getChildByName("AlignTake")) {
+        const auto dub = audio.get(take->getStringAttribute("dub"));
+        const auto guide = audio.get(take->getStringAttribute("guide"));
+        const auto rate = take->getIntAttribute("rate");
+        if (!dub || !guide || rate <= 0 || dub->size() != guide->size() || dub->size() < 2
+            || dub->size() > heaven::align::Session::kMaxCaptureSeconds * rate) return false;
+        decoded.dub = *dub;
+        decoded.guide = *guide;
+    }
+    return audio.allUsed() && restoreState(*state, true, &decoded);
 }
 
 juce::String Processor::settingsText() {
-    return copyState(false).createXml()->toString();
+    return copyState().createXml()->toString();
 }
 
 bool Processor::pasteSettings(const juce::String& text) {

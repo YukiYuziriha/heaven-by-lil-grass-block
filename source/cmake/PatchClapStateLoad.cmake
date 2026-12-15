@@ -125,3 +125,65 @@ if(NOT contents MATCHES "Vocal Stack geometric CLAP state reader")
     string(REPLACE "${before}" "${after}" contents "${contents}")
     file(WRITE "${wrapper}" "${contents}")
 endif()
+
+if(NOT contents MATCHES "Vocal Stack checked CLAP state save")
+    set(save_before [=[        juce::ScopedLock lock(stateInformationLock);
+        chunkMemory.reset();
+
+        processor->getStateInformation(chunkMemory);
+
+        auto dat = (uint8_t *)chunkMemory.getData();
+        auto sz = chunkMemory.getSize();
+        auto sofar = 0U;
+        while (sofar < sz)
+        {
+            auto written = stream->write(stream, dat, (uint32_t)(sz - sofar));
+            if (written <= 0)
+            {
+                return false;
+            }
+            dat += written;
+            sofar += (uint32_t)written;
+        }
+        return sz == sofar;]=])
+    set(save_after [=[        // Vocal Stack checked CLAP state save. Release the host buffer on all paths.
+        const juce::ScopedLock lock(stateInformationLock);
+        try
+        {
+            juce::MemoryBlock state;
+            processor->getStateInformation(state);
+            const auto* data = static_cast<const uint8_t*>(state.getData());
+            const auto size = state.getSize();
+            if (size == 0)
+                return false;
+            for (size_t offset = 0; offset < size;)
+            {
+                const auto remaining = size - offset;
+                const auto written = stream->write(stream, data + offset, remaining);
+                if (written <= 0 || static_cast<uint64_t>(written) > remaining)
+                    return false;
+                offset += static_cast<size_t>(written);
+            }
+            return true;
+        }
+        catch (const std::bad_alloc &)
+        {
+            return false;
+        }]=])
+    set(load_before [=[            if (size == 0 || !juce::AudioProcessor::getXmlFromBinary(state.getData(), size))
+                return false;
+            processor->setStateInformation(state.getData(), size);]=])
+    set(load_after [=[            auto* loader = dynamic_cast<vocalstack::HostStateLoader*>(processor.get());
+            if (loader == nullptr || !loader->loadHostState(state.getData(), size))
+                return false;]=])
+    string(FIND "${contents}" "${save_before}" save_found)
+    string(FIND "${contents}" "${load_before}" load_found)
+    if(save_found EQUAL -1 OR load_found EQUAL -1)
+        message(FATAL_ERROR "Pinned CLAP state methods changed; review HEAVEN state support")
+    endif()
+    string(REPLACE "#include <cstring>" "#include <cstring>\n#include \"HostStateLoader.h\"" contents "${contents}")
+    string(REPLACE "    juce::MemoryBlock chunkMemory;\n" "" contents "${contents}")
+    string(REPLACE "${save_before}" "${save_after}" contents "${contents}")
+    string(REPLACE "${load_before}" "${load_after}" contents "${contents}")
+    file(WRITE "${wrapper}" "${contents}")
+endif()
