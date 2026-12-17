@@ -9,10 +9,12 @@ endif()
 include(FetchContent)
 option(VOCALSTACK_BUILD_PLUGIN "Build the CLAP and VST3 plugins" ON)
 option(VOCALSTACK_BUILD_TESTS "Build the DSP and host validation tests" ON)
+option(VOCALSTACK_BUILD_ARA "Build the HEAVEN Align ARA VST3" OFF)
+set(VOCALSTACK_ARA_SDK_PATH "" CACHE PATH "Local checkout of the pinned Celemony ARA SDK")
 option(VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW "Build the standalone Spatial EQ GUI preview" OFF)
 
 # Preserve the DSP library-only configuration when all optional targets are off.
-if(VOCALSTACK_BUILD_PLUGIN OR VOCALSTACK_BUILD_TESTS OR NOT VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW)
+if(VOCALSTACK_BUILD_PLUGIN OR VOCALSTACK_BUILD_ARA OR VOCALSTACK_BUILD_TESTS OR NOT VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW)
     FetchContent_Declare(signalsmith-linear
         GIT_REPOSITORY https://github.com/Signalsmith-Audio/linear.git
         GIT_TAG 7bb1c8f36794d6980080ce817c91f8da8fe56a66)
@@ -28,7 +30,7 @@ if(VOCALSTACK_BUILD_PLUGIN OR VOCALSTACK_BUILD_TESTS OR NOT VOCALSTACK_BUILD_SPA
     target_link_libraries(vocalstack_dsp PUBLIC signalsmith-stretch)
 endif()
 
-if(VOCALSTACK_BUILD_PLUGIN OR VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW)
+if(VOCALSTACK_BUILD_PLUGIN OR VOCALSTACK_BUILD_ARA OR VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW)
     FetchContent_Declare(JUCE
         URL https://codeload.github.com/juce-framework/JUCE/tar.gz/refs/tags/8.0.12
         URL_HASH SHA256=dec1a8baee5aaec4502b717a421b850e257ab7e9c2efd03766185ec1957cf102)
@@ -92,6 +94,36 @@ if(VOCALSTACK_BUILD_PLUGIN)
     endif()
 endif()
 
+if(VOCALSTACK_BUILD_ARA)
+    if(NOT VOCALSTACK_ARA_SDK_PATH)
+        FetchContent_Declare(heaven_ara_sdk
+            GIT_REPOSITORY https://github.com/Celemony/ARA_SDK.git
+            GIT_TAG e723ce48a917b1ce2d7851c78e468f36b51ea151)
+        FetchContent_GetProperties(heaven_ara_sdk)
+        if(NOT heaven_ara_sdk_POPULATED)
+            FetchContent_Populate(heaven_ara_sdk)
+        endif()
+        set(VOCALSTACK_ARA_SDK_PATH "${heaven_ara_sdk_SOURCE_DIR}")
+    endif()
+    juce_set_ara_sdk_path("${VOCALSTACK_ARA_SDK_PATH}")
+    juce_add_plugin(HeavenAlignARA
+        COMPANY_NAME "lil grass block"
+        BUNDLE_ID audio.vocalstack.align.ara
+        PLUGIN_MANUFACTURER_CODE VoSt
+        PLUGIN_CODE Va01
+        PRODUCT_NAME "HEAVEN Align (ARA)"
+        FORMATS VST3
+        VST3_CATEGORIES Fx Tools
+        VST3_AUTO_MANIFEST FALSE
+        IS_ARA_EFFECT TRUE
+        COPY_PLUGIN_AFTER_BUILD FALSE)
+    target_sources(HeavenAlignARA PRIVATE src/ARAAlignPlugin.cpp)
+    target_compile_definitions(HeavenAlignARA PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+        JUCE_VST3_CAN_REPLACE_VST2=0)
+    target_link_libraries(HeavenAlignARA PRIVATE signalsmith-stretch
+        juce::juce_audio_processors juce::juce_audio_formats juce::juce_recommended_config_flags)
+endif()
+
 if(VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW)
     juce_add_gui_app(SpatialEqPreview PRODUCT_NAME "SpatialEqPreview")
     target_sources(SpatialEqPreview PRIVATE
@@ -106,6 +138,11 @@ endif()
 
 if(VOCALSTACK_BUILD_TESTS)
     enable_testing()
+    add_executable(vocalstack_ara_align_render_tests tests/ARAAlignRenderTests.cpp)
+    target_include_directories(vocalstack_ara_align_render_tests PRIVATE src)
+    target_link_libraries(vocalstack_ara_align_render_tests PRIVATE signalsmith-stretch)
+    add_test(NAME VocalStackARAAlignRender COMMAND vocalstack_ara_align_render_tests)
+    set_tests_properties(VocalStackARAAlignRender PROPERTIES TIMEOUT 30)
     add_executable(vocalstack_align_session_tests tests/AlignSessionTest.cpp)
     add_test(NAME VocalStackAlignSession COMMAND vocalstack_align_session_tests)
     set_tests_properties(VocalStackAlignSession PROPERTIES TIMEOUT 30)
