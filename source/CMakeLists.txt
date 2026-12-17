@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(VocalStack VERSION 1.20.1 LANGUAGES C CXX)
+project(VocalStack VERSION 1.20.4 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
@@ -77,10 +77,12 @@ if(VOCALSTACK_BUILD_PLUGIN)
         juce::juce_recommended_config_flags)
     include(cmake/PatchVst3Activation.cmake)
     include(cmake/PatchVst3SpatialEq.cmake)
+    include(cmake/PatchVst3StateSave.cmake)
     clap_juce_extensions_plugin(TARGET VocalStack
         CLAP_ID "audio.vocalstack.effect"
         CLAP_FEATURES audio-effect pitch-shifter utility stereo mono
         CLAP_PROCESS_EVENTS_RESOLUTION_SAMPLES 1)
+    target_include_directories(VocalStack_CLAP PRIVATE src)
     if(WIN32)
         # JUCE 8.0.12 omits this input dependency, leaving PE versions stale on incremental builds.
         set(vocalstack_version_info "${CMAKE_CURRENT_BINARY_DIR}/VocalStack_artefacts/JuceLibraryCode")

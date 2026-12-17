@@ -17,6 +17,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -126,11 +127,18 @@ ParamID fftParameterId(IPluginFactory& factory, IComponent& component, Host& hos
     check(found, "VST3 FFT automation parameter metadata missing");
     return id;
 }
-struct Stream final : IBStream {
+struct Stream final : IBStream, ISizeableStream {
     std::vector<char> bytes; int64 cursor=0; uint32 refs=1;
+    bool reportSize = false;
+    bool sizeQueried = false;
     tresult PLUGIN_API queryInterface(const TUID iid, void** out) override {
         *out=nullptr;
         if (equal(iid,IBStream_iid) || equal(iid,FUnknown_iid)) { *out=static_cast<IBStream*>(this); addRef(); return kResultOk; }
+        if (reportSize && equal(iid, ISizeableStream_iid)) {
+            *out = static_cast<ISizeableStream*>(this);
+            addRef();
+            return kResultOk;
+        }
         return kNoInterface;
     }
     uint32 PLUGIN_API addRef() override { return ++refs; }
@@ -151,6 +159,12 @@ struct Stream final : IBStream {
         cursor=base+position; if(result) *result=cursor; return kResultOk;
     }
     tresult PLUGIN_API tell(int64* position) override { if(!position) return kInvalidArgument; *position=cursor; return kResultOk; }
+    tresult PLUGIN_API getStreamSize(int64& size) override {
+        size = int64(bytes.size());
+        sizeQueried = true;
+        return kResultOk;
+    }
+    tresult PLUGIN_API setStreamSize(int64) override { return kNotImplemented; }
 };
 Stream xmlState(std::string_view xml) {
     Stream result; result.bytes.resize(xml.size()+9);
@@ -158,6 +172,62 @@ Stream xmlState(std::string_view xml) {
     std::memcpy(result.bytes.data(),&magic,4); std::memcpy(result.bytes.data()+4,&length,4);
     std::memcpy(result.bytes.data()+8,xml.data(),xml.size()); return result;
 }
+
+void largeAlignState(IPluginFactory& factory, const TUID cid, const std::filesystem::path& fixture) {
+    Host host;
+    const auto makeComponent = [&] {
+        IComponent* component = nullptr;
+        check(factory.createInstance(cid, IComponent_iid, reinterpret_cast<void**>(&component)) == kResultOk && component,
+              "VST3 Align component creation failed");
+        check(component->initialize(&host) == kResultOk, "VST3 Align component initialization failed");
+        return component;
+    };
+    const auto dispose = [](IComponent* component) {
+        component->terminate();
+        component->release();
+    };
+    constexpr size_t large = 100 * 1024 * 1024;
+    Stream saved;
+    {
+        Stream legacy;
+        legacy.reportSize = true;
+        std::ifstream input(fixture, std::ios::binary | std::ios::ate);
+        check(input.good() && input.tellg() > std::streamoff(large), "Missing oversized VST3 legacy Align fixture");
+        legacy.bytes.resize(size_t(input.tellg()));
+        input.seekg(0);
+        input.read(legacy.bytes.data(), std::streamsize(legacy.bytes.size()));
+        check(input.good(), "Could not read the VST3 legacy Align fixture");
+        auto* source = makeComponent();
+        check(source->setState(&legacy) == kResultOk && legacy.sizeQueried, "VST3 did not load the oversized legacy Align state");
+        check(source->getState(&saved) == kResultOk && saved.bytes.size() > large, "VST3 lost audio when saving legacy state");
+        dispose(source);
+    }
+    uint32 xmlLength = 0;
+    std::memcpy(&xmlLength, saved.bytes.data() + 4, sizeof(xmlLength));
+    check(xmlLength > 0 && xmlLength < saved.bytes.size() - 29, "VST3 Align state has an invalid XML size");
+    const std::string_view xml(saved.bytes.data() + 8, xmlLength);
+    check(xml.find("<HeavenAudioProject>") != std::string_view::npos, "VST3 saved no Align audio container");
+    auto* target = makeComponent();
+    saved.cursor = 0;
+    saved.reportSize = true;
+    check(target->setState(&saved) == kResultOk && saved.sizeQueried, "VST3 failed to reopen oversized binary Align state");
+    Stream reopened;
+    check(target->getState(&reopened) == kResultOk && reopened.bytes == saved.bytes,
+          "VST3 changed the saved project or its PCM payload during reload");
+    // The VST3 setter applies processor state via JUCE's void API. Verify the
+    // component retains its last valid state when the PCM checksum fails.
+    const size_t firstSample = 9 + xmlLength + 8 + 12;
+    reopened.bytes[firstSample] ^= 1;
+    reopened.cursor = 0;
+    target->setState(&reopened);
+    std::vector<char>().swap(reopened.bytes);
+    reopened.cursor = 0;
+    check(target->getState(&reopened) == kResultOk && reopened.bytes == saved.bytes,
+          "Corrupt VST3 Align state replaced the last good state");
+    dispose(target);
+    std::cout << "VST3 reloaded " << saved.bytes.size() << " bytes of Align state exactly and preserved it on corrupt input\n";
+}
+
 Stream state(int variant) {
     std::string xml = "<VocalStack><PARAM id=\"levelOn\" value=\"0\"/><PARAM id=\"doubleOn\" value=\"0\"/><PARAM id=\"formantOn\" value=\"0\"/>"
         "<PARAM id=\"bypass\" value=\"" + std::string(variant==1 ? "1" : "0") + "\"/>"
@@ -844,8 +914,9 @@ void render(IPluginFactory& factory, const TUID cid, double rate, int mainChanne
 int main(int argc,char** argv) {
     const bool offsetsOnly = argc == 3 && std::string_view(argv[2]) == "--spatial-eq-offsets";
     const bool keytrackOnly = argc == 3 && std::string_view(argv[2]) == "--midi-keytrack";
-    if (argc != 2 && !offsetsOnly && !keytrackOnly) {
-        std::cerr << "usage: vocalstack_vst3_sidechain_smoke <module> [--spatial-eq-offsets | --midi-keytrack]\n";
+    const bool alignOnly = argc == 4 && std::string_view(argv[2]) == "--align-state";
+    if (argc != 2 && !offsetsOnly && !keytrackOnly && !alignOnly) {
+        std::cerr << "usage: vocalstack_vst3_sidechain_smoke <module> [--spatial-eq-offsets | --midi-keytrack | --align-state <legacy fixture>]\n";
         return 2;
     }
     try {
@@ -863,10 +934,11 @@ int main(int argc,char** argv) {
             if(factory->getClassInfo(i,&info)==kResultOk && std::strcmp(info.category,kVstAudioEffectClass)==0) { found=true; break; }
         }
         check(found,"VST3 audio component missing");
-        if (!offsetsOnly) midiKeytrack(*factory, info.cid);
-        if (!keytrackOnly) spatialEqOffsets(*factory, info.cid);
+        if (alignOnly) largeAlignState(*factory, info.cid, std::filesystem::path(argv[3]));
+        if (!alignOnly && !offsetsOnly) midiKeytrack(*factory, info.cid);
+        if (!alignOnly && !keytrackOnly) spatialEqOffsets(*factory, info.cid);
         int cases=0;
-        if (!offsetsOnly && !keytrackOnly) {
+        if (!alignOnly && !offsetsOnly && !keytrackOnly) {
             automaticLatencyTransitions(*factory, info.cid);
             for(double rate : {44100.,48000.,96000.}) for(int layout=0;layout<4;++layout)
                 for(int aux=0;aux<3;++aux) for(int variant=0;variant<3;++variant) {
@@ -876,7 +948,7 @@ int main(int argc,char** argv) {
         factory->release();
         const auto exit=reinterpret_cast<Entry>(GetProcAddress(module,"ExitDll")); if(exit) exit();
         FreeLibrary(module);
-        if (!offsetsOnly && !keytrackOnly)
+        if (!alignOnly && !offsetsOnly && !keytrackOnly)
             std::cout << "VST3 native component host: " << cases << " bus/rate/Morph/dry/bypass cases passed\n";
         return 0;
     } catch(const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

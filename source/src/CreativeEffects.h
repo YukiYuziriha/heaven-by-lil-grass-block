@@ -143,15 +143,17 @@ inline float dbGain(float db) noexcept { return std::pow(10.f, db * .05f); }
 // Passive nonlinearity in feedback: never increases energy, even while automated.
 inline float saturate(float x, float amount) noexcept { return x / (1.f + amount * std::abs(x)); }
 struct Ring {
+    struct Tap { std::size_t first = 0, second = 0; float fraction = 0; };
     std::vector<float> data;
     std::size_t head = 0;
     void allocate(std::size_t n) { data.assign(n, 0.f); head = 0; }
     void release() { std::vector<float>().swap(data); head = 0; }
     void reset() noexcept { std::fill(data.begin(), data.end(), 0.f); head = 0; }
-    void push(float x) noexcept { if (data.empty()) return; data[head] = clean(x); if (++head == data.size()) head = 0; }
-    float at(double position) const noexcept {
+    std::size_t nextHead() const noexcept { return head + 1 == data.size() ? 0 : head + 1; }
+    void push(float x) noexcept { if (data.empty()) return; data[head] = clean(x); head = nextHead(); }
+    // Taps can be shared by banks whose ring lengths and write heads are aligned.
+    Tap tapAt(double position) const noexcept {
         const double n = static_cast<double>(data.size());
-        if (data.empty() || !std::isfinite(position)) return 0;
         // Normal DSP reads are within two revolutions. The fallback also bounds
         // work for absolute granular capture coordinates after long sessions.
         if (position < -n || position >= 2 * n) position = std::fmod(position, n);
@@ -159,11 +161,21 @@ struct Ring {
         if (position >= n) position -= n;
         const auto i = static_cast<std::size_t>(position);
         const auto j = i + 1 == data.size() ? 0 : i + 1;
-        return data[i] + static_cast<float>(position - static_cast<double>(i)) * (data[j] - data[i]);
+        return {i, j, static_cast<float>(position - static_cast<double>(i))};
+    }
+    Tap delayTap(double delay, std::size_t writeHead) const noexcept {
+        return tapAt(static_cast<double>(writeHead) - std::clamp(delay, 1.0, static_cast<double>(data.size() - 2)));
+    }
+    float read(Tap tap) const noexcept {
+        return data[tap.first] + tap.fraction * (data[tap.second] - data[tap.first]);
+    }
+    float at(double position) const noexcept {
+        if (data.empty() || !std::isfinite(position)) return 0;
+        return read(tapAt(position));
     }
     float read(double delay) const noexcept {
         if (data.size() < 3 || !std::isfinite(delay)) return 0;
-        return at(static_cast<double>(head) - std::clamp(delay, 1.0, static_cast<double>(data.size() - 2)));
+        return read(delayTap(delay, head));
     }
 };
 struct Band {
@@ -453,17 +465,20 @@ private:
         const float pitchTarget = std::min(1.f, std::abs(value(P::delayPitch)) * 10.f);
         if (tick_ == 0) pitchBlend_ = pitchTarget;
         pitchBlend_ += smoothStep_ * (pitchTarget - pitchBlend_);
-        for (int c = 0; c < 2; ++c) {
-            float x = rings_[c].read(currentTime_);
-            if (pitchBlend_ > 1.e-6f) {
-                const double p = pitchPhase_, q = p < .5 ? p + .5 : p - .5;
-                const float w = static_cast<float>(1.0 - std::abs(2 * p - 1));
-                const float shifted = w * rings_[c].read(currentTime_ + p * window)
-                    + (1 - w) * rings_[c].read(currentTime_ + q * window);
-                x += pitchBlend_ * (shifted - x);
+        // Both delay rings have the same size and advance together below.
+        const auto baseTap = rings_[0].delayTap(currentTime_, rings_[0].head);
+        std::array<float, 2> delayed {rings_[0].read(baseTap), rings_[1].read(baseTap)};
+        if (pitchBlend_ > 1.e-6f) {
+            const double p = pitchPhase_, q = p < .5 ? p + .5 : p - .5;
+            const float w = static_cast<float>(1.0 - std::abs(2 * p - 1));
+            const auto first = rings_[0].delayTap(currentTime_ + p * window, rings_[0].head);
+            const auto second = rings_[0].delayTap(currentTime_ + q * window, rings_[0].head);
+            for (int c = 0; c < 2; ++c) {
+                const float shifted = w * rings_[c].read(first) + (1 - w) * rings_[c].read(second);
+                delayed[c] += pitchBlend_ * (shifted - delayed[c]);
             }
-            wet[c] = bands_[c].process(x);
         }
+        for (int c = 0; c < 2; ++c) wet[c] = bands_[c].process(delayed[c]);
         pitchPhase_ += (1.0 - pitchRatio_) / window;
         if (pitchPhase_ < 0) pitchPhase_ += 1; else if (pitchPhase_ >= 1) pitchPhase_ -= 1;
         // A centered source must seed only one side at full ping-pong, otherwise
@@ -502,18 +517,26 @@ private:
             damp_[i] = creative_detail::clean(damp_[i] + damping_ * (x - damp_[i]));
             taps[i] = damp_[i] * (1 - freeze_) + x * freeze_; sum += taps[i];
         }
+        const float amount = reverbPitchAmount_ * (1 - freeze_)
+            * std::min(1.f, std::abs(value(P::reverbPitch)) * 10.f);
+        Ring::Tap first, second;
+        float w = 0;
+        if (amount > 1.e-6f) {
+            const double p = pitchPhase_, q = p < .5 ? p + .5 : p - .5;
+            w = static_cast<float>(1 - std::abs(2 * p - 1));
+            // The eight equal-sized pitch rings all push once before reading.
+            const auto& pitch = reverbPitchRings_[0];
+            const auto headAfterPush = pitch.nextHead();
+            first = pitch.delayTap(2 + p * sr_ * .06, headAfterPush);
+            second = pitch.delayTap(2 + q * sr_ * .06, headAfterPush);
+        }
         for (int i = 0; i < 8; ++i) {
             // Householder reflection I - 2 vv^T / (v^T v), norm-preserving.
             float mixed = taps[i] - sum * .25f;
             auto& pitch = reverbPitchRings_[i];
             pitch.push(mixed);
-            const float amount = reverbPitchAmount_ * (1 - freeze_)
-                * std::min(1.f, std::abs(value(P::reverbPitch)) * 10.f);
             if (amount > 1.e-6f) {
-                const double p = pitchPhase_, q = p < .5 ? p + .5 : p - .5;
-                const float w = static_cast<float>(1 - std::abs(2 * p - 1));
-                const float shifted = w * pitch.read(2 + p * sr_ * .06)
-                    + (1 - w) * pitch.read(2 + q * sr_ * .06);
+                const float shifted = w * pitch.read(first) + (1 - w) * pitch.read(second);
                 // Convex tap crossfade, with headroom for time compression and
                 // overlapping read heads. Replace, never add, feedback energy.
                 // Freeze fades this lossy branch out of the orthogonal network.
@@ -625,7 +648,9 @@ private:
             if (!readable && g.hasRead) g.retiring = true;
             if (readable && !g.retiring) {
                 const double ringPosition = static_cast<double>(rings_[0].head) - (captured - g.position);
-                g.last = {rings_[0].at(ringPosition), rings_[1].at(ringPosition)};
+                // Capture and freeze advance both equal-sized histories together.
+                const auto tap = rings_[0].tapAt(ringPosition);
+                g.last = {rings_[0].read(tap), rings_[1].read(tap)};
                 g.lastPosition = g.position; g.hasRead = true;
             }
             // A freeze transition can stop the write head in front of an

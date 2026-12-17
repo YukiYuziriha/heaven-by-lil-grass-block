@@ -16,6 +16,16 @@ Always use a dedicated PowerShell process, not dot-sourcing or an in-process
 invocation: affinity and environment changes intentionally last until exit.
 No administrator privilege or permanent machine settings are required.
 
+## Align state benchmark
+
+Build `vocalstack_clap_smoke`, then point the benchmark at the CLAP binary to measure. The same executable can benchmark different releases.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 source/build/vocalstack_clap_smoke.exe "C:\path\to\HEAVEN.clap" --align-state-benchmark
+```
+
+The benchmark reports stream read progress and total CLAP load time for a roughly 2 MiB state and a state containing five 60-second stereo original and aligned take pairs. After each load, it saves the state and checks the recalled audio and clip metadata. Fixture generation, saving, and verification are outside the reported load time.
+
 ## Contract and limitations
 
 - Before starting the command, the wrapper selects at most `floor(N / 2)` logical

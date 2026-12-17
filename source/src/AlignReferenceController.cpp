@@ -261,6 +261,8 @@ ReferenceViewSnapshot AlignReferenceController::snapshot()
     result.group = store.groupId().toStdString();
     result.activeLane = activeLane;
     result.revision = revision;
+    result.viewport = viewport;
+    result.viewportRestoreRevision = viewportRestoreRevision;
     result.playheadBeat = playheadBeat.load(std::memory_order_relaxed);
     result.barStartBeat = barStartBeat.load(std::memory_order_relaxed);
     result.beatUnit = beatUnit.load(std::memory_order_relaxed);
@@ -656,6 +658,14 @@ ReferenceViewCallbacks AlignReferenceController::callbacks()
     ReferenceViewCallbacks cb;
     cb.readBeat = [this] { return playheadBeat.load(std::memory_order_relaxed); };
     cb.snapshot = [this] { return snapshot(); };
+    cb.saveViewport = [this](ReferenceViewport next, std::uint64_t restoreRevision) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (restoreRevision != viewportRestoreRevision || next == viewport) return;
+            viewport = next;
+        }
+        changed();
+    };
     cb.setShared = [this](bool on) { if (setMode(on)) changed(); };
     cb.join = [this](const std::string& id) { const bool ok = join(id); if (ok) changed(); return ok; };
     cb.selectReferenceLane = [this](const std::string& id) { if (selectLane(id)) changed(); };
@@ -965,12 +975,55 @@ ReferenceViewCallbacks AlignReferenceController::callbacks()
 
 juce::ValueTree AlignReferenceController::save()
 {
+    refreshForSave();
+    return snapshotForSave().encode();
+}
+
+void AlignReferenceController::refreshForSave()
+{
+    std::lock_guard lock(mutex);
+    refreshStore();
+}
+
+juce::Identifier AlignReferenceController::savedLaneType(size_t index)
+{
+    if (index == 0) return "Local";
+    if (index == 8) return "Shared";
+    return juce::Identifier("Voice" + juce::String(int(index + 1)));
+}
+
+juce::ValueTree AlignReferenceController::SaveSnapshot::encode(hostAlign::Writer* writer)
+{
+    if (!metadata.isValid()) return {};
+    for (size_t i = 0; i < lanes.size(); ++i) {
+        if (i != 0 && lanes[i].empty()) continue;
+        const auto type = savedLaneType(i);
+        auto lane = writer
+            ? ReferenceStore::encodeProjectLane(lanes[i], type, [&](const auto& audio) { return writer->add(audio).toStdString(); })
+            : ReferenceStore::encodeLane(lanes[i], type);
+        if (!lane.isValid()) {
+            if (writer) return {};
+            continue;
+        }
+        metadata.appendChild(lane, nullptr);
+    }
+    return metadata;
+}
+
+AlignReferenceController::SaveSnapshot AlignReferenceController::snapshotForSave()
+{
     std::lock_guard<std::mutex> lock(mutex);
     drainClock();
-    if (local.empty() && store.groupId().isEmpty() && activeLane == "local" && voiceReference == "local"
+    if (viewport == ReferenceViewport{} && local.empty() && store.groupId().isEmpty()
+        && activeLane == "local" && voiceReference == "local"
         && std::none_of(alignedVoices.begin(), alignedVoices.end(), [](bool enabled) { return enabled; })
         && std::all_of(voices.begin(), voices.end(), [](const auto& lane) { return lane.empty(); })) return {};
     juce::ValueTree state("AlignReference");
+    if (viewport.visibleBeats > 0.0) {
+        state.setProperty("firstBeat", viewport.firstBeat, nullptr);
+        state.setProperty("visibleBeats", viewport.visibleBeats, nullptr);
+    }
+    if (viewport.laneHeight > 0) state.setProperty("laneHeight", viewport.laneHeight, nullptr);
     state.setProperty("group", store.groupId(), nullptr);
     state.setProperty("shared", shared, nullptr);
     state.setProperty("voiceReference", juce::String(voiceReference), nullptr);
@@ -978,12 +1031,6 @@ juce::ValueTree AlignReferenceController::save()
         if (alignedVoices[i]) state.setProperty("voiceAligned" + juce::String(int(i + 1)), true, nullptr);
     state.setProperty("active", activeLane == "local" || activeLane == "shared" || extraVoice(activeLane)
         ? juce::String(activeLane) : shared ? "shared" : "local", nullptr);
-    for (size_t i = 0; i < voices.size(); ++i)
-        if (!voices[i].empty()) state.addChild(ReferenceStore::encodeLane(voices[i], juce::Identifier("Voice" + juce::String(int(i + 2)))), -1, nullptr);
-    state.addChild(ReferenceStore::encodeLane(local, "Local"), -1, nullptr);
-    refreshStore();
-    if (!sharedSnapshot.shared.empty())
-        state.addChild(ReferenceStore::encodeLane(sharedSnapshot.shared, "Shared"), -1, nullptr);
     for (const auto& point : tempo.observations())
     {
         juce::ValueTree entry("Tempo");
@@ -992,12 +1039,26 @@ juce::ValueTree AlignReferenceController::save()
         entry.setProperty("bpm", point.bpm, nullptr);
         state.addChild(entry, -1, nullptr);
     }
-    return state;
+    SaveSnapshot snapshot{std::move(state), {}};
+    snapshot.lanes.front() = local;
+    std::copy(voices.begin(), voices.end(), snapshot.lanes.begin() + 1);
+    snapshot.lanes.back() = sharedSnapshot.shared;
+    return snapshot;
 }
 
-void AlignReferenceController::restore(const juce::ValueTree& state)
+void AlignReferenceController::restore(const juce::ValueTree& state, SavedLanes* decoded)
 {
     std::lock_guard<std::mutex> lock(mutex);
+    viewport = {};
+    ++viewportRestoreRevision;
+    const auto visibleBeats = double(state.getProperty("visibleBeats", 0.0));
+    const auto firstBeat = double(state.getProperty("firstBeat", 0.0));
+    if (std::isfinite(visibleBeats) && visibleBeats >= 0.25 && std::isfinite(firstBeat) && firstBeat >= 0.0) {
+        viewport.visibleBeats = visibleBeats;
+        viewport.firstBeat = firstBeat;
+    }
+    const auto laneHeight = int(state.getProperty("laneHeight", 0));
+    if (laneHeight >= 47 && laneHeight <= 2200) viewport.laneHeight = laneHeight;
     history.clear();
     renders.clear();
     latestImport = {};
@@ -1008,16 +1069,22 @@ void AlignReferenceController::restore(const juce::ValueTree& state)
     voiceReference = state.getProperty("voiceReference", legacyReference).toString().toStdString();
     if (!voiceSlot(voiceReference)) voiceReference = "local";
     voices = {};
-    for (size_t i = 0; i < voices.size(); ++i)
-        ReferenceStore::decodeLane(state.getChildWithName(juce::Identifier("Voice" + juce::String(int(i + 2)))), voices[i]);
     local.clear();
     ++revision;
-    ReferenceStore::decodeLane(state.getChildWithName("Local"), local);
+    ReferenceLane fallback;
+    if (decoded) {
+        local = std::move(decoded->front());
+        std::move(decoded->begin() + 1, decoded->end() - 1, voices.begin());
+        fallback = std::move(decoded->back());
+    } else {
+        ReferenceStore::decodeLane(state.getChildWithName(savedLaneType(0)), local);
+        for (size_t i = 0; i < voices.size(); ++i)
+            ReferenceStore::decodeLane(state.getChildWithName(savedLaneType(i + 1)), voices[i]);
+        ReferenceStore::decodeLane(state.getChildWithName(savedLaneType(8)), fallback);
+    }
     const auto group = state.getProperty("group").toString();
     store.setGroup({});
     sharedSnapshot = {};
-    ReferenceLane fallback;
-    ReferenceStore::decodeLane(state.getChildWithName("Shared"), fallback);
     sharedSnapshot.shared = fallback;
     if (group.isNotEmpty() && store.setGroup(group))
     {

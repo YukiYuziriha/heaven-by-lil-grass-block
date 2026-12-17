@@ -13,6 +13,12 @@ struct ReferenceViewLane {
     juce::String alignmentMessage;
 };
 
+struct ReferenceViewport {
+    double firstBeat = 0.0, visibleBeats = 0.0;
+    int laneHeight = 0;
+    bool operator==(const ReferenceViewport&) const = default;
+};
+
 struct ReferenceViewSnapshot {
     bool shared = false;
     std::string group;
@@ -24,6 +30,8 @@ struct ReferenceViewSnapshot {
     bool canSetReference = false;
     std::string activeLane;
     std::uint64_t revision = 0;
+    ReferenceViewport viewport;
+    std::uint64_t viewportRestoreRevision = 0;
 };
 
 struct ReferenceViewCallbacks {
@@ -44,6 +52,7 @@ struct ReferenceViewCallbacks {
     std::function<bool(const std::string&, double, double, const std::string&, const std::string&)> draw;
     std::function<double()> readBeat;
     std::function<ReferenceViewSnapshot()> snapshot;
+    std::function<void(ReferenceViewport, std::uint64_t)> saveViewport;
     std::function<void(bool)> setShared;
     std::function<bool(const std::string&)> join;
     std::function<bool()> setReference;

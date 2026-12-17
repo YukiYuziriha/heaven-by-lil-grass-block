@@ -11,6 +11,7 @@
 #include "ProcessorRoutingState.h"
 #include "AlignSession.h"
 #include "AlignReferenceController.h"
+#include "HostStateLoader.h"
 #include <map>
 #include <mutex>
 #include <string_view>
@@ -438,6 +439,7 @@ inline constexpr std::array<const char*, 4> switchParameterIds{
 
 class Processor final : public juce::AudioProcessor,
                         public clap_juce_extensions::clap_juce_audio_processor_capabilities,
+                        public HostStateLoader,
                         private juce::AudioProcessorValueTreeState::Listener,
                         private juce::Timer {
 public:
@@ -478,6 +480,7 @@ public:
 
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*, int) override;
+    bool loadHostState(const void*, int) override;
     juce::String settingsText();
     bool pasteSettings(const juce::String&);
     void resetParameters();
@@ -596,8 +599,12 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout makeParameters();
     void parameterChanged(const juce::String&, float) override;
     void setParameterValue(const char* id, float value);
-    juce::ValueTree copyState(bool withAlignTake = true);
-    bool restoreState(const juce::XmlElement&, bool withAlignTake);
+    struct DecodedAlign {
+        AlignReferenceController::SavedLanes lanes;
+        std::vector<float> dub, guide;
+    };
+    juce::ValueTree copyState();
+    bool restoreState(const juce::XmlElement&, bool withAlignTake, DecodedAlign* = nullptr);
     void render(juce::AudioBuffer<float>&, juce::MidiBuffer&, bool hostBypass);
     void startAlignAudition(size_t slot, double firstBeat, double lastBeat);
     void stopAlignAudition() noexcept;

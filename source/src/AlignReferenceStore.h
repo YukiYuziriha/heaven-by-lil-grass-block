@@ -170,6 +170,18 @@ public:
         });
     }
 
+    template <class IdentifyAudio>
+    static juce::ValueTree encodeProjectLane(const ReferenceLane& lane, juce::Identifier type, IdentifyAudio identify) {
+        juce::ValueTree tree(type);
+        if (!encodeClips(tree, lane, [](const auto&, const auto&) { return true; }, identify)) return {};
+        return tree;
+    }
+
+    template <class LoadAudio>
+    static bool decodeProjectLane(const juce::ValueTree& tree, ReferenceLane& lane, LoadAudio load) {
+        return decodeClips(tree, lane, load);
+    }
+
 private:
     using Audio = std::shared_ptr<const std::vector<float>>;
     static constexpr int maxSamples = 120 * 384000;
@@ -196,9 +208,14 @@ private:
             && clip.samples && clip.samples->size() <= size_t(maxSamples))) && clip.sourceWarp.size() <= 20000 && clip.backingWarp.size() <= 20002;
     }
 
-    template <class StoreAudio>
+    struct IdentifyByContent {
+        std::string operator()(const Audio& audio) const { return assetKey(*audio); }
+    };
+
+    template <class StoreAudio, class IdentifyAudio = IdentifyByContent>
     static bool encodeClips(juce::ValueTree& tree, const ReferenceLane& lane, StoreAudio store,
-                            int depth = 0, std::unordered_set<std::string>* sharedWritten = nullptr) {
+                            IdentifyAudio identify = {}, int depth = 0,
+                            std::unordered_set<std::string>* sharedWritten = nullptr) {
         std::vector<const ReferenceClip*> clips;
         clips.reserve(lane.size());
         std::unordered_set<std::string> ids;
@@ -219,13 +236,15 @@ private:
             item.setProperty("id", juce::String(clip.id), nullptr);
             if (clip.samples) {
                 auto& key = keys[clip.samples.get()];
-                if (key.empty()) key = assetKey(*clip.samples);
+                if (key.empty()) key = identify(clip.samples);
+                if (key.empty()) return false;
                 if (written.insert(key).second && !store(key, *clip.samples)) return false;
                 item.setProperty("asset", juce::String(key), nullptr);
             }
             if (clip.rightSamples) {
                 auto& rightKey = keys[clip.rightSamples.get()];
-                if (rightKey.empty()) rightKey = assetKey(*clip.rightSamples);
+                if (rightKey.empty()) rightKey = identify(clip.rightSamples);
+                if (rightKey.empty()) return false;
                 if (written.insert(rightKey).second && !store(rightKey, *clip.rightSamples)) return false;
                 item.setProperty("rightAsset", juce::String(rightKey), nullptr);
             }
@@ -246,13 +265,13 @@ private:
                 juce::ValueTree version("Aligned");
                 version.setProperty("active", clip.useAligned, nullptr);
                 if (!clip.versionOverride) version.setProperty("inherits", true, nullptr);
-                if (!encodeClips(version, {*clip.aligned}, store, depth + 1, &written)) return false;
+                if (!encodeClips(version, {*clip.aligned}, store, identify, depth + 1, &written)) return false;
                 item.appendChild(version, nullptr);
             }
             if (!clip.events.empty()) {
                 if (depth != 0 || !clip.container) return false;
                 juce::ValueTree events("Events");
-                if (!encodeClips(events, clip.events, store, depth + 1, &written)) return false;
+                if (!encodeClips(events, clip.events, store, identify, depth + 1, &written)) return false;
                 item.appendChild(events, nullptr);
             }
             const auto writeWarp = [&](const auto& warp, const char* type) {
@@ -285,7 +304,7 @@ private:
             clip.sourceOffset = double(item["offset"]);
             clip.sourceDuration = double(item["duration"]);
             clip.sampleRate = unsigned(int(item["rate"]));
-            if (item.hasProperty("asset")) clip.samples = load(key);
+            if (item.hasProperty("asset") && !(clip.samples = load(key))) return false;
             if (item.hasProperty("rightAsset")) {
                 const auto rightKey = item["rightAsset"].toString();
                 if (!isAssetKey(rightKey) || !(clip.rightSamples = load(rightKey))) return false;

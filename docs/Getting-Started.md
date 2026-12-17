@@ -83,9 +83,13 @@ voice connections without resetting unrelated FX.
 
 Open the lower pane to edit a clip's events. Tool shortcuts are **1** Pointer, **2** Time, **3** Pencil, **4** Spray, **5** Knife and **6** Eraser. Drag a header to move, Ctrl-drag to copy, drag an edge to trim or Alt-drag an edge to stretch. Shift bypasses the grid. Ctrl-click clips on one lane and press **Ctrl+J** to join them with gaps preserved. Press **Ctrl+Z** to undo. Ctrl-wheel zooms horizontally, Alt-wheel pans and Shift-wheel changes lane height. While stopped, the timeline follows seeks when the host sends the new position.
 
+The main timeline fits three tracks vertically by default. Custom lane height, horizontal zoom and the manually chosen beat position are recalled when you reopen the plugin window or reload the project.
+
 In Routing, connect Lead, voice, mix or FX nodes to **Main Out**, **Out 2** or **Out 3**. The host sees **Stack Out**, **Out 2** and **Out 3**. In Bitwig, open the device's multi-out chain controls and select a chain in another track's audio input or in an Audio Receiver.
 
-HEAVEN 1.20.1 fixes CLAP project recall for plugin states larger than 1 MiB, including projects with embedded original and aligned audio.
+HEAVEN 1.20.3 speeds up CLAP state loading when a project contains long original and aligned recordings. It also speeds up re-enabling a track when the host reloads its plugin state.
+
+HEAVEN 1.20.4 speeds up saving projects with Align recordings. It embeds the original and aligned audio as full-precision samples in the host project, which can increase project size. HEAVEN 1.20.4 opens older projects. A project saved with Align audio in 1.20.4 requires HEAVEN 1.20.4 or later to restore that instance. Each instance's saved state is limited to about 2 GiB.
 
 ## Add effects and routing
 

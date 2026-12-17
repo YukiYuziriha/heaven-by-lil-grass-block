@@ -77,7 +77,7 @@ public:
         };
         zoomOut.onClick = [this] { zoom(1.5, 0.5); };
         zoomIn.onClick = [this] { zoom(1.0 / 1.5, 0.5); };
-        fit.onClick = [this] { fitTimeline(); };
+        fit.onClick = [this] { fitTimeline(); saveHorizontalViewport(); };
         alignClipButton.onClick = [this] {
             const auto* clip = selectedClip();
             if (!clip || !selection || !actions.alignClip) return;
@@ -119,7 +119,6 @@ public:
         };
         split.setTooltip("Split a clip at the start of the selected range");
         refresh();
-        fitTimeline();
     }
 
     // Only the clock needs frame-rate polling. Avoid copying lanes and event
@@ -159,6 +158,17 @@ public:
         if (!detailLane.empty() && (state.lanes.empty() || !isDetail(state.lanes.back().id))) {
             detailLane.clear();
             detailClip.clear();
+        }
+        if (viewportRestoreRevision != state.viewportRestoreRevision) {
+            viewportRestoreRevision = state.viewportRestoreRevision;
+            savedViewport = state.viewport;
+            if (savedViewport.visibleBeats > 0.0) {
+                firstBeat = savedViewport.firstBeat;
+                visibleBeats = savedViewport.visibleBeats;
+            } else {
+                fitTimeline();
+            }
+            laneHeight = savedViewport.laneHeight > 0 ? savedViewport.laneHeight : defaultLaneHeight();
         }
         if (changed) {
             stopAudition();
@@ -229,6 +239,7 @@ public:
         place(fit, navigation, 33);
         statusBounds = bottom;
         gridBounds = body.reduced(0, 5);
+        if (savedViewport.laneHeight == 0) laneHeight = defaultLaneHeight();
     }
 
     void paint(juce::Graphics& g) override {
@@ -518,8 +529,15 @@ public:
         } else if (e.mods.isAltDown() || wheel.deltaX != 0.0f) {
             const double delta = wheel.deltaX != 0.0f ? wheel.deltaX : wheel.deltaY;
             firstBeat = std::max(0.0, firstBeat - delta * visibleBeats);
+            saveHorizontalViewport();
         } else if (!inDetail && e.mods.isShiftDown()) {
-            laneHeight = std::clamp(juce::roundToInt(laneHeight * std::pow(2.0, double(wheel.deltaY))), 47, 150);
+            const auto upperLimit = std::max({150, defaultLaneHeight(), laneHeight});
+            const auto height = std::clamp(juce::roundToInt(laneHeight * std::pow(2.0, double(wheel.deltaY))), 47, upperLimit);
+            if (height != laneHeight) {
+                laneHeight = height;
+                savedViewport.laneHeight = height;
+                saveViewport();
+            }
             refresh();
         } else if (!inDetail && wheel.deltaY != 0.0f) {
             const int shown = std::max(1, (arrangerBottom() - gridBounds.getY() - rulerHeight) / laneHeight);
@@ -572,6 +590,20 @@ private:
 
     static constexpr int laneHeaderWidth = 138, rulerHeight = 19, clipHeaderHeight = 18;
     int laneHeight = 47;
+
+    int defaultLaneHeight() const { return std::max(47, (gridBounds.getHeight() - rulerHeight) / 3); }
+
+    void saveViewport() {
+        if (actions.saveViewport && viewportRestoreRevision)
+            actions.saveViewport(savedViewport, *viewportRestoreRevision);
+    }
+
+    void saveHorizontalViewport() {
+        if (editingDetailViewport()) return;
+        savedViewport.firstBeat = firstBeat;
+        savedViewport.visibleBeats = visibleBeats;
+        saveViewport();
+    }
 
     auto toolButtons() -> std::array<AlignToolButton*, 6> {
         return {&pointerTool, &timeTool, &pencilTool, &sprayTool, &knifeTool, &eraserTool};
@@ -915,6 +947,7 @@ private:
             self->setSelection(std::nullopt);
             self->refresh();
             self->fitTimeline();
+            self->saveHorizontalViewport();
         }), true);
     }
 
@@ -1037,6 +1070,7 @@ private:
         const double old = visibleBeats;
         visibleBeats = std::clamp(old * factor, 0.25, 65536.0);
         firstBeat = std::max(0.0, firstBeat + (old - visibleBeats) * at);
+        saveHorizontalViewport();
         repaint();
     }
 
@@ -1353,6 +1387,8 @@ private:
 
     ReferenceViewCallbacks actions;
     ReferenceViewSnapshot state;
+    ReferenceViewport savedViewport;
+    std::optional<std::uint64_t> viewportRestoreRevision;
     std::optional<Selection> selection, arrangerSelection;
     std::optional<Gesture> gesture;
     std::unordered_map<const std::vector<float>*, WaveCache> waves;

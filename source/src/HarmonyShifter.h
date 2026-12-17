@@ -7,6 +7,10 @@
 #include <vector>
 #include <stdexcept>
 
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 namespace vocalstack {
 
 // Fixed-latency, phase-continuous STFT harmony shifter. Unlike the subtle
@@ -56,6 +60,7 @@ public:
         for (auto* v : {&input, &overlap, &delay, &previousPhase, &phase}) std::fill(v->begin(), v->end(), 0.0f);
         std::fill(lowDelay.begin(), lowDelay.end(), 0.0f);
         oscillators = {};
+        activeOscillatorCount = 0;
         next = outputNext = delayNext = lowNext = sinceFrame = 0;
         pitchRatio = formantRatio = 1;
     }
@@ -74,7 +79,8 @@ public:
         if (++next == size) next = 0;
         if (++sinceFrame == hop) { frame(); sinceFrame = 0; }
         float low = 0;
-        for (auto& oscillator : oscillators) {
+        for (int i = 0; i < activeOscillatorCount; ++i) {
+            auto& oscillator = oscillators[activeOscillators[i]];
             oscillator.amplitude += (oscillator.target - oscillator.amplitude) * (2.0f / hop);
             if (oscillator.amplitude < 1e-9f && oscillator.target == 0) continue;
             oscillator.phase += oscillator.frequency;
@@ -100,6 +106,34 @@ private:
         // Cache the original float recurrence, not a different FFT approximation.
         const auto& rotations = fftRotations[size_t(inverse)];
         for (int length = 2; length <= size; length *= 2) {
+#if defined(_M_X64) || defined(__SSE2__)
+            if (length >= 4) {
+                // Evaluate two adjacent butterflies, keeping the scalar
+                // complex multiply's subtraction for real and addition for imaginary.
+                auto* samples = reinterpret_cast<float*>(x.data());
+                const auto* twiddle = reinterpret_cast<const float*>(rotations.data() + length / 2 - 1);
+                const auto realMask = _mm_castsi128_ps(_mm_set_epi32(0, -1, 0, -1));
+                for (int start = 0; start < size; start += length) {
+                    auto* left = samples + 2 * start;
+                    auto* right = left + length;
+                    for (int j = 0; j < length; j += 4) {
+                        const auto a = _mm_loadu_ps(left + j);
+                        const auto b = _mm_loadu_ps(right + j);
+                        const auto w = _mm_loadu_ps(twiddle + j);
+                        const auto br = _mm_shuffle_ps(b, b, _MM_SHUFFLE(2, 2, 0, 0));
+                        const auto bi = _mm_shuffle_ps(b, b, _MM_SHUFFLE(3, 3, 1, 1));
+                        const auto swapped = _mm_shuffle_ps(w, w, _MM_SHUFFLE(2, 3, 0, 1));
+                        const auto first = _mm_mul_ps(br, w);
+                        const auto second = _mm_mul_ps(bi, swapped);
+                        const auto product = _mm_or_ps(_mm_and_ps(realMask, _mm_sub_ps(first, second)),
+                                                       _mm_andnot_ps(realMask, _mm_add_ps(first, second)));
+                        _mm_storeu_ps(left + j, _mm_add_ps(a, product));
+                        _mm_storeu_ps(right + j, _mm_sub_ps(a, product));
+                    }
+                }
+                continue;
+            }
+#endif
             for (int start = 0; start < size; start += length) {
                 for (int j = 0; j < length / 2; ++j) {
                     const auto a = x[start + j];
@@ -116,7 +150,8 @@ private:
         return envelope[i] + (envelope[i + 1] - envelope[i]) * (bin - i);
     }
     void frame() noexcept {
-        for (int i = 0; i < size; ++i) spectrum[i] = input[(next + i) % size] * window[i];
+        const int wrapMask = size - 1; // prepare() doubles the FFT size from 128.
+        for (int i = 0; i < size; ++i) spectrum[i] = input[(next + i) & wrapMask] * window[i];
         fft(spectrum, false);
         const int bins = size / 2;
         for (int k = 0; k <= bins; ++k) {
@@ -169,23 +204,33 @@ private:
                 mappedFrequency[low + i] += amplitude * frequency[k] * pitchRatio;
             }
         }
-        std::fill(output.begin(), output.end(), std::complex<float>{});
+        // Keep decaying oscillators in synthesis order, even below the audible
+        // threshold. The sample loop still owns the original smoothing and phase gate.
+        activeOscillatorCount = 0;
+        for (int k = 0; k < int(oscillators.size()); ++k) {
+            const auto& oscillator = oscillators[k];
+            if (oscillator.target != 0 || oscillator.amplitude != 0)
+                activeOscillators[activeOscillatorCount++] = k;
+        }
+        output[0] = output[bins] = {};
         for (int k = 1; k < bins; ++k) {
             const float m = mappedMagnitude[k];
             const float f = m > 1e-12f ? mappedFrequency[k] / m : tau * k / size;
             phase[k] = std::remainder(phase[k] + f * hop, tau);
-            output[k] = std::polar(m, phase[k]);
+            output[k] = m == 0 ? std::complex<float>{} : std::polar(m, phase[k]);
             output[size - k] = std::conj(output[k]);
         }
         fft(output, true);
         const float normalization = 8.0f * hop / (3.0f * size);
         for (int i = 0; i < size; ++i)
-            overlap[(outputNext + i) % size] += output[i].real() * window[i] * normalization;
+            overlap[(outputNext + i) & wrapMask] += output[i].real() * window[i] * normalization;
     }
     int size = 0, hop = 0, extraDelay = 0, envelopeRadius = 0;
     int next = 0, outputNext = 0, delayNext = 0, lowNext = 0, sinceFrame = 0;
     struct Oscillator { float phase = 0, frequency = 0, amplitude = 0, target = 0; };
     std::array<Oscillator, 64> oscillators{};
+    std::array<int, 64> activeOscillators{};
+    int activeOscillatorCount = 0;
     float pitchRatio = 1, formantRatio = 1;
     std::vector<float> input, overlap, delay, lowDelay, window, previousPhase, phase;
     std::vector<float> magnitude, frequency, envelope, mappedMagnitude, mappedFrequency;

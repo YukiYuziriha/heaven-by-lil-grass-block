@@ -140,27 +140,38 @@ public:
         return {recording->timing, recording->rate,
                 std::shared_ptr<const std::vector<float>>(recording, &recording->dub)};
     }
-    // Project state: the capture (dub + guide, raw float) so the take re-aligns identically on reload.
-    bool exportCapture(std::vector<float>& dub, std::vector<float>& guide, int64_t& start, unsigned& rate,
-                       CaptureTiming* timing = nullptr) const
+    struct Recording
+    {
+        std::vector<float> dub, guide;
+        int64_t start;
+        unsigned rate;
+        CaptureTiming timing;
+    };
+
+    // Completed recordings are immutable. A capture still awaiting its worker
+    // owns reusable buffers and needs a one-time copy under the control lock.
+    std::shared_ptr<const Recording> captureForSave() const
     {
         std::lock_guard<std::mutex> lock(control);
         const State s = state();
-        if (s == State::captured && newCapture)
-        {
-            dub.assign(capDub.begin(), capDub.begin() + (std::ptrdiff_t) capLen);
-            guide.assign(capGuide.begin(), capGuide.begin() + (std::ptrdiff_t) capLen);
-            start = startPos;
-            rate = capRate;
-            if (timing) *timing = capturedTiming();
-            return true;
+        if (s == State::captured && newCapture) {
+            const auto length = static_cast<std::ptrdiff_t>(capLen);
+            return std::make_shared<Recording>(Recording{{capDub.begin(), capDub.begin() + length},
+                {capGuide.begin(), capGuide.begin() + length}, startPos, capRate, capturedTiming()});
         }
-        if (!recording) return false;
-        dub = recording->dub;
-        guide = recording->guide;
-        start = recording->start;
-        rate = recording->rate;
-        if (timing) *timing = recording->timing;
+        return recording;
+    }
+
+    bool exportCapture(std::vector<float>& dub, std::vector<float>& guide, int64_t& start, unsigned& rate,
+                       CaptureTiming* timing = nullptr) const
+    {
+        const auto snapshot = captureForSave();
+        if (!snapshot) return false;
+        dub = snapshot->dub;
+        guide = snapshot->guide;
+        start = snapshot->start;
+        rate = snapshot->rate;
+        if (timing) *timing = snapshot->timing;
         return true;
     }
     void restoreProject(const Settings& settings, std::vector<float> dub, std::vector<float> guide,
@@ -252,14 +263,6 @@ public:
     }
 
 private:
-    struct Recording
-    {
-        std::vector<float> dub, guide;
-        int64_t start;
-        unsigned rate;
-        CaptureTiming timing;
-    };
-
     // The sequentially consistent flags order reader entry against pause/publication.
     struct AudioRead
     {
