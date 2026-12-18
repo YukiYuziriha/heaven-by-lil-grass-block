@@ -23,7 +23,7 @@ enum class HarmonicsParameter : size_t {
     band1On, band1Frequency, band1Bandwidth, band1Gain,
     band2On, band2Frequency, band2Bandwidth, band2Gain,
     band3On, band3Frequency, band3Bandwidth, band3Gain,
-    band4On, band4Frequency, band4Bandwidth, band4Gain, pitchTracking, soloH1, soloH2, soloH3, soloH4, soloH5
+    band4On, band4Frequency, band4Bandwidth, band4Gain, pitchTracking, soloH1, soloH2, soloH3, soloH4, soloH5, pitchLow, pitchHigh
 };
 inline constexpr std::array harmonicsParameters{
     HarmonicsParameterDescriptor{"H1", "Dry", "dB", -96, 12, 0, false},
@@ -56,11 +56,15 @@ inline constexpr std::array harmonicsParameters{
     HarmonicsParameterDescriptor{"SoloH2", "Solo H2", "", 0, 1, 0, true},
     HarmonicsParameterDescriptor{"SoloH3", "Solo H3", "", 0, 1, 0, true},
     HarmonicsParameterDescriptor{"SoloH4", "Solo H4", "", 0, 1, 0, true},
-    HarmonicsParameterDescriptor{"SoloH5", "Solo H5", "", 0, 1, 0, true}
+    HarmonicsParameterDescriptor{"SoloH5", "Solo H5", "", 0, 1, 0, true},
+    HarmonicsParameterDescriptor{"PitchLow", "Pitch Low", "Hz", 50, 1200, 50, false},
+    HarmonicsParameterDescriptor{"PitchHigh", "Pitch High", "Hz", 50, 1200, 1200, false}
 };
+inline constexpr size_t legacyHarmonicsParameterCount = size_t(HarmonicsParameter::pitchLow);
 inline constexpr size_t harmonicsParameterCount = harmonicsParameters.size();
 struct HarmonicsSettings {
     std::array<float, harmonicsParameterCount> values{};
+    float trackedPitchHz = 0; // Transient detector result, never serialized.
     constexpr HarmonicsSettings() {
         for (size_t i = 0; i < values.size(); ++i) values[i] = harmonicsParameters[i].defaultValue;
     }
@@ -107,18 +111,44 @@ public:
             lane.downFirst = {}; lane.downSecond = {};
             lane.linearDownFirst = {}; lane.linearDownSecond = {};
             lane.dcInput = {}; lane.dcOutput = {};
+            lane.orderStates = {};
             if (phaseMatch) lane.matchAnalyzer.reset();
             std::fill(lane.dryDelay.begin(), lane.dryDelay.end(), 0.f);
             lane.dryWrite = 0;
         }
         initialized = false;
+        monitoredOrders = {}; monitoring = false;
         tick = 0;
     }
-    void process(float& left, float& right, const HarmonicsSettings& settings) noexcept {
+    using OrderSamples = std::array<std::array<float, 2>, 4>;
+    const OrderSamples& orderSamples() const noexcept { return monitoredOrders; }
+    float band1CutoffHz() const noexcept { return float(edges[0][1]); }
+    static double bandResponseMagnitude(double frequency, double center, double bandwidth, size_t bandIndex, bool pitchTracking, double sampleRate, bool phaseMatch) noexcept {
+        center = std::clamp(center, 20., .499 * sampleRate);
+        const double high = std::min(.5 * sampleRate, center * std::exp2(bandwidth / 2));
+        const double lower = center * std::exp2(-bandwidth / 2);
+        const double low = bandIndex == 0 && (lower <= 20. || pitchTracking) ? 0. : std::max(20., lower);
+        if (phaseMatch || (low == 0 && high >= sampleRate * .5))
+            return harmonicsBandMagnitude(frequency, low, high, center, sampleRate);
+        Band band;
+        band.coefficients(sampleRate * 4, low, high, center, sampleRate);
+        const auto z = std::polar(1., -2 * pi * frequency / (sampleRate * 4));
+        double magnitude = 1;
+        const auto stageMagnitude = [z](const Filter& f) {
+            return std::abs((f.b0 + f.b1 * z + f.b2 * z * z) / (1. + f.a1 * z + f.a2 * z * z));
+        };
+        if (low == 0) for (const auto& stage : band.lp) magnitude *= stageMagnitude(stage);
+        else for (const auto& stage : band.bp) magnitude *= stageMagnitude(stage);
+        return magnitude;
+    }
+    void process(float& left, float& right, const HarmonicsSettings& settings, bool monitor = false) noexcept {
+        if (!monitor && monitoring) monitoredOrders = {};
+        if (monitor && !monitoring) for (auto& lane : lanes) lane.orderStates = {};
+        monitoring = monitor;
         if (tick == 0) {
             for (size_t i = 0; i < target.size(); ++i) target[i] = harmonicsBound(i, settings.values[i]);
             const size_t soloStart = size_t(HarmonicsParameter::soloH1);
-            const bool anySolo = std::any_of(target.begin() + soloStart, target.end(), [](double value) { return value >= .5; });
+            const bool anySolo = std::any_of(target.begin() + soloStart, target.begin() + soloStart + 5, [](double value) { return value >= .5; });
             for (size_t i = 0; i < 5; ++i) {
                 const bool audible = !anySolo || target[soloStart + i] >= .5;
                 target[i] = !audible || target[i] <= -96 ? 0 : dbGain(target[i]);
@@ -149,8 +179,8 @@ public:
             smoothed[i] += controlStep * (target[i] - smoothed[i]);
             if (std::abs(target[i] - smoothed[i]) < 1e-8) smoothed[i] = target[i];
         }
-        left = processLane(lanes[0], left, -1.);
-        right = processLane(lanes[1], right, 1.);
+        left = processLane(lanes[0], left, -1., 0);
+        right = processLane(lanes[1], right, 1., 1);
     }
 private:
     static constexpr double pi = 3.141592653589793238462643;
@@ -300,7 +330,14 @@ private:
         bool running = false;
         std::array<HarmonicsLinearHalfBand, 2> linearUpFirst{}, linearUpSecond{};
     };
+    struct OrderState {
+        HalfBandResampler downFirst, downSecond;
+        HarmonicsLinearHalfBand linearDownFirst, linearDownSecond;
+        std::array<double, 2> dcInput{}, dcOutput{};
+    };
+    using GeneratedOrders = std::array<std::array<double, 4>, 4>;
     struct Lane {
+        std::array<OrderState, 4> orderStates{};
         std::array<AnalyticBand, 4> bands{};
         HalfBandResampler downFirst, downSecond;
         HarmonicsLinearHalfBand linearDownFirst, linearDownSecond;
@@ -309,7 +346,7 @@ private:
         size_t dryWrite = 0;
         std::array<double, 2> dcInput{}, dcOutput{};
     };
-    double generate(double inPhase, double quadPhase, double side) const noexcept {
+    double generate(double inPhase, double quadPhase, double side, GeneratedOrders& orders, size_t sample) const noexcept {
         const double magnitude = std::hypot(inPhase, quadPhase);
         if (magnitude < 1e-12) return 0.;
         const double drive = std::exp(smoothed[5] * smoothed[6]);
@@ -325,21 +362,23 @@ private:
             const double direction = (i == 1 || i == 4) ? 1. : -1.;
             const double p = side * direction * smoothed[7];
             const double pan = std::sqrt(p <= 0 ? 1 + p : 1 + std::sqrt(std::max(0., 1 - (1 - p) * (1 - p))));
-            sum += std::min(1., magnitude * level) * nextImag * smoothed[i] * pan;
+            const double contribution = std::min(1., magnitude * level) * nextImag * smoothed[i] * pan;
+            sum += contribution;
+            if (monitoring) orders[i - 1][sample] += contribution;
             powerReal = nextReal; powerImag = nextImag; level *= driven;
         }
         return sum;
     }
     template<class Resampler>
     void accumulate(std::array<Resampler, 2>& upFirst, std::array<Resampler, 2>& upSecond,
-                    double real, double imaginary, double side, std::array<double, 4>& generated) noexcept {
+                    double real, double imaginary, double side, std::array<double, 4>& generated, GeneratedOrders& orders) noexcept {
         const auto first = upFirst[0].up(real);
         const auto second = upFirst[1].up(imaginary);
         for (size_t phase = 0; phase < 2; ++phase) {
             const auto inPhase = upSecond[0].up(first[phase]);
             const auto quadPhase = upSecond[1].up(second[phase]);
             for (size_t fine = 0; fine < 2; ++fine)
-                generated[phase * 2 + fine] += generate(inPhase[fine], quadPhase[fine], side);
+                generated[phase * 2 + fine] += generate(inPhase[fine], quadPhase[fine], side, orders, phase * 2 + fine);
         }
     }
     template<class Resampler>
@@ -349,9 +388,10 @@ private:
             middle[phase] = downSecond.down({generated[phase * 2], generated[phase * 2 + 1]});
         return downFirst.down(middle);
     }
-    float processLane(Lane& lane, double input, double side) noexcept {
+    float processLane(Lane& lane, double input, double side, size_t channel) noexcept {
         if (!std::isfinite(input)) input = 0;
         std::array<double, 4> generated{};
+        GeneratedOrders orders{};
         const double dry = lane.dryDelay[lane.dryWrite];
         lane.dryDelay[lane.dryWrite] = float(input);
         lane.dryWrite = (lane.dryWrite + 1) % lane.dryDelay.size();
@@ -372,7 +412,7 @@ private:
                 }
                 state.running = true;
                 accumulate(state.linearUpFirst, state.linearUpSecond, -gain * analysis[band].imag(),
-                    gain * analysis[band].real(), side, generated);
+                    gain * analysis[band].real(), side, generated, orders);
             }
             sum = decimate(lane.linearDownFirst, lane.linearDownSecond, generated);
         } else {
@@ -393,7 +433,7 @@ private:
                     const auto fine = state.upSecond.up(first[phase]);
                     for (size_t sample = 0; sample < 2; ++sample) {
                         const auto z = state.quadrature.process(gain * state.filter.process(fine[sample]));
-                        generated[phase * 2 + sample] += generate(-z[0], z[1], side);
+                        generated[phase * 2 + sample] += generate(-z[0], z[1], side, orders, phase * 2 + sample);
                     }
                 }
             }
@@ -404,6 +444,19 @@ private:
             lane.dcInput[i] = sum; lane.dcOutput[i] = std::abs(dcRemoved) < 1e-25 ? 0 : dcRemoved;
             sum = dcRemoved;
         }
+        if (monitoring) {
+            for (size_t order = 0; order < orders.size(); ++order) {
+                auto& state = lane.orderStates[order];
+                double value = phaseMatch ? decimate(state.linearDownFirst, state.linearDownSecond, orders[order])
+                    : decimate(state.downFirst, state.downSecond, orders[order]);
+                for (size_t i = 0; i < state.dcInput.size(); ++i) {
+                    const double removed = .5 * (1 + dcPole) * (value - state.dcInput[i]) + dcPole * state.dcOutput[i];
+                    state.dcInput[i] = value; state.dcOutput[i] = std::abs(removed) < 1e-25 ? 0 : removed;
+                    value = removed;
+                }
+                monitoredOrders[order][channel] = float(smoothed[8] * value);
+            }
+        }
         return float(smoothed[0] * dry + smoothed[8] * sum);
     }
     double rate = 48000, controlStep = .001, dcPole = .999;
@@ -412,6 +465,8 @@ private:
     bool initialized = false, phaseMatch = false;
     HarmonicsMatchAnalyzer::Edges edges{};
     unsigned tick = 0;
+    OrderSamples monitoredOrders{};
+    bool monitoring = false;
 };
 
 } // namespace vocalstack

@@ -1,5 +1,6 @@
 #pragma once
 #include "Harmonics.h"
+#include "HarmonicsGraph.h"
 #include "ParameterKnob.h"
 #include "ModulationUI.h"
 #include "DoublerPanel.h"
@@ -7,7 +8,7 @@
 namespace vocalstack {
 class HarmonicsPanel final : public juce::Component, private juce::Timer {
 public:
-    HarmonicsPanel(Processor& processor, size_t fxSlot) : owner(processor), slot(fxSlot) {
+    HarmonicsPanel(Processor& processor, size_t fxSlot) : owner(processor), slot(fxSlot), graph(processor, fxSlot) {
         setComponentID("harmonicsPanel");
         mix = std::make_unique<ParameterKnob>(owner, fxParameterId(slot, "Mix"), "Mix", "%");
         mix->setLinear(true);
@@ -44,7 +45,7 @@ public:
                 content.addAndMakeVisible(button);
                 auto& link = tracking ? pitchTrackingLink : solo ? soloLinks[index] : bandLinks[index];
                 link = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(owner.parameters, id, button);
-                if (tracking) button.setTooltip("Track the detected input pitch with Band 1 in low-pass mode");
+                if (tracking) button.setTooltip("Track the input fundamental inside the selected pitch-search range with Band 1 in low-pass mode");
                 else if (solo) button.setTooltip(juce::String(d.name) + " inside the effect. Multiple solos can be active.");
                 else if (index == 0) button.setTooltip("Band 1 becomes low-pass at the lower frequency limit or when Pitch Track is on; otherwise band-pass.");
                 continue;
@@ -76,6 +77,7 @@ public:
             content.addAndMakeVisible(*knob);
             knobs[field] = std::move(knob);
         }
+        content.addAndMakeVisible(graph);
         harmonicLabel.setText("Harmonic levels", juce::dontSendNotification);
         shapeLabel.setText("Harmonic shaping", juce::dontSendNotification);
         for (auto* label : {&harmonicLabel, &shapeLabel}) {
@@ -96,6 +98,11 @@ public:
         neon = value;
         mix->setNeon(value);
         for (auto& knob : knobs) if (knob) knob->setNeon(value);
+        for (size_t h = 2; h <= 5; ++h) {
+            knobs[h - 1]->slider.setColour(juce::Slider::trackColourId, harmonicOrderColour(h));
+            knobs[h - 1]->slider.setColour(juce::Slider::thumbColourId, harmonicOrderColour(h));
+        }
+        graph.setNeon(value);
         const auto p = themePalette(*this, neon);
         for (auto& button : bandButtons) modulationui::styleButton(button, p);
         for (auto& button : soloButtons) modulationui::styleButton(button, p);
@@ -146,7 +153,7 @@ public:
         content.setSize(width, layoutContent(width, true));
     }
 private:
-    void timerCallback() override { if (isShowing()) updateMatch(); }
+    void timerCallback() override { if (isShowing()) { updateMatch(); graph.repaint(); } }
     void updateMatch() {
         const bool requested = owner.harmonicsMatch(slot);
         match.setToggleState(requested, juce::dontSendNotification);
@@ -184,6 +191,9 @@ private:
             }
             y += rows * rowHeight + fxui::gap;
         };
+        const int graphHeight = juce::jlimit(185, 265, width * 2 / 3);
+        if (place) graph.setBounds(0, y, width, graphHeight);
+        y += graphHeight + fxui::gap;
         header(harmonicLabel); row(0, 5, true);
         header(shapeLabel); row(5, 4);
         for (size_t band = 0; band < bandButtons.size(); ++band) {
@@ -196,6 +206,7 @@ private:
                 y += headerHeight;
             } else header(bandButtons[band]);
             row(size_t(HarmonicsParameter::band1Frequency) + 4 * band, 3);
+            if (band == 0) row(size_t(HarmonicsParameter::pitchLow), 2);
         }
         return y;
     }
@@ -208,6 +219,7 @@ private:
     juce::String matchError;
     juce::Component content;
     PassiveViewport viewport;
+    HarmonicsGraph graph;
     std::unique_ptr<ParameterKnob> mix;
     juce::Label harmonicLabel, shapeLabel;
     std::array<std::unique_ptr<ParameterKnob>, harmonicsParameterCount> knobs;

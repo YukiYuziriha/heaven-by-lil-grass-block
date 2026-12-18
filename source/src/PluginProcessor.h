@@ -349,7 +349,9 @@ inline const char* voiceRealModeParameterId(size_t slot) noexcept {
 }
 inline constexpr size_t harmonicsParameterStart = realVoiceParameterStart + 8 * realVoiceParameterStride;
 inline constexpr size_t harmonicsParameterIndex(size_t slot, size_t field) noexcept {
-    return harmonicsParameterStart + (slot - 1) * harmonicsParameterCount + field;
+    return field < legacyHarmonicsParameterCount
+        ? harmonicsParameterStart + (slot - 1) * legacyHarmonicsParameterCount + field
+        : harmonicsParameterStart + 15 * legacyHarmonicsParameterCount + (slot - 1) * 2 + field - legacyHarmonicsParameterCount;
 }
 inline const auto harmonicsParameterIdStorage = [] {
     std::array<std::string, 15 * harmonicsParameterCount> ids;

@@ -262,8 +262,11 @@ void checkHostControls(const clap_plugin_factory_t& factory) {
         }
         if (i >= 4339) {
             const auto offset = i - 4339;
-            const auto slot = 1 + offset / vocalstack::harmonicsParameterCount;
-            const auto field = offset % vocalstack::harmonicsParameterCount;
+            const auto legacyCount = vocalstack::legacyHarmonicsParameterCount;
+            const bool legacy = offset < 15 * legacyCount;
+            const auto rangeOffset = legacy ? 0 : offset - 15 * legacyCount;
+            const auto slot = 1 + (legacy ? offset / legacyCount : rangeOffset / 2);
+            const auto field = legacy ? offset % legacyCount : legacyCount + rangeOffset % 2;
             const auto& descriptor = vocalstack::harmonicsParameters[field];
             const auto expected = "FX " + std::to_string(slot) + " Harmonics " + descriptor.id;
             expect(expected == info.name && bool(info.flags & CLAP_PARAM_IS_STEPPED) == descriptor.discrete,

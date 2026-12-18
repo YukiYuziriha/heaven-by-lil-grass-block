@@ -153,7 +153,7 @@ inline bool monitorIntersectsAncestors(const juce::Component& component) {
 // published sequence once; weak ownership expires with the last spectrum view.
 struct SharedFxSpectrum {
     FxSpectrum input, output;
-    std::array<FxSpectrum, 3> bands;
+    std::array<FxSpectrum, 4> bands;
     int bandCount = 0;
     uint64_t sequence = 0, epoch = 0, analyses = 0;
     uint32_t nodeId = 0;
@@ -291,7 +291,7 @@ private:
         lastTickMs = now; repaint();
     }
     FxSpectrum input, output;
-    std::array<FxSpectrum, 3> bands;
+    std::array<FxSpectrum, 4> bands;
     std::shared_ptr<SharedFxSpectrum> sharedSpectrum;
     bool retained = false, analyzeSpectrum;
     double lastFrameMs = 0, lastTickMs = 0;

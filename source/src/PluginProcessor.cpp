@@ -441,17 +441,20 @@ State::ParameterLayout Processor::makeParameters() {
             juce::ParameterID{voiceRealModeParameterId(slot), 7}, name + " Source",
             juce::StringArray{"Fake", "Real"}, 0));
     }
-    for (size_t slot = 1; slot < 16; ++slot)
-        for (size_t field = 0; field < harmonicsParameterCount; ++field) {
+    for (size_t block = 0; block < 2; ++block)
+      for (size_t slot = 1; slot < 16; ++slot)
+        for (size_t field = block == 0 ? 0 : legacyHarmonicsParameterCount;
+             field < (block == 0 ? legacyHarmonicsParameterCount : harmonicsParameterCount); ++field) {
             const auto& d = harmonicsParameters[field];
             const auto id = harmonicsParameterId(slot, field);
             const auto name = "FX " + juce::String(int(slot)) + " Harmonics " + d.id;
+            const int version = field < legacyHarmonicsParameterCount ? 8 : 9;
             if (d.discrete) layout.add(std::make_unique<juce::AudioParameterBool>(
-                juce::ParameterID{id, 8}, name, d.defaultValue >= .5f));
+                juce::ParameterID{id, version}, name, d.defaultValue >= .5f));
             else {
                 juce::NormalisableRange<float> range(d.min, d.max);
                 if (d.min > 0 && d.max / d.min >= 20) range.setSkewForCentre(std::sqrt(d.min * d.max));
-                layout.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id, 8}, name,
+                layout.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id, version}, name,
                     range, d.defaultValue, juce::AudioParameterFloatAttributes{}.withLabel(d.unit)));
             }
         }
@@ -867,7 +870,7 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
     const auto blockBaseSettings = settings();
     std::array<NodeType, 16> motionTypes{};
     std::array<bool, 16> motionSlots{};
-    bool motionActive = false, detectPitch = false;
+    bool motionActive = false, detectPitch = false, restrictedPitch = false;
     for (size_t slot = 1; slot < motionSlots.size(); ++slot) {
         filterMotionMailbox[slot].read(audioFilterMotion[slot], filterMotionRevisions[slot]);
         const auto type = motionTypes[slot] = filterMotionTypes[slot].load(std::memory_order_relaxed);
@@ -875,6 +878,8 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
             motionSlots[slot] = blockBaseSettings.fxSettings[slot].harmonics[HarmonicsParameter::pitchTracking] >= .5f;
             motionActive |= motionSlots[slot];
             detectPitch |= motionSlots[slot];
+            const auto& h = blockBaseSettings.fxSettings[slot].harmonics;
+            restrictedPitch |= motionSlots[slot] && (h[HarmonicsParameter::pitchLow] > 50 || h[HarmonicsParameter::pitchHigh] < 1200);
             continue;
         }
         const bool eq = type == NodeType::equalizer || type == NodeType::spatialEq;
@@ -942,8 +947,12 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
                 if (!motionSlots[slot]) continue;
                 auto& fx = effective.fxSettings[slot];
                 if (motionTypes[slot] == NodeType::harmonics) {
-                    if (const auto pitch = filterMotionInput.detectedMidiPitch())
-                        fx.harmonics.values[size_t(HarmonicsParameter::band1Frequency)] = std::max(50.f, 440.f * std::exp2((*pitch - 69.f) / 12.f));
+                    const auto low = fx.harmonics[HarmonicsParameter::pitchLow];
+                    const auto high = fx.harmonics[HarmonicsParameter::pitchHigh];
+                    if (const auto hz = filterMotionInput.detectedPitchHz(low, high)) {
+                        fx.harmonics.trackedPitchHz = *hz;
+                        fx.harmonics.values[size_t(HarmonicsParameter::band1Frequency)] = *hz;
+                    }
                     continue;
                 }
                 const bool xp = motionTypes[slot] == NodeType::xpFilter;
@@ -963,7 +972,7 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
             }
             // Analysis reads the unmodified input, and only affects later spans.
             if (detectPitch)
-                for (int i = 0; i < count; ++i) filterMotionInput.feed(.5f * (input[0][i] + input[1][i]));
+                for (int i = 0; i < count; ++i) filterMotionInput.feed(.5f * (input[0][i] + input[1][i]), restrictedPitch);
             engine.process(input, output, count, effective, hostBypass, donor, auxiliaryChannels, vst3SpatialAutomation, offset);
         };
         if (modulationIdle || modulation.targets().empty()) renderSpan(blockBaseSettings);
@@ -1560,8 +1569,10 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake, De
             }
             if (i >= harmonicsParameterStart) {
                 const auto offset = i - harmonicsParameterStart;
-                const auto slot = 1 + offset / harmonicsParameterCount;
-                const auto field = offset % harmonicsParameterCount;
+                const bool legacy = offset < 15 * legacyHarmonicsParameterCount;
+                const auto rangeOffset = legacy ? 0 : offset - 15 * legacyHarmonicsParameterCount;
+                const auto slot = 1 + (legacy ? offset / legacyHarmonicsParameterCount : rangeOffset / 2);
+                const auto field = legacy ? offset % legacyHarmonicsParameterCount : legacyHarmonicsParameterCount + rangeOffset % 2;
                 for (const auto& node : active.nodes)
                     if (node.type == NodeType::harmonics && routingFxSlot(node.id) == int(slot))
                         initial = harmonicsBound(field, node.harmonics.values[field]);

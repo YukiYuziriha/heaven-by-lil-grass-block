@@ -42,6 +42,35 @@ Measurement measure(double rate, double amplitude, int harmonic, float dynamics 
 }
 }
 int main() {
+    for (const bool match : {false, true}) {
+        Harmonics plain, monitored;
+        plain.prepare(48000, match); monitored.prepare(48000, match);
+        HarmonicsSettings settings;
+        settings.values[size_t(HarmonicsParameter::h1)] = -96;
+        settings.values[size_t(HarmonicsParameter::band1Frequency)] = 1000;
+        settings.values[size_t(HarmonicsParameter::band1Bandwidth)] = 12;
+        std::array<double, 4> real{}, imag{};
+        for (int i = 0; i < 16000; ++i) {
+            const double phase = 2 * pi * 500 * i / 48000;
+            float l = float(.1 * std::cos(phase)), r = l * .7f;
+            float ml = l, mr = r;
+            plain.process(l, r, settings);
+            monitored.process(ml, mr, settings, true);
+            require(l == ml && r == mr, "monitor must not alter audio");
+            const auto& orders = monitored.orderSamples();
+            double sumL = 0, sumR = 0;
+            for (size_t order = 0; order < 4; ++order) {
+                sumL += orders[order][0]; sumR += orders[order][1];
+                if (i >= 6400) {
+                    real[order] += orders[order][0] * std::cos((order + 2) * phase);
+                    imag[order] += orders[order][0] * std::sin((order + 2) * phase);
+                }
+            }
+            require(std::abs(sumL - l) < 1e-6 && std::abs(sumR - r) < 1e-6, "harmonic tap sum must equal generated signal");
+        }
+        for (size_t i = 0; i < 4; ++i)
+            require(std::hypot(real[i], imag[i]) > 5, "individual harmonic tap lacks its expected order");
+    }
     for (const double rate : {44100., 48000., 96000.}) {
         for (int harmonic = 2; harmonic <= 5; ++harmonic) {
             const auto nominal = measure(rate, .1, harmonic);

@@ -771,7 +771,7 @@ private:
             }
             if (monitoring) {
                 auto monitorOutput = value.audio;
-                std::array<std::array<float, 2>, 3> bands{};
+                std::array<std::array<float, 2>, 4> bands{};
                 if (monitorBands != 0) {
                     monitorOutput = {};
                     for (int band = 0; band < monitorBands; ++band) {
@@ -1107,7 +1107,9 @@ private:
             frame.mix = updateWetMix(step, fx.enabled ? unit(fx.mix, 1.f) : 0.f, true);
             frame.wet = finiteDry();
             frame.dry = machine.alignedDry.process(frame.wet);
-            machine.harmonics->process(frame.wet.left, frame.wet.right, fx.harmonics);
+            const int slot = routingFxSlot(step.node.id);
+            const bool monitor = fxMonitor && slot >= 0 && fxMonitor->capturing(size_t(slot));
+            machine.harmonics->process(frame.wet.left, frame.wet.right, fx.harmonics, monitor);
             frame.hasWet = true;
             return frame;
         }
@@ -1286,13 +1288,21 @@ private:
             }
             std::optional<AutoLevelSnapshot> autoLevel;
             if (type == NodeType::autoLevel) autoLevel = step.fx->utility.autoLevelSnapshot();
-            fxMonitor->capture(size_t(slot), step.node.id, in.left, in.right, out.left, out.right, 0, {},
+            const bool harmonic = type == NodeType::harmonics && step.fx->harmonics;
+            Harmonics::OrderSamples orders{};
+            if (harmonic) {
+                orders = step.fx->harmonics->orderSamples();
+                for (auto& order : orders) for (auto& sample : order) sample *= controls.monitorWetEnabled ? float(frame.mix) : 0.f;
+            }
+            fxMonitor->capture(size_t(slot), step.node.id, in.left, in.right, out.left, out.right, harmonic ? 4 : 0, orders,
                 wetMeter, frame.wet.left, frame.wet.right, int(type),
                 showDynamics && (type == NodeType::compressor || type == NodeType::gate), dynamics,
                 type == NodeType::gate || type == NodeType::autoLevel,
                 type == NodeType::bitcrusher && showDynamics && fx.mix > 0
                     ? std::optional<float>(step.fx->creative.crusherHeldLeft()) : std::nullopt, autoLevel,
-                tune ? tune->pitch() : 0.f, tune ? tune->ratio() : 1.f);
+                tune ? tune->pitch() : 0.f, tune ? tune->ratio() : 1.f,
+                harmonic ? fx.harmonics.trackedPitchHz : 0.f,
+                harmonic ? step.fx->harmonics->band1CutoffHz() : 0.f);
         }
         return out;
     }
