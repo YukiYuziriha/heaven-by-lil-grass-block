@@ -8,6 +8,20 @@
 
 namespace vocalstack {
 
+// Squared second-order Butterworth prototype, transformed to the specified
+// passband. The unbounded edge pair denotes a full-range band.
+inline double harmonicsBandMagnitude(double frequency, double low, double high,
+                                    double center, double sampleRate) noexcept {
+    if (low <= 0 && high >= sampleRate * .5) return 1.;
+    const auto response = [low, high](double f) {
+        if (low > 0 && f <= 0) return 0.;
+        const double s = low <= 0 ? f / high : (f - low * high / f) / (high - low);
+        const double s2 = s * s;
+        return 1. / (1. + s2 * s2);
+    };
+    return response(frequency) / (low > 0 ? std::max(1e-12, response(center)) : 1.);
+}
+
 // Four complex linear-phase band kernels, evaluated by overlap-save. The
 // positive-frequency analytic response combines an even cosine kernel with
 // an odd sine kernel. Block latency plus the centered kernel radius and the
@@ -16,7 +30,7 @@ class HarmonicsMatchAnalyzer {
     using Complex = std::complex<float>;
     static constexpr double pi = 3.14159265358979323846;
 public:
-    using Edges = std::array<std::array<double, 2>, 4>;
+    using Edges = std::array<std::array<double, 3>, 4>;
     using Bands = std::array<Complex, 4>;
     using ActiveBands = std::array<bool, 4>;
     void prepare(double rate, int latency, int resamplerDelay) {
@@ -28,6 +42,7 @@ public:
         sampleRate = rate;
         fft.prepare(width);
         ring.resize(width); input.resize(width); scratch.resize(width);
+        kernel.resize(width);
         for (auto& band : outputs) band.resize(block);
         for (auto& spectrum : spectra) spectrum.resize(width);
         reset();
@@ -51,20 +66,24 @@ public:
         return result;
     }
 private:
-    void design(size_t band, double low, double high) noexcept {
-        const double lower = 2 * pi * low / sampleRate, upper = 2 * pi * high / sampleRate;
+    void design(size_t band, double low, double high, double center) noexcept {
         auto& spectrum = spectra[band];
         std::fill(spectrum.begin(), spectrum.end(), Complex{});
-        spectrum[radius] = Complex(float((upper - lower) / pi), 0);
-        for (size_t k = 1; k <= radius; ++k) {
-            const double angle = pi * double(k) / double(radius + 1);
+        spectrum[0] = Complex(float(harmonicsBandMagnitude(0, low, high, center, sampleRate)), 0);
+        spectrum[width / 2] = Complex(float(harmonicsBandMagnitude(sampleRate * .5, low, high, center, sampleRate)), 0);
+        for (size_t k = 1; k < width / 2; ++k)
+            spectrum[k] = Complex(float(2 * harmonicsBandMagnitude(k * sampleRate / width, low, high, center, sampleRate)), 0);
+        fft.run(spectrum.data(), true);
+        // Center the complex impulse response and truncate it with the same
+        // Blackman window as the analytic kernel.
+        std::fill(kernel.begin(), kernel.end(), Complex{});
+        for (size_t k = 0; k <= 2 * radius; ++k) {
+            const auto offset = int(k) - int(radius);
+            const double angle = pi * double(offset) / double(radius + 1);
             const double window = .42 + .5 * std::cos(angle) + .08 * std::cos(2 * angle);
-            const double a = lower * double(k), b = upper * double(k);
-            const double scale = window / (pi * double(k));
-            const Complex tap(float(scale * (std::sin(b) - std::sin(a))), float(scale * (std::cos(a) - std::cos(b))));
-            spectrum[radius + k] = tap;
-            spectrum[radius - k] = std::conj(tap);
+            kernel[k] = spectrum[(width + offset) % width] * float(window);
         }
+        std::copy(kernel.begin(), kernel.end(), spectrum.begin());
         fft.run(spectrum.data());
     }
     void convolve(size_t band) noexcept {
@@ -88,7 +107,7 @@ private:
                 convolve(band);
                 std::copy(scratch.end() - block, scratch.end(), outputs[band].begin());
             }
-            if (changed) design(band, edges[band][0], edges[band][1]);
+            if (changed) design(band, edges[band][0], edges[band][1], edges[band][2]);
             convolve(band);
             for (size_t k = 0; k < block; ++k) {
                 const Complex value = scratch[width - block + k];
@@ -104,7 +123,7 @@ private:
     double sampleRate = 48000;
     size_t block = 0, radius = 0, width = 0, write = 0, fill = 0;
     std::vector<float> ring;
-    std::vector<Complex> input, scratch;
+    std::vector<Complex> input, scratch, kernel;
     std::array<std::vector<Complex>, 4> outputs, spectra;
     Edges savedEdges{};
     ActiveBands initialized{};

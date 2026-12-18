@@ -121,13 +121,15 @@ Add **Harmonics** from **+ FX** in Stack or FX Only, or insert it on a branch in
 
 - **H1 Dry** sets the dry level inside the effect. **H2–H5** independently set the second through fifth harmonics. The defaults are 0, −12, −19, −24 and −28 dB respectively. Set a level to Mute to remove that contribution. The Solo switches isolate one or more selected harmonic orders; clear every Solo switch to hear all five together.
 - **Dynamics** (0–1) controls the level dependence of harmonic generation. **Drive** (−30 to +30 dB) adjusts the level driving that behavior. **Spread** (−1 to +1) changes the stereo distribution of the added harmonics. **Strength** (0–200%) sets the total harmonic contribution.
-- **Bands 1–4** run in parallel ahead of harmonic generation. Band 1 becomes low-pass at the lower frequency limit or when Pitch Track is enabled, and otherwise acts as a band-pass. Bands 2–4 are always band-pass. The bands may overlap. Each band has an enable switch, Frequency (Hz), Bandwidth (octaves) and Gain (dB). An enabled band contributes to harmonic generation. Band 1 starts enabled, the others start disabled.
+- **Bands 1–4** run in parallel ahead of harmonic generation. Band 1 becomes low-pass when its lower edge reaches 20 Hz or Pitch Track is enabled, and passes the full range when both edges reach the frequency limits. Bands 2–4 are band-pass. The bands may overlap. Each band has an enable switch, Frequency (Hz), Bandwidth (octaves) and Gain (dB). Band 1 starts enabled, the others start disabled.
 - **Pitch Track** makes Band 1 follow the detected pitch of the main plugin input when available. It uses the manual Frequency setting when no pitch is detected. Turn it off to use Frequency directly. Tracking has a 50 Hz lower limit.
-- **Match** selects phase-aligned processing and adds 40 ms of routing latency per serial stage. The default mode adds no reported routing latency. Changing Match can request host reactivation to update delay compensation. The panel displays an active or pending latency readout, and the node's normal bypass preserves the compensated dry path.
+- **Match** selects phase-aligned processing with 40 ms of routing latency per serial stage. The default mode adds five samples of routing latency. Changing Match can request host reactivation to update delay compensation. The panel displays an active or pending latency readout, and the node's normal bypass preserves the compensated dry path.
 
 With H1 Dry muted and Mix at 100%, the added harmonics can be auditioned on their own. Lower Mix when a small amount of harmonic coloration is wanted without changing the level of H1 inside the effect.
 
 The effect's control workflow was inspired by the public [apulSoft apOpalize manual](https://apulsoft.ch/opalize/opalize-manual.pdf). HEAVEN uses its own harmonic generation, input filtering and phase-match processing.
+
+[Harmonics calibration measurements](Harmonics-Calibration.md) describe the independent DSP model and measured accuracy.
 
 ### Multiband
 

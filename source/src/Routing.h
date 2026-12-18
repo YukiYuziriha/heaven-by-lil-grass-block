@@ -58,6 +58,7 @@ inline constexpr EffectInputDeclaration routingInput(NodeType type, int pin) noe
 // Mandatory whole-sample DSP delay only, not creative timing or filter phase.
 inline constexpr int routingDeclaredLatency(NodeType type, double sr = 48000) noexcept {
     if (type == NodeType::tune) return int(sr) / 100;
+    if (type == NodeType::harmonics) return Harmonics::minimalLatency;
     static_assert(SpatialEq::latencySamples == 0);
     return type == NodeType::spectralMorph ? SpectralMorph::latencySamples : 0;
 }
@@ -898,7 +899,7 @@ private:
                 break;
             case NodeType::harmonics:
                 harmonics = std::make_unique<Harmonics>(); harmonics->prepare(sr, harmonicsMatch);
-                if (harmonicsMatch) alignedDry.data.resize(size_t(Harmonics::matchLatency(sr)));
+                alignedDry.data.resize(size_t(harmonicsMatch ? Harmonics::matchLatency(sr) : Harmonics::minimalLatency));
                 break;
             case NodeType::crossover:
                 if (crossoverLinearPhase) {
@@ -933,10 +934,10 @@ private:
             if (tune) { tune->reset(); alignedDry.reset(); }
             if (glitch) glitch->reset();
             if (spatialEq) spatialEq->reset();
-            if (harmonics) { harmonics->reset(); alignedDry.reset(); harmonicsRunning = false; }
+            if (harmonics) { harmonics->reset(); alignedDry.reset(); }
         }
         double bypassBlend = 0., bypassStep = 0., choraleWetBlend = 0.;
-        bool bypassInitialized = false, harmonicsRunning = false;
+        bool bypassInitialized = false;
         const NodeType type;
         const std::uint32_t wetOwner;
         const bool splitsWet, crossoverLinearPhase, harmonicsMatch;
@@ -1104,18 +1105,8 @@ private:
         }
         case NodeType::harmonics: {
             frame.mix = updateWetMix(step, fx.enabled ? unit(fx.mix, 1.f) : 0.f, true);
-            if (!machine.harmonicsMatch) {
-                if (!fx.enabled && frame.mix == 0.) {
-                    machine.harmonicsRunning = false;
-                    return frame;
-                }
-                if (!machine.harmonicsRunning) {
-                    machine.harmonics->reset();
-                    machine.harmonicsRunning = true;
-                }
-            }
             frame.wet = finiteDry();
-            frame.dry = machine.harmonicsMatch ? machine.alignedDry.process(frame.wet) : frame.wet;
+            frame.dry = machine.alignedDry.process(frame.wet);
             machine.harmonics->process(frame.wet.left, frame.wet.right, fx.harmonics);
             frame.hasWet = true;
             return frame;

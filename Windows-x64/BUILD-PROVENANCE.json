@@ -1,13 +1,13 @@
 {
-  "base_commit_not_producing_revision": "78b4b931002723ab521f77abc85a3f6bf118f4eb",
+  "base_commit_not_producing_revision": "b530ddd3abceaa151d7603cef61daf606357ab69",
   "build_directory": "source/build",
   "build_exit_code": 0,
-  "build_log": ".cache/build-wetfix.log",
-  "build_log_sha256": "e131fb87d320203e5b9cd3830bb6ef1e5a0f4151d782076458b4d81ea9aeac51",
-  "observed_utc": "2026-12-18T09:51:00.489162+00:00",
+  "build_log": ".cache/harmonics-final-build.log",
+  "build_log_sha256": "4e23a635c8b5873e52c3ffe347f1d3fc7379cb3a9bb330d3f68cd356982aabc7",
+  "observed_utc": "2026-12-18T10:56:21.184990+00:00",
   "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "388d7172724aa280b4362a3bfb7b9b71f2a53b578fca3234b633d0341e990d0b",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "52afac82699596006e321ba6d25f9a01a6a89734fcfc245a9c49f336b1d38967"
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "589b68d00018cc19a7a8bc5de12b0ea349d131e45ad5b5b62ecd534d6a12a603",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "54d595e99b1e76a05513abc560f5995a47391a000b2cd74411ffe4022e52b6dc"
   },
   "source_inputs_sha256": {
     "ThirdParty/CLAP-Helpers.txt": "da7cee3f00825d45db7cad8e0c65abf150faad60f4acb0ab46137887ba536abe",
@@ -97,9 +97,9 @@
     "source/src/FxMonitor.h": "b81f6e0e0fb0a5f1a91e508b4b579f83983a666420aa0a7dcf7cd44f510dc93a",
     "source/src/FxVisuals.h": "e58e6c402ea2f6f5f135a8c59127fefb0227e64fe0eed82466c8f345d174d16f",
     "source/src/HalfBandResampler.h": "784f4690b62c5d549b97ba4ab2ae744b1e6de1d605613528443c2855302ee9e4",
-    "source/src/Harmonics.h": "b112447ecddf1f40ca0a957aec0c45776076601d3061bbecedc0d2884fbb08e8",
-    "source/src/HarmonicsMatch.h": "65251b563a864248e119b8711b56bf5502114e8b2f0d7285d29d6dbcc5093919",
-    "source/src/HarmonicsPanel.h": "2a52876f242a5de420d374d1aeec9f7605d05b6737b4d877aad3c722e35821ae",
+    "source/src/Harmonics.h": "496ffc60d276103396a95b6120c8afd2338eaa5bc2099790c8dc4dad7ce452cf",
+    "source/src/HarmonicsMatch.h": "f929bc6d732d60dc21444be7508c3f8667344cf70205938b2c5ebd4169b5f4eb",
+    "source/src/HarmonicsPanel.h": "4c0c70f7253af6f9fbac6ce4f9324beee3bb982627619bd8b1d8a1efde089a01",
     "source/src/HarmonyShifter.h": "85b725df782ea8d944d2aacc631f587363cca8c31241b6c41fbf7197fb57b34f",
     "source/src/HostAlignAudio.h": "7f49912b5301a85a0c151fb63425c3ce83793f5861537b8f94a6205711370a93",
     "source/src/HostStateLoader.h": "e30c4fe275e12c25220b8cd815d483bfe12f38c46ca2f2a0f3f72061cb27ebff",
@@ -123,7 +123,7 @@
     "source/src/ProcessorRoutingState.h": "aa7d4bd7eebbdc4bf827259f6117698c1a0e406411d361947490b99cbe1fc2b4",
     "source/src/ReactiveFxVisualModels.h": "b3512340e0e4938da45fd56d9469d69422dd9a20e6032c059e637881cab36712",
     "source/src/ReactiveMaterial.h": "1b3af30dcbae621e84a7e9673dc23dd0ceb8d7f8c3b7a2a52fe05beda7627491",
-    "source/src/Routing.h": "5ce62888eba43a71132775fe6e4899fc28faa3079bddaad08ebe89d691ba7019",
+    "source/src/Routing.h": "c3b1ae16aef9b725a1c5ff2f0894e65ae880ffb8e688a6b289bb6ad4ee88968e",
     "source/src/RoutingPanel.h": "4a44752340fc7930b643a4f47e23271a1f87c86469ac8d6b1813493af68db8a5",
     "source/src/SpatialEq.cpp": "41d7d3df026764b29d5e96b385f19a2203a444f5abfe8b91f2a5e62c7729857e",
     "source/src/SpatialEq.h": "5bd526c46888cd2a69ef5762e57d07c95c68cf602a9f9d22ec47271bfc4d64c5",

@@ -61,7 +61,7 @@ int main() {
     require(drivenDynamic.wanted > 4 * dynamic.wanted, "Drive must increase the response when Dynamics is enabled");
     const auto strengthOne = measure(48000., .1, 2);
     const auto strengthTwo = measure(48000., .1, 2, 0, 0, 0, false, false, true, 2);
-    require(std::abs(strengthTwo.wanted - 2 * strengthOne.wanted) < 1e-6, "Strength at 200% must double generated harmonics");
+    require(std::abs(strengthTwo.wanted - std::sqrt(10.) * strengthOne.wanted) < 1e-6, "Strength at 200% must add 10 dB to generated harmonics");
     const auto allBandsOff = measure(48000., .1, 2, 0, 0, 0, false, false, false);
     require(allBandsOff.wanted == 0 && allBandsOff.unwanted == 0, "Disabled generation bands must be silent");
     const auto solo = measure(48000., .1, 3, 0, 0, 0, false, true);
@@ -69,7 +69,7 @@ int main() {
     const auto matched = measure(48000., .1, 2, 0, 0, 0, true);
     require(matched.wanted > .045 && matched.wanted < .15, "Matched phase isolated harmonic amplitude");
     require(matched.unwanted < .25 * matched.wanted, "Matched phase selectivity");
-    require(std::abs(matched.phase) < .15, "Matched phase must track input harmonic timing");
+    require(std::abs(matched.phase + pi / 2) < .15, "Matched H2 phase must track input timing with the 90-degree harmonic rotation");
     Harmonics effect;
     HarmonicsSettings settings;
     settings.values[size_t(HarmonicsParameter::strength)] = 0;
@@ -77,7 +77,9 @@ int main() {
     for (int i = 0; i < 1024; ++i) {
         float left = .2f, right = -.13f;
         effect.process(left, right, settings);
-        require(left == .2f && right == -.13f, "Strength zero must pass dry at unity");
+        require(left == (i >= Harmonics::minimalLatency ? .2f : 0.f)
+            && right == (i >= Harmonics::minimalLatency ? -.13f : 0.f),
+            "Strength zero must pass latency-aligned dry at unity");
     }
     effect.prepare(48000, true);
     for (int i = 0; i <= 1921; ++i) {
@@ -112,10 +114,10 @@ int main() {
     }
     Graph graph{{{1, NodeType::lead}, {100, NodeType::harmonics}, {13, NodeType::output}},
         {{1, 100, 0}, {100, 13, 0}}};
-    require(RoutingExecutor::graphLatency(graph, 48000) == 0, "Minimal graph latency");
+    require(RoutingExecutor::graphLatency(graph, 48000) == Harmonics::minimalLatency, "Minimal graph latency");
     {
         RoutingExecutor routing;
-        routing.prepare(48000);
+        routing.prepare(48000, Harmonics::minimalLatency);
         require(bool(routing.requestGraph(graph)), "Minimal Harmonics graph should compile");
         RoutingControls controls;
         controls.fxAutomation = true;
@@ -135,24 +137,28 @@ int main() {
         }
         require(2 * std::hypot(real, imag) / 24000 > .045, "Minimal graph must generate H2 from actual sustained audio");
     }
-    graph.nodes[1].harmonicsMatch = true;
     graph.nodes[1].enabled = false;
-    require(RoutingExecutor::graphLatency(graph, 48000) == 1920, "Match graph must retain bypass latency");
-    RoutingExecutor routing;
-    routing.prepare(48000, 1920);
-    require(bool(routing.requestGraph(graph)), "Match graph should compile");
-    RoutingControls controls;
-    controls.fxAutomation = true;
-    controls.fxSettings[1].harmonics.values[size_t(HarmonicsParameter::strength)] = 0;
-    controls.fxSettings[1].mix = 1;
-    for (int i = 0; i <= 5761; ++i) {
-        RoutingSources input;
-        controls.fxSettings[1].enabled = i < 1921;
-        if (i % 1921 == 0) input.lead = {.25f, -.125f};
-        const auto output = routing.process(input, controls);
-        const float expected = i % 1921 == 1920 ? .25f : 0.f;
-        require(std::abs(output.left - expected) < 1e-6f && std::abs(output.right + .5f * expected) < 1e-6f,
-            "Match graph must align exact dry and bypass");
+    for (bool match : {false, true}) {
+        graph.nodes[1].harmonicsMatch = match;
+        const int latency = match ? 1920 : Harmonics::minimalLatency;
+        const int period = latency + 1;
+        require(RoutingExecutor::graphLatency(graph, 48000) == latency, "Harmonics graph must retain bypass latency");
+        RoutingExecutor routing;
+        routing.prepare(48000, latency);
+        require(bool(routing.requestGraph(graph)), "Harmonics graph with delay compensation should compile");
+        RoutingControls controls;
+        controls.fxAutomation = true;
+        controls.fxSettings[1].harmonics.values[size_t(HarmonicsParameter::strength)] = 0;
+        for (int i = 0; i < 3 * period; ++i) {
+            RoutingSources input;
+            controls.fxSettings[1].enabled = i < 2 * period;
+            controls.fxSettings[1].mix = i < period ? 1.f : 0.f;
+            if (i % period == 0) input.lead = {.25f, -.125f};
+            const auto output = routing.process(input, controls);
+            const float expected = i % period == latency ? .25f : 0.f;
+            require(std::abs(output.left - expected) < 1e-6f && std::abs(output.right + .5f * expected) < 1e-6f,
+                "Harmonics graph must align exact wet H1, Mix zero and bypass");
+        }
     }
     std::cout << "Harmonics tests passed\n";
 }

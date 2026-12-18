@@ -152,7 +152,7 @@ private:
         match.setToggleState(requested, juce::dontSendNotification);
         const auto latency = owner.getLatencyReadout();
         const int active = latency.nodeSamples(uint32_t(99 + slot), NodeType::harmonics);
-        const int target = requested ? Harmonics::matchLatency(latency.sampleRate) : 0;
+        const int target = requested ? Harmonics::matchLatency(latency.sampleRate) : Harmonics::minimalLatency;
         juce::String status;
         if (matchError.isNotEmpty()) status = "Match unavailable";
         else if (latency.pending && active != target) status = latency.milliseconds(target) + " pending";

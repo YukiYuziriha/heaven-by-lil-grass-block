@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 
 namespace vocalstack {
@@ -73,11 +74,12 @@ inline constexpr float harmonicsBound(size_t i, float value) noexcept {
 
 class Harmonics {
 public:
+    static constexpr int minimalLatency = 5;
     static constexpr int matchLatency(double sampleRate) noexcept { return int(.04 * sampleRate + .5); }
     void prepare(double sampleRate, bool match = false) {
         rate = sampleRate >= 8000 && sampleRate <= 768000 ? sampleRate : 48000;
         controlStep = -std::expm1(-1.0 / (.015 * rate));
-        dcPole = std::exp(-2 * pi * (match ? 1 : 5) / rate);
+        dcPole = std::exp(-2 * pi * 5 / rate);
         phaseMatch = match;
         if (!phaseMatch) {
             const auto coefficients = Quadrature::design(rate * 4);
@@ -87,9 +89,10 @@ public:
             (void) HarmonicsLinearHalfBand::coefficients();
             for (auto& lane : lanes) {
                 lane.matchAnalyzer.prepare(rate, matchLatency(rate), HarmonicsLinearHalfBand::cascadeLatency);
-                lane.dryDelay.resize(size_t(matchLatency(rate)));
             }
         }
+        for (auto& lane : lanes)
+            lane.dryDelay.resize(size_t(phaseMatch ? matchLatency(rate) : minimalLatency));
         reset();
     }
     void reset() noexcept {
@@ -103,12 +106,10 @@ public:
             }
             lane.downFirst = {}; lane.downSecond = {};
             lane.linearDownFirst = {}; lane.linearDownSecond = {};
-            lane.dcInput = lane.dcOutput = 0;
-            if (phaseMatch) {
-                lane.matchAnalyzer.reset();
-                std::fill(lane.dryDelay.begin(), lane.dryDelay.end(), 0.f);
-                lane.dryWrite = 0;
-            }
+            lane.dcInput = {}; lane.dcOutput = {};
+            if (phaseMatch) lane.matchAnalyzer.reset();
+            std::fill(lane.dryDelay.begin(), lane.dryDelay.end(), 0.f);
+            lane.dryWrite = 0;
         }
         initialized = false;
         tick = 0;
@@ -122,24 +123,25 @@ public:
                 const bool audible = !anySolo || target[soloStart + i] >= .5;
                 target[i] = !audible || target[i] <= -96 ? 0 : dbGain(target[i]);
             }
-            target[6] = dbGain(target[6]);
+            target[6] = std::log(dbGain(target[6]));
+            target[8] = std::pow(target[8], 10. / (20. * std::log10(2.)));
             for (size_t i = 9; i < 25; i += 4) {
                 target[i + 3] = dbGain(target[i + 3]) * target[i];
             }
             if (!initialized) { smoothed = target; initialized = true; }
             for (size_t i = 0; i < 4; ++i) {
                 const size_t field = 9 + 4 * i;
-                const double frequency = std::clamp(smoothed[field + 1], 20., .45 * rate);
+                const double frequency = std::clamp(smoothed[field + 1], 20., .499 * rate);
                 const double bw = smoothed[field + 2];
                 // Band 1 becomes low-pass at the lower limit or during pitch
                 // tracking. The remaining bands retain both logarithmic edges.
-                const double high = std::min(.45 * rate, frequency * std::exp2(bw / 2));
+                const double high = std::min(.5 * rate, frequency * std::exp2(bw / 2));
                 const double lower = frequency * std::exp2(-bw / 2);
                 const bool lowPass = i == 0 && (lower <= 20. || target[size_t(HarmonicsParameter::pitchTracking)] >= .5);
                 const double low = lowPass ? 0. : std::max(20., lower);
-                edges[i] = {low, high};
+                edges[i] = {low, high, frequency};
                 if (!phaseMatch)
-                    for (auto& lane : lanes) lane.bands[i].filter.coefficients(rate, low, high);
+                    for (auto& lane : lanes) lane.bands[i].filter.coefficients(rate * 4, low, high, frequency, rate);
             }
         }
         tick = (tick + 1) % 16;
@@ -155,14 +157,13 @@ private:
     static double dbGain(double db) noexcept { return std::pow(10., db / 20.); }
     struct Filter {
         double b0 = 0, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
-        void set(double rate, double cutoff, bool highPass) noexcept {
-            const double w = 2 * pi * std::clamp(cutoff, 5., .45 * rate) / rate;
-            const double cosine = std::cos(w);
-            const double scale = 1. / (1. + std::sin(w) * .7071067811865475);
-            b0 = .5 * (1. + (highPass ? cosine : -cosine)) * scale;
-            b1 = (highPass ? -2. : 2.) * b0; b2 = b0;
-            a1 = -2. * cosine * scale;
-            a2 = (1. - std::sin(w) * .7071067811865475) * scale;
+        void set(double rate, std::complex<double> pole, bool highPass, double reference) noexcept {
+            const auto mapped = (2 * rate + pole) / (2 * rate - pole);
+            a1 = -2 * mapped.real(); a2 = std::norm(mapped);
+            const auto z = std::polar(1., -2 * pi * reference / rate);
+            const double sign = highPass ? -1. : 1.;
+            b0 = std::abs((1. + a1 * z + a2 * z * z) / ((1. + sign * z) * (1. + sign * z)));
+            b1 = 2. * sign * b0; b2 = b0;
         }
         double process(double x) noexcept {
             const double y = b0 * x + z1;
@@ -173,19 +174,45 @@ private:
         }
     };
     struct Band {
-        Filter hp, lp;
-        double highPassBlend = 0, targetHighPass = 0, blendStep = 0;
+        std::array<Filter, 2> lp;
+        std::array<Filter, 4> bp;
+        double bandBlend = 0, targetBand = 0, bypassBlend = 0, targetBypass = 0, blendStep = 0;
         bool initialized = false;
-        void coefficients(double rate, double low, double high) noexcept {
-            targetHighPass = low != 0 ? 1. : 0.;
-            if (!initialized) { highPassBlend = targetHighPass; initialized = true; }
+        void coefficients(double rate, double low, double high, double center, double baseRate) noexcept {
+            targetBand = low > 0 ? 1. : 0.;
+            targetBypass = low == 0 && high >= baseRate * .5 ? 1. : 0.;
+            if (!initialized) { bandBlend = targetBand; bypassBlend = targetBypass; initialized = true; }
             blendStep = -std::expm1(-1. / (.015 * rate));
-            hp.set(rate, std::max(20., low), true); lp.set(rate, high, false);
+            const auto prototype = std::complex<double>(-1, 1) / std::sqrt(2.);
+            const auto top = 2 * rate * std::tan(pi * high / rate);
+            for (auto& stage : lp) stage.set(rate, top * prototype, false, 0);
+            const double lowerEdge = std::max(20., low);
+            const auto bottom = 2 * rate * std::tan(pi * lowerEdge / rate);
+            const auto bandwidth = std::max(1., top - bottom);
+            const auto root = std::sqrt(bandwidth * bandwidth * prototype * prototype - 4 * top * bottom);
+            const auto p1 = (bandwidth * prototype + root) * .5;
+            const auto p2 = (bandwidth * prototype - root) * .5;
+            // Normalize at the original analog center after accounting for
+            // the warped bandwidth, including a clipped upper edge.
+            const double centerOffset = (center - lowerEdge * high / center) / (high - lowerEdge);
+            const double warpedOffset = centerOffset * bandwidth;
+            const double discriminant = std::sqrt(warpedOffset * warpedOffset + 4 * top * bottom);
+            const double warpedCenter = warpedOffset >= 0 ? .5 * (warpedOffset + discriminant)
+                : 2 * top * bottom / (discriminant - warpedOffset);
+            const double ref = rate / pi * std::atan(warpedCenter / (2 * rate));
+            for (size_t i = 0; i < bp.size(); i += 2) {
+                bp[i].set(rate, p1, std::abs(p1) < std::abs(p2), ref);
+                bp[i + 1].set(rate, p2, std::abs(p2) < std::abs(p1), ref);
+            }
         }
         double process(double x) noexcept {
-            highPassBlend += blendStep * (targetHighPass - highPassBlend);
-            const double filtered = hp.process(x);
-            return lp.process(x + highPassBlend * (filtered - x));
+            bandBlend += blendStep * (targetBand - bandBlend);
+            bypassBlend += blendStep * (targetBypass - bypassBlend);
+            double lowpass = x, bandpass = x;
+            for (auto& stage : lp) lowpass = stage.process(lowpass);
+            for (auto& stage : bp) bandpass = stage.process(bandpass);
+            const double filtered = lowpass + bandBlend * (bandpass - lowpass);
+            return filtered + bypassBlend * (x - filtered);
         }
     };
     struct Quadrature {
@@ -280,24 +307,25 @@ private:
         HarmonicsMatchAnalyzer matchAnalyzer;
         std::vector<float> dryDelay;
         size_t dryWrite = 0;
-        double dcInput = 0, dcOutput = 0;
+        std::array<double, 2> dcInput{}, dcOutput{};
     };
     double generate(double inPhase, double quadPhase, double side) const noexcept {
         const double magnitude = std::hypot(inPhase, quadPhase);
         if (magnitude < 1e-12) return 0.;
-        const double denominator = std::max(.001, magnitude);
+        const double drive = std::exp(smoothed[5] * smoothed[6]);
+        const double denominator = std::max(.001 / drive, magnitude);
         const double real = inPhase / denominator, imag = quadPhase / denominator;
         double powerReal = real, powerImag = imag;
         double sum = 0.;
-        const double driven = std::min(1., magnitude * smoothed[6]);
+        const double driven = std::pow(magnitude * drive, smoothed[5]);
         double level = driven;
         for (size_t i = 1; i < 5; ++i) {
             const double nextReal = powerReal * real - powerImag * imag;
             const double nextImag = powerReal * imag + powerImag * real;
-            const double dynamic = 1. + smoothed[5] * (level - 1.);
             const double direction = (i == 1 || i == 4) ? 1. : -1.;
-            const double pan = 1. + side * direction * smoothed[7];
-            sum += magnitude * nextReal * smoothed[i] * dynamic * pan;
+            const double p = side * direction * smoothed[7];
+            const double pan = std::sqrt(p <= 0 ? 1 + p : 1 + std::sqrt(std::max(0., 1 - (1 - p) * (1 - p))));
+            sum += std::min(1., magnitude * level) * nextImag * smoothed[i] * pan;
             powerReal = nextReal; powerImag = nextImag; level *= driven;
         }
         return sum;
@@ -324,7 +352,10 @@ private:
     float processLane(Lane& lane, double input, double side) noexcept {
         if (!std::isfinite(input)) input = 0;
         std::array<double, 4> generated{};
-        double dry = input, sum = 0;
+        const double dry = lane.dryDelay[lane.dryWrite];
+        lane.dryDelay[lane.dryWrite] = float(input);
+        lane.dryWrite = (lane.dryWrite + 1) % lane.dryDelay.size();
+        double sum = 0;
         if (phaseMatch) {
             HarmonicsMatchAnalyzer::ActiveBands active{};
             for (size_t band = 0; band < active.size(); ++band) active[band] = smoothed[12 + 4 * band] != 0.;
@@ -340,18 +371,14 @@ private:
                     continue;
                 }
                 state.running = true;
-                accumulate(state.linearUpFirst, state.linearUpSecond, gain * analysis[band].real(),
-                    gain * analysis[band].imag(), side, generated);
+                accumulate(state.linearUpFirst, state.linearUpSecond, -gain * analysis[band].imag(),
+                    gain * analysis[band].real(), side, generated);
             }
             sum = decimate(lane.linearDownFirst, lane.linearDownSecond, generated);
-            dry = lane.dryDelay[lane.dryWrite];
-            lane.dryDelay[lane.dryWrite] = float(input);
-            lane.dryWrite = (lane.dryWrite + 1) % lane.dryDelay.size();
         } else {
             for (size_t band = 0; band < lane.bands.size(); ++band) {
                 auto& state = lane.bands[band];
                 const double gain = smoothed[12 + 4 * band];
-                const double filtered = state.filter.process(input);
                 if (gain == 0.) {
                     if (state.running) {
                         state.quadrature.reset();
@@ -361,20 +388,23 @@ private:
                     continue;
                 }
                 state.running = true;
-                const auto first = state.upFirst.up(gain * filtered);
+                const auto first = state.upFirst.up(input);
                 for (size_t phase = 0; phase < 2; ++phase) {
                     const auto fine = state.upSecond.up(first[phase]);
                     for (size_t sample = 0; sample < 2; ++sample) {
-                        const auto z = state.quadrature.process(fine[sample]);
-                        generated[phase * 2 + sample] += generate(z[0], z[1], side);
+                        const auto z = state.quadrature.process(gain * state.filter.process(fine[sample]));
+                        generated[phase * 2 + sample] += generate(-z[0], z[1], side);
                     }
                 }
             }
             sum = decimate(lane.downFirst, lane.downSecond, generated);
         }
-        const double dcRemoved = sum - lane.dcInput + dcPole * lane.dcOutput;
-        lane.dcInput = sum; lane.dcOutput = std::abs(dcRemoved) < 1e-25 ? 0 : dcRemoved;
-        return float(smoothed[0] * dry + smoothed[8] * dcRemoved);
+        for (size_t i = 0; i < lane.dcInput.size(); ++i) {
+            const double dcRemoved = .5 * (1 + dcPole) * (sum - lane.dcInput[i]) + dcPole * lane.dcOutput[i];
+            lane.dcInput[i] = sum; lane.dcOutput[i] = std::abs(dcRemoved) < 1e-25 ? 0 : dcRemoved;
+            sum = dcRemoved;
+        }
+        return float(smoothed[0] * dry + smoothed[8] * sum);
     }
     double rate = 48000, controlStep = .001, dcPole = .999;
     std::array<Lane, 2> lanes{};
