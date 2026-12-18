@@ -32,9 +32,17 @@ Tune adds **10 ms of processing delay** per serial stage at standard sample rate
 | --- | --- |
 | Tone & filters | [3D EQ](#3d-eq), EQ8, XP Filter, Synth Filter — all with [Keytrack & Envelope](#keytrack--envelope) |
 | Dynamics & utility | Compressor, Gate, Auto Level, Gain, Stereo |
-| Color & motion | Waveshaper, Saturator, Bitcrusher, Chorale |
+| Color & motion | [Harmonics](#harmonics), Waveshaper, Saturator, Bitcrusher, Chorale |
 | Space & time | Delay, Reverb, Convolution, [Granular](#granular), Vocal Glitch |
 | Spectral & multiband | Spectral Morph, [Multiband](#multiband) |
+
+### Harmonics
+
+**Add controlled second- through fifth-order harmonics to the part of a sound that needs more color.** Add Harmonics from **+ FX** or place it on an individual branch in Routing. H1 Dry controls the original audio inside the effect, while H2–H5 set the added harmonic levels. Use the individual Solo switches to hear selected harmonic orders in isolation. Dynamics and Drive shape level-dependent harmonic generation, Spread distributes harmonic orders in stereo, and Strength adjusts their combined level up to 200%.
+
+Four parallel input filters select what generates harmonics. Band 1 starts enabled and uses low-pass at the lower frequency limit or when Pitch Track is enabled, and band-pass otherwise. Bands 2–4 are band-pass filters and start off. Each has Frequency, Bandwidth and Gain. Enable Pitch Track beside Band 1 to follow the detected pitch. Mix crossfades between the original signal and the effect output.
+
+Harmonics adds no reported routing latency in its default mode. Enable **Match** for phase-aligned processing with **40 ms** of additional latency per serial stage. HEAVEN requests a latency update when switching modes and the host applies it. [Harmonics control guide](docs/Getting-Started.md#harmonics).
 
 ### Multiband
 

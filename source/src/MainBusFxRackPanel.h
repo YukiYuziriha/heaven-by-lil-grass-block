@@ -9,6 +9,7 @@
 #include "CreativeEffectPanel.h"
 #include "UtilityEffectPanel.h"
 #include "SpectralMorphVisual.h"
+#include "HarmonicsPanel.h"
 
 namespace vocalstack {
 
@@ -187,6 +188,7 @@ private:
     static juce::String name(NodeType type) {
         if (type == NodeType::crossover) return "Multiband";
         if (type == NodeType::spectralMorph) return "Spectral Morph";
+        if (type == NodeType::harmonics) return "Harmonics";
         if (isCreativeEffect(type)) return CreativeEffectPanel::effectName(creativeKind(type));
         if (isUtilityEffect(type)) return UtilityEffectPanel::effectName(utilityKind(type));
         if (type == NodeType::chorale) return "Chorale";
@@ -297,7 +299,9 @@ private:
                     addKnob(fxParameterId(size_t(slot), "Mix"), "Mix", "%", true);
                     addKnob(fxParameterId(size_t(slot), "Motion"), "Motion", "%", true);
                 } else if (slot > 0) {
-                    if (model.type == NodeType::spectralMorph) {
+                    if (model.type == NodeType::harmonics)
+                        fullPanel = std::make_unique<HarmonicsPanel>(rack.owner, size_t(slot));
+                    else if (model.type == NodeType::spectralMorph) {
                         auto spectral = std::make_unique<SpectralMorphPanel>(rack.owner, size_t(slot));
                         spectral->setInspectorLayout(false);
                         spectral->onOpenRouting = [this] { if (rack.onOpenRouting) rack.onOpenRouting(model.id); };
@@ -350,6 +354,8 @@ private:
             }
             if (auto* tone = dynamic_cast<ToneEffectPanel*>(fullPanel.get()))
                 return 2 * cardInset + matchHeight() + toneContentHeight(*tone, width);
+            if (auto* harmonics = dynamic_cast<HarmonicsPanel*>(fullPanel.get()))
+                return 2 * cardInset + matchHeight() + harmonics->preferredRackHeightForWidth(width);
             if (!fullPanel)
                 return 2 * cardInset + matchHeight() + (knobs.empty() ? 0 : 16 + 2 * mixHeight + controlGap);
 
@@ -433,6 +439,7 @@ private:
             if (volumeMatch) volumeMatch->refreshTheme();
             for (auto& knob : knobs) knob->setNeon(neon);
             if (auto* spectral = dynamic_cast<SpectralMorphPanel*>(fullPanel.get())) spectral->setNeon(value);
+            if (auto* harmonics = dynamic_cast<HarmonicsPanel*>(fullPanel.get())) harmonics->setNeon(value);
             if (auto* panel = dynamic_cast<CreativeEffectPanel*>(fullPanel.get())) panel->setNeon(neon);
             if (auto* panel = dynamic_cast<UtilityEffectPanel*>(fullPanel.get())) panel->setNeon(neon);
             if (auto* panel = dynamic_cast<ToneEffectPanel*>(fullPanel.get())) panel->setNeon(neon);
@@ -702,9 +709,9 @@ private:
         sync();
     }
     void timerCallback() override { sync(); }
-    inline static constexpr std::array<NodeType, 21> types{NodeType::chorale, NodeType::waveshaper,
+    inline static constexpr std::array<NodeType, 22> types{NodeType::chorale, NodeType::waveshaper,
         NodeType::bitcrusher, NodeType::compressor, NodeType::delay, NodeType::reverb, NodeType::convolution, NodeType::granular, NodeType::vocalGlitch,
-        NodeType::equalizer, NodeType::spatialEq, NodeType::gain, NodeType::stereo, NodeType::gate, NodeType::autoLevel, NodeType::xpFilter, NodeType::synthFilter, NodeType::saturator, NodeType::spectralMorph, NodeType::crossover, NodeType::tune};
+        NodeType::equalizer, NodeType::spatialEq, NodeType::gain, NodeType::stereo, NodeType::gate, NodeType::autoLevel, NodeType::xpFilter, NodeType::synthFilter, NodeType::saturator, NodeType::spectralMorph, NodeType::crossover, NodeType::tune, NodeType::harmonics};
 
     modulationui::PanelStyle panelStyle;
     FluidBackground background;

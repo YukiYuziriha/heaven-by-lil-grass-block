@@ -7,7 +7,7 @@ namespace vocalstack::processorRouting {
 
 inline bool isEffect(NodeType type) noexcept {
     return type == NodeType::chorale || type == NodeType::waveshaper
-        || type == NodeType::equalizer || type == NodeType::spatialEq || type == NodeType::crossover || isCreativeEffect(type) || isUtilityEffect(type) || type == NodeType::spectralMorph;
+        || type == NodeType::equalizer || type == NodeType::spatialEq || type == NodeType::harmonics || type == NodeType::crossover || isCreativeEffect(type) || isUtilityEffect(type) || type == NodeType::spectralMorph;
 }
 
 inline float bounded(float value, float low, float high, float fallback) noexcept {
@@ -229,6 +229,13 @@ inline juce::ValueTree encode(const Graph& graph, const char* type) {
             }
             node.addChild(spatialEq, -1, nullptr);
         }
+        if (n.type == NodeType::harmonics) {
+            juce::ValueTree harmonics("Harmonics");
+            harmonics.setProperty("phaseMatch", n.harmonicsMatch, nullptr);
+            for (size_t p = 0; p < harmonicsParameterCount; ++p)
+                harmonics.setProperty(harmonicsParameters[p].id, harmonicsBound(p, n.harmonics.values[p]), nullptr);
+            node.addChild(harmonics, -1, nullptr);
+        }
         juce::ValueTree creative("Creative");
         for (size_t p = 0; p < creativeParameterCount; ++p)
             creative.setProperty(creativeParameters[p].id, n.creative.values[p], nullptr);
@@ -283,11 +290,11 @@ inline bool decode(const juce::ValueTree& tree, Graph& graph) {
             RoutingNode n;
             n.id = static_cast<std::uint32_t>(static_cast<juce::int64>(child.getProperty("id", 0)));
             const int type = savedNodeType(child);
-            if (type < 0 || type > int(NodeType::tune)) return false;
+            if (type < 0 || type > int(NodeType::harmonics)) return false;
             n.type = static_cast<NodeType>(type);
             n.voiceSlot = child.getProperty("voiceSlot", 0);
             n.enabled = child.getProperty("enabled", true);
-            const float defaultMix = isUtilityEffect(n.type) ? 1.0f : n.type == NodeType::sidechainBlend ? 0.0f : 0.25f;
+            const float defaultMix = isUtilityEffect(n.type) || n.type == NodeType::harmonics ? 1.0f : n.type == NodeType::sidechainBlend ? 0.0f : 0.25f;
             n.mix = child.getProperty("mix", defaultMix);
             n.motion = child.getProperty("motion", 0.35f);
             n.mainControls = child.getProperty("mainControls", false);
@@ -346,6 +353,15 @@ inline bool decode(const juce::ValueTree& tree, Graph& graph) {
                         dynamics[p] = d.discrete ? std::round(value) : value;
                     }
                     applySpatialEqDynamics(band, dynamics);
+                }
+            }
+            if (n.type == NodeType::harmonics) {
+                const auto saved = child.getChildWithName("Harmonics");
+                n.harmonicsMatch = bool(saved.getProperty("phaseMatch", false));
+                for (size_t p = 0; p < harmonicsParameterCount; ++p) {
+                    const auto& d = harmonicsParameters[p];
+                    const auto value = harmonicsBound(p, float(saved.getProperty(d.id, d.defaultValue)));
+                    n.harmonics.values[p] = d.discrete ? std::round(value) : value;
                 }
             }
             const auto creative = child.getChildWithName("Creative");

@@ -113,7 +113,7 @@ inline double render(Processor& p, double rate, int channels, int samples, bool 
 inline void parameterContract() {
     Processor p;
     require(creativeParameterStart == 1007 && creativeParameterCount == 80, "Creative append contract changed");
-    require(parameterIds.size() == 4339 && p.getParameters().size() == int(parameterIds.size()), "Wrong expanded host parameter count");
+    require(parameterIds.size() == harmonicsParameterStart + 15 * harmonicsParameterCount && p.getParameters().size() == int(parameterIds.size()), "Wrong expanded host parameter count");
     std::set<std::string> unique;
     for (size_t i = 0; i < parameterIds.size(); ++i) {
         require(unique.insert(parameterIds[i]).second, "Duplicate parameter ID");

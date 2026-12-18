@@ -441,6 +441,20 @@ State::ParameterLayout Processor::makeParameters() {
             juce::ParameterID{voiceRealModeParameterId(slot), 7}, name + " Source",
             juce::StringArray{"Fake", "Real"}, 0));
     }
+    for (size_t slot = 1; slot < 16; ++slot)
+        for (size_t field = 0; field < harmonicsParameterCount; ++field) {
+            const auto& d = harmonicsParameters[field];
+            const auto id = harmonicsParameterId(slot, field);
+            const auto name = "FX " + juce::String(int(slot)) + " Harmonics " + d.id;
+            if (d.discrete) layout.add(std::make_unique<juce::AudioParameterBool>(
+                juce::ParameterID{id, 8}, name, d.defaultValue >= .5f));
+            else {
+                juce::NormalisableRange<float> range(d.min, d.max);
+                if (d.min > 0 && d.max / d.min >= 20) range.setSkewForCentre(std::sqrt(d.min * d.max));
+                layout.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id, 8}, name,
+                    range, d.defaultValue, juce::AudioParameterFloatAttributes{}.withLabel(d.unit)));
+            }
+        }
     return layout;
 }
 
@@ -487,6 +501,8 @@ Settings Processor::settingsFromValues(const std::array<float, parameterIds.size
             return value(toneParameterIndex(slot, field));
         });
         result.fxSettings[slot].crossoverSlope = int(value(crossoverSlopeParameterStart + slot - 1));
+        for (size_t field = 0; field < harmonicsParameterCount; ++field)
+            result.fxSettings[slot].harmonics.values[field] = value(harmonicsParameterIndex(slot, field));
         auto& spatialBands = result.fxSettings[slot].spatialEq.bands;
         for (size_t band = 0; band < spatialBands.size(); ++band) {
             processorRouting::SpatialEqValues v{};
@@ -855,6 +871,12 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
     for (size_t slot = 1; slot < motionSlots.size(); ++slot) {
         filterMotionMailbox[slot].read(audioFilterMotion[slot], filterMotionRevisions[slot]);
         const auto type = motionTypes[slot] = filterMotionTypes[slot].load(std::memory_order_relaxed);
+        if (type == NodeType::harmonics) {
+            motionSlots[slot] = blockBaseSettings.fxSettings[slot].harmonics[HarmonicsParameter::pitchTracking] >= .5f;
+            motionActive |= motionSlots[slot];
+            detectPitch |= motionSlots[slot];
+            continue;
+        }
         const bool eq = type == NodeType::equalizer || type == NodeType::spatialEq;
         if (!eq && type != NodeType::xpFilter && type != NodeType::synthFilter) {
             for (auto& shown : filterMotionOffsets[slot]) shown.store(0, std::memory_order_relaxed);
@@ -919,6 +941,11 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
             for (size_t slot = 1; slot < motionSlots.size(); ++slot) {
                 if (!motionSlots[slot]) continue;
                 auto& fx = effective.fxSettings[slot];
+                if (motionTypes[slot] == NodeType::harmonics) {
+                    if (const auto pitch = filterMotionInput.detectedMidiPitch())
+                        fx.harmonics.values[size_t(HarmonicsParameter::band1Frequency)] = std::max(50.f, 440.f * std::exp2((*pitch - 69.f) / 12.f));
+                    continue;
+                }
                 const bool xp = motionTypes[slot] == NodeType::xpFilter;
                 const bool standalone = xp || motionTypes[slot] == NodeType::synthFilter;
                 const auto cutoff = standalone ? fx.utility[xp ? UtilityParameter::xpCutoff : UtilityParameter::synthCutoff] : 0.f;
@@ -1531,6 +1558,14 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake, De
                     if (node.type == NodeType::spatialEq && routingFxSlot(node.id) == int(slot))
                         initial = processorRouting::spatialEqDynamicValues(node.spatialEq.bands[band])[field];
             }
+            if (i >= harmonicsParameterStart) {
+                const auto offset = i - harmonicsParameterStart;
+                const auto slot = 1 + offset / harmonicsParameterCount;
+                const auto field = offset % harmonicsParameterCount;
+                for (const auto& node : active.nodes)
+                    if (node.type == NodeType::harmonics && routingFxSlot(node.id) == int(slot))
+                        initial = harmonicsBound(field, node.harmonics.values[field]);
+            }
             initial = parameter->convertFrom0to1(parameter->convertTo0to1(initial));
             missing.setProperty("value", initial, nullptr);
             restored.addChild(missing, -1, nullptr);
@@ -1980,7 +2015,7 @@ RoutingValidation Processor::applyProcessingGraph(const Graph& graph, const Proc
             const auto source = node.type == NodeType::lead || node.type == NodeType::voice
                 || node.type == NodeType::sidechain;
             const int samples = source ? engine.vocalLatency()
-                : node.enabled || node.type == NodeType::crossover ? routingDeclaredLatency(node, processingSampleRate) : 0;
+                : node.enabled || node.type == NodeType::crossover || node.type == NodeType::harmonics ? routingDeclaredLatency(node, processingSampleRate) : 0;
             activeLatencyReadout.nodes[i] = {node.id, node.type, samples};
         }
         std::array<NodeType, 16> types{};
@@ -2009,6 +2044,16 @@ Graph Processor::qualitySnapshot(Graph graph) const {
                 std::array<float, spectralMorphParameterCount> v{};
                 for (size_t p = 0; p < v.size(); ++p) v[p] = values[spectralMorphParameterIndex(size_t(spectralSlot), p)]->load(std::memory_order_relaxed);
                 node.spectralMorph = spectralMorphFromValues(v);
+            }
+        }
+        if (node.type == NodeType::harmonics) {
+            const int slot = routingFxSlot(node.id);
+            if (slot > 0) {
+                const auto base = 94 + size_t(slot - 1) * 3;
+                node.enabled = values[base]->load(std::memory_order_relaxed) >= .5f;
+                node.mix = values[base + 1]->load(std::memory_order_relaxed) * .01f;
+                for (size_t field = 0; field < harmonicsParameterCount; ++field)
+                    node.harmonics.values[field] = values[harmonicsParameterIndex(size_t(slot), field)]->load(std::memory_order_relaxed);
             }
         }
         if (node.type == NodeType::autoLevel) {
@@ -2082,6 +2127,39 @@ bool Processor::setMultibandLinearPhase(size_t slot, bool enabled, juce::String&
         if (node->crossoverLinearPhase == enabled) return true;
         const bool wasPending = restartPending;
         node->crossoverLinearPhase = enabled;
+        if (!setRoutingGraphLocked(graph, error)) return false;
+        requestActivation = restartPending || wasPending;
+    }
+    updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true).withLatencyChanged(requestActivation));
+    return true;
+}
+
+bool Processor::harmonicsMatch(size_t slot, bool active) const {
+    if (!harmonicsParameterId(slot, 0).isNotEmpty()) return false;
+    const std::lock_guard<std::recursive_mutex> lock(controlMutex);
+    const auto& graph = active && prepared ? routingActive : routingDraft;
+    const auto node = std::find_if(graph.nodes.begin(), graph.nodes.end(), [slot](const auto& n) {
+        return n.type == NodeType::harmonics && routingFxSlot(n.id) == int(slot);
+    });
+    return node != graph.nodes.end() && node->harmonicsMatch;
+}
+
+bool Processor::setHarmonicsMatch(size_t slot, bool enabled, juce::String& error) {
+    bool requestActivation = false;
+    {
+        const std::lock_guard<std::recursive_mutex> lock(controlMutex);
+        auto graph = routingDraft;
+        const auto node = std::find_if(graph.nodes.begin(), graph.nodes.end(), [slot](const auto& n) {
+            return n.type == NodeType::harmonics && routingFxSlot(n.id) == int(slot);
+        });
+        if (!harmonicsParameterId(slot, 0).isNotEmpty() || node == graph.nodes.end()) {
+            error = "This Harmonics node is no longer in the patch.";
+            return false;
+        }
+        error.clear();
+        if (node->harmonicsMatch == enabled) return true;
+        const bool wasPending = restartPending;
+        node->harmonicsMatch = enabled;
         if (!setRoutingGraphLocked(graph, error)) return false;
         requestActivation = restartPending || wasPending;
     }
@@ -2318,8 +2396,13 @@ bool Processor::setRoutingGraphImpl(const Graph& graph, juce::String& error, con
                                 setParameterValue(parameterIds[spatialEqDynamicParameterIndex(slot, band, p)], dynamics[p]);
                     }
                 }
+                if (slot > 0 && node.type == NodeType::harmonics) {
+                    for (size_t field = 0; field < harmonicsParameterCount; ++field)
+                        if (old == previous.nodes.end() || old->type != node.type || node.harmonics.values[field] != old->harmonics.values[field])
+                            setParameterValue(parameterIds[harmonicsParameterIndex(slot, field)], harmonicsBound(field, node.harmonics.values[field]));
+                }
                 if (slot > 0 && node.type != NodeType::chorale && node.type != NodeType::spectralMorph
-                    && node.type != NodeType::spatialEq && !isCreativeEffect(node.type) && !isUtilityEffect(node.type)) {
+                    && node.type != NodeType::spatialEq && node.type != NodeType::harmonics && !isCreativeEffect(node.type) && !isUtilityEffect(node.type)) {
                     const auto next = processorToneValues(node);
                     const auto before = old == previous.nodes.end() ? next : processorToneValues(*old);
                     if (node.type == NodeType::waveshaper && (old == previous.nodes.end() || node.waveshaper.shape != old->waveshaper.shape))
@@ -2490,6 +2573,7 @@ bool Processor::setModulationState(const ModulationState& state, juce::String& e
         for (size_t i = 0; i < plan.modulatorCount; ++i) if (plan.modulators[i].id == a.modulatorId) source = i;
         for (size_t i = 0; i < parameterIds.size(); ++i) if (a.targetParameterId == parameterIds[i]) target = i;
         if (source == plan.modulatorCount || target == parameterIds.size()) return fail("Unknown modulation source or parameter ID");
+        if (target >= harmonicsParameterStart) return fail("Harmonics controls are host automation only, not modulation targets");
         if (target >= realVoiceParameterStart) {
             const auto field = (target - realVoiceParameterStart) % realVoiceParameterStride;
             if (field == 0 || field == 9) return fail("Real voice On and Source are host automation only");
@@ -2591,6 +2675,7 @@ ModulationSnapshot Processor::getModulationSnapshot() const {
     ModulationSnapshot result;
     result.targets.reserve(parameterIds.size());
     const auto isTarget = [](size_t i) {
+        if (i >= harmonicsParameterStart) return false;
         if (i >= realVoiceParameterStart) {
             const auto field = (i - realVoiceParameterStart) % realVoiceParameterStride;
             return field != 0 && field != 9;

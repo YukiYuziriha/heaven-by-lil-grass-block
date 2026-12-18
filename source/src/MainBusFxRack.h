@@ -9,7 +9,7 @@ namespace vocalstack::mainBusFx {
 
 inline bool bandEligible(NodeType type) noexcept {
     return type == NodeType::chorale || type == NodeType::waveshaper
-        || type == NodeType::equalizer || type == NodeType::spatialEq || isCreativeEffect(type) || isUtilityEffect(type) || type == NodeType::spectralMorph;
+        || type == NodeType::equalizer || type == NodeType::spatialEq || type == NodeType::harmonics || isCreativeEffect(type) || isUtilityEffect(type) || type == NodeType::spectralMorph;
 }
 inline bool eligible(NodeType type) noexcept { return bandEligible(type) || type == NodeType::crossover; }
 inline const RoutingNode* find(const Graph& graph, uint32_t id) {

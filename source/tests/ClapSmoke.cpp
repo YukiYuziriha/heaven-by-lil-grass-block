@@ -11,6 +11,7 @@
 
 #include "AlignReferenceStore.h"
 #include "HostAlignAudio.h"
+#include "Harmonics.h"
 
 #include <algorithm>
 #include <array>
@@ -202,7 +203,7 @@ void checkHostControls(const clap_plugin_factory_t& factory) {
         "Leveler Active", "Doubler Active", "Formant Active", "Bypass", "Output"
     };
     const auto& params = instance.get<clap_plugin_params_t>(CLAP_EXT_PARAMS);
-    expect(params.count(instance.plugin) == 4339, "Expected 4259 existing controls and 80 Real voice controls");
+    expect(params.count(instance.plugin) == 4339 + 15 * vocalstack::harmonicsParameterCount, "Expected Harmonics controls appended after existing controls");
     for (uint32_t i = 0; i < params.count(instance.plugin); ++i) {
         clap_param_info_t info{};
         expect(params.get_info(instance.plugin, i, &info), "Host parameter metadata missing");
@@ -251,13 +252,22 @@ void checkHostControls(const clap_plugin_factory_t& factory) {
                 + std::string(fields[offset % fields.size()]);
             expect(expected == info.name, ("Auto Level append order mismatch: " + expected).c_str());
         }
-        if (i >= 4259) {
+        if (i >= 4259 && i < 4339) {
             constexpr std::array<std::string_view, 10> fields{"Real Active", "Real Gain", "Real Pan", "Real Delay",
                 "Real Detune", "Real Formant", "Real Depth", "Real Rate", "Real Pitch", "Source"};
             const auto offset = i - 4259;
             const auto expected = "Voice " + std::to_string(1 + offset / fields.size()) + " "
                 + std::string(fields[offset % fields.size()]);
             expect(expected == info.name, ("Real voice append order mismatch: " + expected).c_str());
+        }
+        if (i >= 4339) {
+            const auto offset = i - 4339;
+            const auto slot = 1 + offset / vocalstack::harmonicsParameterCount;
+            const auto field = offset % vocalstack::harmonicsParameterCount;
+            const auto& descriptor = vocalstack::harmonicsParameters[field];
+            const auto expected = "FX " + std::to_string(slot) + " Harmonics " + descriptor.id;
+            expect(expected == info.name && bool(info.flags & CLAP_PARAM_IS_STEPPED) == descriptor.discrete,
+                   "Harmonics append order or continuous/stepped automation changed");
         }
         if (i >= 4079 && i < 4259) {
             constexpr std::array<std::string_view, 12> fields{"Retune", "Amount", "Flex", "Humanize",
@@ -312,7 +322,7 @@ void checkHostControls(const clap_plugin_factory_t& factory) {
            "Output remote controls are mapped incorrectly");
     for (size_t i = 2; i < CLAP_REMOTE_CONTROLS_COUNT; ++i)
         expect(page.param_ids[i] == CLAP_INVALID_ID, "An unused Output remote slot is not empty");
-    std::cout << "4339 automatable parameters and two remote pages verified; original indices unchanged\n";
+    std::cout << params.count(instance.plugin) << " automatable parameters and two remote pages verified; original indices unchanged\n";
 }
 
 void checkState(const clap_plugin_factory_t& factory) {

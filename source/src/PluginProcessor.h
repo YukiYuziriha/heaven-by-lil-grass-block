@@ -347,9 +347,25 @@ inline const char* voiceRealParameterId(size_t slot, size_t field) noexcept {
 inline const char* voiceRealModeParameterId(size_t slot) noexcept {
     return voiceRealParameterId(slot, 9);
 }
+inline constexpr size_t harmonicsParameterStart = realVoiceParameterStart + 8 * realVoiceParameterStride;
+inline constexpr size_t harmonicsParameterIndex(size_t slot, size_t field) noexcept {
+    return harmonicsParameterStart + (slot - 1) * harmonicsParameterCount + field;
+}
+inline const auto harmonicsParameterIdStorage = [] {
+    std::array<std::string, 15 * harmonicsParameterCount> ids;
+    for (size_t slot = 1; slot < 16; ++slot)
+        for (size_t field = 0; field < harmonicsParameterCount; ++field)
+            ids[harmonicsParameterIndex(slot, field) - harmonicsParameterStart] = "fx" + std::to_string(slot)
+                + "Harmonics" + harmonicsParameters[field].id;
+    return ids;
+}();
+inline juce::String harmonicsParameterId(size_t slot, size_t field) {
+    return slot > 0 && slot < 16 && field < harmonicsParameterCount
+        ? juce::String(harmonicsParameterIdStorage[harmonicsParameterIndex(slot, field) - harmonicsParameterStart]) : juce::String();
+}
 inline const auto parameterIds = [] {
     static_assert(crossoverSlopeParameterStart + 15 == tuneParameterStart);
-    std::array<const char*, realVoiceParameterStart + 8 * realVoiceParameterStride> ids{};
+    std::array<const char*, harmonicsParameterStart + 15 * harmonicsParameterCount> ids{};
     for (size_t i = 0; i < legacyParameterIds.size(); ++i) ids[i] = legacyParameterIds[i];
     for (size_t i = 0; i < toneParameterIdStorage.size(); ++i)
         ids[legacyParameterIds.size() + i] = toneParameterIdStorage[i].c_str();
@@ -385,6 +401,8 @@ inline const auto parameterIds = [] {
         ids[crossoverSlopeParameterStart + slot - 1] = crossoverSlopeParameterId(slot);
     for (size_t i = 0; i < realVoiceIdStorage.size(); ++i)
         ids[realVoiceParameterStart + i] = realVoiceIdStorage[i].c_str();
+    for (size_t i = 0; i < harmonicsParameterIdStorage.size(); ++i)
+        ids[harmonicsParameterStart + i] = harmonicsParameterIdStorage[i].c_str();
     return ids;
 }();
 static_assert(parameterIds.size() <= ModulationBackend::maxTargets);
@@ -536,6 +554,8 @@ public:
     static constexpr auto showPluginLatencyOption = "showPluginLatency";
     LatencyReadout getLatencyReadout() const;
     bool multibandLinearPhase(size_t slot, bool active = false) const;
+    bool harmonicsMatch(size_t slot, bool active = false) const;
+    bool setHarmonicsMatch(size_t slot, bool enabled, juce::String& error);
     bool setMultibandLinearPhase(size_t slot, bool enabled, juce::String& error);
     bool setRoutingGraph(const Graph&, juce::String& error);
     bool ensureSidechainBlend(juce::String& error);
