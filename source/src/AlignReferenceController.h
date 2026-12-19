@@ -29,7 +29,13 @@ public:
     void tick();
     bool copyVoiceLanes(uint64_t&, std::array<ReferenceLane, 8>&, heaven::align::TempoMap* = nullptr);
     ReferenceViewCallbacks callbacks();
-    using SavedLanes = std::array<ReferenceLane, 9>;
+    struct HostRegionGroup { juce::String name; ReferenceLane clips; };
+    juce::String importHostRegions(ReferenceLane, bool guide, juce::String laneName, bool* succeeded = nullptr);
+    juce::String importHostGroups(std::vector<HostRegionGroup>, bool guide, bool* succeeded = nullptr);
+    void invalidateHostGuide();
+    void setHostMode(bool);
+    void setHostTempo(heaven::align::TempoMap);
+    using SavedLanes = std::array<ReferenceLane, 17>;
     struct SaveSnapshot {
         juce::ValueTree metadata;
         SavedLanes lanes;
@@ -71,6 +77,12 @@ private:
     std::array<bool, 8> alignedVoices{};
     struct History { ReferenceLane first; std::array<ReferenceLane, 7> rest; std::array<bool, 8> aligned; };
     std::vector<History> history;
+    History dormant{};
+    std::vector<History> dormantHistory;
+    std::string dormantReference = "local", dormantActive = "local";
+    bool hostMode = false, dormantShared = false;
+    std::array<juce::String, 8> hostLaneNames;
+    void swapModeBanks();
     bool editLane(const std::string&, const std::function<bool(ReferenceLane&)>&);
     mutable ReferenceLane detailCache;
     std::string activeLane = "local";
@@ -85,6 +97,8 @@ private:
     uint64_t viewportRestoreRevision = 0;
     uint32_t lastRefresh = 0, lastHeartbeat = 0;
     heaven::align::TempoMap tempo;
+    bool authoritativeHostTempo = false;
+    std::atomic<bool> observedTransport{false};
     std::atomic<double> playheadBeat{0.0}, renderRate{48000.0};
     std::atomic<double> barStartBeat{0.0}, beatUnit{1.0};
     std::atomic<int64_t> barNumber{0};

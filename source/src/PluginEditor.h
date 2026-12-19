@@ -30,7 +30,11 @@ constexpr int stackBottomPadding = 12, latencyLabelWidth = 232;
 constexpr int defaultWindowHeight = editorHeight + baseDrawerHeight + presetFooterHeight;
 }
 
-class Editor final : public juce::AudioProcessorEditor, private juce::Timer {
+class Editor final : public juce::AudioProcessorEditor,
+#if JucePlugin_Enable_ARA
+                     public juce::AudioProcessorEditorARAExtension,
+#endif
+                     private juce::Timer {
 public:
     explicit Editor(Processor&);
     ~Editor() override;

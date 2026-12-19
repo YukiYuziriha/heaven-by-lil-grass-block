@@ -2,6 +2,7 @@
 #include "PluginEditor.h"
 #include "ProcessorRoutingState.h"
 #include "Vst3SpatialEqAutomation.h"
+#include <bit>
 
 namespace vocalstack {
 namespace {
@@ -547,6 +548,10 @@ bool Processor::isBusesLayoutSupported(const BusesLayout& layout) const {
 }
 
 void Processor::prepareToPlay(double sampleRate, int maxBlock) {
+#if JucePlugin_Enable_ARA
+    araDry.setSize(getMainBusNumInputChannels(), maxBlock);
+    prepareToPlayForARA(sampleRate, maxBlock, getMainBusNumInputChannels(), getProcessingPrecision());
+#endif
     align.prepare(sampleRate, maxBlock);
     const std::lock_guard<std::recursive_mutex> lock(controlMutex);
     processingSampleRate = sampleRate;
@@ -585,6 +590,9 @@ void Processor::prepareToPlay(double sampleRate, int maxBlock) {
 }
 
 void Processor::releaseResources() {
+#if JucePlugin_Enable_ARA
+    releaseResourcesForARA();
+#endif
     stopAlignAudition();
     const std::lock_guard<std::recursive_mutex> lock(controlMutex);
     prepared = false; // Called by the host with processing quiescent.
@@ -690,8 +698,103 @@ void Processor::resetFilterMotionRuntime() noexcept {
         for (auto& envelope : slot) envelope.publish({});
 }
 
+#if JucePlugin_Enable_ARA
+void Processor::setAraMode(bool enabled, bool explicitChoice) {
+    const std::lock_guard<std::recursive_mutex> lock(controlMutex);
+    if (explicitChoice) araModeExplicit = true;
+    if (araMode.load() == enabled) return;
+    uint8_t activeModes = 0, enabledVoices = 0;
+    for (size_t slot = 0; slot < 8; ++slot) {
+        if (isVoiceReal(slot)) activeModes |= uint8_t(1u << slot);
+        if (values[realVoiceParameterIndex(slot, 0)]->load() >= .5f) enabledVoices |= uint8_t(1u << slot);
+    }
+    araMode.store(enabled);
+    alignReference.setHostMode(enabled);
+    if (enabled) araPreviousGuideIds = araDocumentIds(true);
+    for (size_t slot = 0; slot < 8; ++slot) {
+        if (bool(activeModes & (1u << slot)) != bool(otherAraVoiceModes & (1u << slot)))
+            setParameterValue(voiceRealModeParameterId(slot), bool(otherAraVoiceModes & (1u << slot)) ? 1.f : 0.f);
+        if (bool(enabledVoices & (1u << slot)) != bool(otherAraEnabledVoices & (1u << slot)))
+            setParameterValue(voiceRealParameterId(slot, 0), bool(otherAraEnabledVoices & (1u << slot)) ? 1.f : 0.f);
+    }
+    otherAraVoiceModes = activeModes;
+    otherAraEnabledVoices = enabledVoices;
+    alignPlaybackRevision = std::numeric_limits<uint64_t>::max();
+    alignPlaybackGeneration.fetch_add(1, std::memory_order_release);
+    updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
+}
+void Processor::flushAraPublications() {
+    std::lock_guard lock(araPublicationMutex);
+    if (!araPublicationGeneration) return;
+    if (araPublicationGeneration != alignPlaybackGeneration.load(std::memory_order_acquire)
+        || publishAraAudio(araPendingPublications)) {
+        araPendingPublications.clear();
+        araPublicationGeneration = 0;
+    }
+}
+bool Processor::araReferenceIsCurrent() {
+    if (!araMode.load()) return true;
+    const auto guides = araDocumentIds(true);
+    const auto dubs = araDocumentIds(false);
+    const auto state = alignReference.callbacks().snapshot();
+    for (const auto& lane : state.lanes) {
+        if (!lane.reference) continue;
+        return std::none_of(lane.clips.begin(), lane.clips.end(), [&](const auto& clip) {
+            if (clip.id.starts_with("ara-guide-")) return !std::binary_search(guides.begin(), guides.end(), clip.id);
+            if (clip.id.starts_with("ara-dub-")) return !std::binary_search(dubs.begin(), dubs.end(), clip.id);
+            return false;
+        });
+    }
+    return true;
+}
+#endif
 ReferenceViewCallbacks Processor::referenceViewCallbacks() {
     auto callbacks = alignReference.callbacks();
+#if JucePlugin_Enable_ARA
+    callbacks.araAvailable = [this] { return isEditorView() || isPlaybackRenderer(); };
+    callbacks.araMode = [this] { return araMode.load(); };
+    callbacks.setAraMode = [this](bool enabled) { setAraMode(enabled, true); };
+    callbacks.importAraSelection = [this](bool guide) { return importAraSelection(guide); };
+    const auto snapshot = callbacks.snapshot;
+    callbacks.snapshot = [this, snapshot] {
+        auto state = snapshot();
+        if (!araMode.load()) return state;
+        const auto available = araDocumentIds(false);
+        const auto guides = araDocumentIds(true);
+        const auto local = araPlaybackIds();
+        const auto published = araPublishedIds();
+        for (const auto& id : published) state.revision ^= std::hash<std::string>{}(id) * 1099511628211ull;
+        for (const auto& id : available) state.revision ^= std::hash<std::string>{}(id);
+        for (const auto& id : guides) state.revision ^= std::hash<std::string>{}(id) * 16777619u;
+        for (auto& lane : state.lanes) {
+            if (std::any_of(lane.clips.begin(), lane.clips.end(), [&](const auto& clip) {
+                    if (clip.id.starts_with("ara-dub-")) return !std::binary_search(available.begin(), available.end(), clip.id);
+                    if (clip.id.starts_with("ara-guide-")) return !std::binary_search(guides.begin(), guides.end(), clip.id);
+                    return false;
+                })) lane.alignmentMessage = "Host item changed, removed or rebound. Select it in the DAW and bind again.";
+            else if (!lane.aligning) {
+                bool remote = false, pending = false;
+                for (const auto& clip : lane.clips)
+                    if (clip.id.starts_with("ara-dub-") && !std::binary_search(local.begin(), local.end(), clip.id)) {
+                        remote = true;
+                        pending |= !std::binary_search(published.begin(), published.end(), clip.id);
+                    }
+                if (remote && lane.alignmentMessage.isEmpty()) lane.alignmentMessage = pending ? "Preparing host playback…" : "Published to the assigned ARA instance.";
+            }
+        }
+        return state;
+    };
+    const auto alignClip = callbacks.alignClip;
+    callbacks.alignClip = [this, alignClip](const std::string& lane, const std::string& clip, auto done) {
+        if (!araReferenceIsCurrent()) { if (done) done("Host reference changed or is unavailable. Rebind the guide."); return; }
+        alignClip(lane, clip, std::move(done));
+    };
+    const auto alignLane = callbacks.alignLane;
+    callbacks.alignLane = [this, alignLane](const std::string& lane, auto done) {
+        if (!araReferenceIsCurrent()) { if (done) done("Host reference changed or is unavailable. Rebind the guide."); return; }
+        alignLane(lane, std::move(done));
+    };
+#endif
     callbacks.audition = [this](size_t slot, double first, double last) {
         startAlignAudition(slot, first, last);
     };
@@ -740,6 +843,7 @@ void Processor::renderAlignAudition(juce::AudioBuffer<float>& audio, const Align
         if (audioAuditionWaitFrames >= uint64_t(2.0 * processingSampleRate)) finish();
         return;
     }
+    if (playback->auditionPlayback) playback = playback->auditionPlayback.get();
     if (!playback->lanes[slot].assigned) {
         finish();
         return;
@@ -835,18 +939,29 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
     auto auxiliary = getBusBuffer(audio, true, 1);
     sidechainChannels.store(auxiliaryChannels, std::memory_order_relaxed);
     // Align: capture dub (main input) + guide (sidechain); play the aligned dub in front of the graph.
+    const auto* playback = alignPlaybackExchange.acquire();
+    const auto playbackGeneration = alignPlaybackGeneration.load(std::memory_order_acquire);
+    const bool playbackCurrent = playback && playback->generation == playbackGeneration
+        && std::abs(playback->rate - processingSampleRate) < 1e-6;
+    bool playbackReady = playbackCurrent && hasPpq;
+    bool useHostRegions = false, araDryReady = false;
+#if JucePlugin_Enable_ARA
+    useHostRegions = araMode.load() && isPlaybackRenderer();
+    if (isPlaybackRenderer()) {
+        const bool allowAra = useHostRegions && !hostBypass && samples <= araDry.getNumSamples();
+        prepareAraReplacement(allowAra && playbackReady, allowAra);
+        if (auto* playhead = getPlayHead()) processBlockForARA(mainInput, isRealtime(), playhead);
+        araDryReady = araDryAvailable();
+        if (useHostRegions) playbackReady = playbackReady && araReplacementApplied();
+    }
+#endif
     const float* alignDub[2] = {mainInput.getReadPointer(0), mainInput.getReadPointer(std::min(1, mainInput.getNumChannels() - 1))};
     const float* alignGuide[2] = {auxiliaryChannels > 0 ? auxiliary.getReadPointer(0) : nullptr,
         auxiliaryChannels > 0 ? auxiliary.getReadPointer(std::min(1, auxiliaryChannels - 1)) : nullptr};
     const float* alignedL = nullptr;
     const float* alignedR = nullptr;
-    const bool alignActive = !hostBypass && align.process(alignDub, std::min(2, mainInput.getNumChannels()),
+    const bool alignActive = !useHostRegions && !hostBypass && align.process(alignDub, std::min(2, mainInput.getNumChannels()),
         alignGuide, std::min(2, auxiliaryChannels), samples, playing && hasSamplePosition, samplePosition, alignedL, alignedR, ppq, bpm);
-    const auto* playback = alignPlaybackExchange.acquire();
-    const auto playbackGeneration = alignPlaybackGeneration.load(std::memory_order_acquire);
-    const bool playbackCurrent = playback && playback->generation == playbackGeneration
-        && std::abs(playback->rate - processingSampleRate) < 1e-6;
-    const bool playbackReady = playbackCurrent && hasPpq;
     const bool modulationIdle = modulation.isIdle();
     const auto blockBaseSettings = settings();
     std::array<NodeType, 16> motionTypes{};
@@ -894,6 +1009,13 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
         if (motionActive) count = std::min(count, 32);
         const float* input[2] = {alignActive ? alignedL + offset : mainInput.getReadPointer(0, offset),
             alignActive ? alignedR + offset : mainInput.getReadPointer(std::min(1, mainInput.getNumChannels() - 1), offset)};
+        const float* dryInput[2]{};
+#if JucePlugin_Enable_ARA
+        if (araDryReady) {
+            dryInput[0] = araDry.getReadPointer(0, offset);
+            dryInput[1] = araDry.getReadPointer(std::min(1, araDry.getNumChannels() - 1), offset);
+        }
+#endif
         const float* donor[2] = {auxiliaryChannels > 0 ? auxiliary.getReadPointer(0, offset) : nullptr,
             auxiliaryChannels > 0 ? auxiliary.getReadPointer(std::min(1, auxiliaryChannels - 1), offset) : nullptr};
         float* output[2] = {mainOutput.getWritePointer(0, offset), mainOutput.getWritePointer(std::min(1, mainOutput.getNumChannels() - 1), offset)};
@@ -911,7 +1033,7 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
                                 ppq + offset * beatPerSample, beatPerSample, offset == 0 && discontinuity);
         const auto renderSpan = [&](const Settings& base) {
             if (!motionActive) {
-                engine.process(input, output, count, base, hostBypass, donor, auxiliaryChannels, vst3SpatialAutomation, offset);
+                engine.process(input, output, count, base, hostBypass, donor, auxiliaryChannels, vst3SpatialAutomation, offset, araDryReady ? dryInput : nullptr);
                 return;
             }
             auto effective = base;
@@ -937,7 +1059,7 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
             // Analysis reads the unmodified input, and only affects later spans.
             if (detectPitch)
                 for (int i = 0; i < count; ++i) filterMotionInput.feed(.5f * (input[0][i] + input[1][i]));
-            engine.process(input, output, count, effective, hostBypass, donor, auxiliaryChannels, vst3SpatialAutomation, offset);
+            engine.process(input, output, count, effective, hostBypass, donor, auxiliaryChannels, vst3SpatialAutomation, offset, araDryReady ? dryInput : nullptr);
         };
         if (modulationIdle || modulation.targets().empty()) renderSpan(blockBaseSettings);
         else renderSpan(settingsFromValues(effectiveValues));
@@ -1074,6 +1196,13 @@ juce::ValueTree Processor::copyState() {
     auto state = parameters.copyState();
     state.setProperty("skin", getSkin(), nullptr);
     state.setProperty("alignMix", align.getMix(), nullptr);
+#if JucePlugin_Enable_ARA
+    state.setProperty("araMode", araMode.load(), nullptr);
+    state.setProperty("otherAraVoiceModes", int(otherAraVoiceModes), nullptr);
+    state.setProperty("otherAraEnabledVoices", int(otherAraEnabledVoices), nullptr);
+    state.setProperty("araOwnerId", araOwnerId, nullptr);
+    state.setProperty("araModeExplicit", araModeExplicit, nullptr);
+#endif
     state.setProperty("alignAligned", align.getUseAligned(), nullptr);
     state.setProperty("alignSettings", juce::String(heaven::align::settingsToSpec(align.settings())), nullptr);
     state.setProperty("motionPercent", getMotionPercent(), nullptr);
@@ -1540,6 +1669,13 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake, De
         || static_cast<bool>(restored.getProperty("advancedInitialized", hasAdvancedState));
     skin.store(std::clamp(int(restored.getProperty("skin",
         static_cast<bool>(restored.getProperty(themeProperty, false)) ? 1 : 0)), 0, 3), std::memory_order_relaxed);
+#if JucePlugin_Enable_ARA
+    araMode.store(bool(restored.getProperty("araMode", false)));
+    otherAraVoiceModes = uint8_t(int(restored.getProperty("otherAraVoiceModes", 0)) & 255);
+    otherAraEnabledVoices = uint8_t(int(restored.getProperty("otherAraEnabledVoices", 0)) & 255);
+    araOwnerId = restored.getProperty("araOwnerId", araOwnerId).toString();
+    araModeExplicit = bool(restored.getProperty("araModeExplicit", false));
+#endif
     align.setMix(std::clamp(float(double(restored.getProperty("alignMix", 1.0))), 0.f, 1.f));
     align.setUseAligned(bool(restored.getProperty("alignAligned", false)));
     const auto alignSettings = heaven::align::settingsFromSpec(restored.getProperty("alignSettings", {}).toString().toStdString());
@@ -1549,6 +1685,11 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake, De
     if (withAlignTake) {
         stopAlignAudition();
         alignReference.restore(reference, decoded ? &decoded->lanes : nullptr);
+#if JucePlugin_Enable_ARA
+        alignReference.setHostMode(araMode.load());
+#else
+        alignReference.setHostMode(false);
+#endif
         std::array<heaven::align::ReferenceLane, 8> lanes;
         auto revision = std::numeric_limits<uint64_t>::max();
         if (alignReference.copyVoiceLanes(revision, lanes)) {
@@ -1823,21 +1964,104 @@ void Processor::timerCallback() {
     bool requestActivation = false;
     {
         const std::lock_guard<std::recursive_mutex> lock(controlMutex);
-        if (!prepared) return;
+#if JucePlugin_Enable_ARA
+        if (isEditorView() || isPlaybackRenderer()) {
+            registerAraOwner();
+            if (!araModeExplicit && !araMode.load()) setAraMode(true, false);
+        }
+#endif
+        if (!prepared
+#if JucePlugin_Enable_ARA
+            && !isEditorView()
+#endif
+        ) return;
         alignPlaybackExchange.collect();
         const double playbackTempo = hostTempo.load(std::memory_order_relaxed);
         if (playbackTempo != alignPlaybackTempo || processingSampleRate != alignPlaybackRate)
             alignPlaybackRevision = std::numeric_limits<uint64_t>::max();
+#if JucePlugin_Enable_ARA
+        const auto availableIds = araMode.load() ? araPlaybackIds() : std::vector<std::string>{};
+        const auto documentIds = araMode.load() ? araDocumentIds(false) : std::vector<std::string>{};
+        const auto guideIds = araMode.load() ? araDocumentIds(true) : std::vector<std::string>{};
+        if (guideIds != araPreviousGuideIds) {
+            araPreviousGuideIds = guideIds;
+            alignReference.invalidateHostGuide();
+        }
+        if (documentIds != araPreviousDocumentIds) {
+            araPreviousDocumentIds = documentIds;
+            alignPlaybackRevision = std::numeric_limits<uint64_t>::max();
+        }
+        uint8_t activeModes = 0;
+        for (size_t slot = 0; slot < 8; ++slot)
+            if (isVoiceReal(slot)) activeModes |= uint8_t(1u << slot);
+        if (araMode.load() && activeModes != previousAraVoiceModes) {
+            alignPlaybackRevision = std::numeric_limits<uint64_t>::max();
+            previousAraVoiceModes = activeModes;
+        }
+        if (availableIds != araPreviousIds) {
+            araPreviousIds = availableIds;
+            alignPlaybackRevision = std::numeric_limits<uint64_t>::max();
+        }
+#endif
         std::array<heaven::align::ReferenceLane, 8> lanes;
         heaven::align::TempoMap tempo;
         if (alignReference.copyVoiceLanes(alignPlaybackRevision, lanes, &tempo)) {
+            std::array<heaven::align::ReferenceLane, 8> auditionLanes;
+#if JucePlugin_Enable_ARA
+            const bool hostMode = araMode.load() && (isPlaybackRenderer() || isEditorView());
+            if (hostMode) auditionLanes = lanes;
+            std::vector<std::string> attached;
+            heaven::align::ReferenceLane remoteClips;
+            for (size_t slot = 0; slot < lanes.size(); ++slot) {
+                auto& lane = lanes[slot];
+                std::erase_if(lane, [&](const auto& clip) {
+                    const bool hostClip = clip.id.starts_with("ara-");
+                    const bool local = std::binary_search(availableIds.begin(), availableIds.end(), clip.id);
+                    const bool validDub = bool(activeModes & (1u << slot)) && hostClip && local;
+                    if (hostMode && validDub) attached.push_back(clip.id);
+                    if (hostMode && !local && clip.id.starts_with("ara-dub-")
+                        && std::binary_search(documentIds.begin(), documentIds.end(), clip.id)) remoteClips.push_back(clip);
+                    return hostMode ? !validDub : hostClip;
+                });
+            }
+            configureAraReplacement(attached);
+#endif
             alignPlaybackTempo = playbackTempo;
             alignPlaybackRate = processingSampleRate;
             const auto generation = alignPlaybackGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
             const auto rate = processingSampleRate;
-            alignPlaybackWorker.addJob([this, lanes = std::move(lanes), tempo = std::move(tempo), generation, rate, playbackTempo] {
+            alignPlaybackWorker.addJob([this, lanes = std::move(lanes), auditionLanes = std::move(auditionLanes), tempo = std::move(tempo), generation, rate, playbackTempo
+#if JucePlugin_Enable_ARA
+                , remoteClips = std::move(remoteClips), hostMode
+#endif
+            ] {
                 try {
                     auto result = AlignPlayback::render(lanes, rate, playbackTempo, &tempo);
+                    if (result && std::any_of(auditionLanes.begin(), auditionLanes.end(), [](const auto& lane) { return !lane.empty(); }))
+                        result->auditionPlayback = AlignPlayback::render(auditionLanes, rate, playbackTempo, &tempo);
+#if JucePlugin_Enable_ARA
+                    if (hostMode && alignPlaybackGeneration.load(std::memory_order_acquire) == generation) {
+                        std::vector<AraPublication> publications;
+                        const auto secondsAt = [&](double beat) { return tempo.observations().empty() ? beat * 60.0 / playbackTempo : tempo.secondsAt(beat); };
+                        for (const auto& clip : remoteClips) {
+                            auto [left, right] = heaven::align::renderReferenceStereo({clip}, clip.beat, clip.beat + clip.beats, unsigned(rate), secondsAt);
+                            if (left.empty() || left.size() != right.size()) {
+                                publications.push_back({clip.id, rate, {}, {}, 0});
+                                continue;
+                            }
+                            uint64_t fingerprint = 14695981039346656037ull;
+                            for (const auto* channel : {&left, &right}) for (const float sample : *channel) {
+                                fingerprint ^= std::bit_cast<uint32_t>(sample); fingerprint *= 1099511628211ull;
+                            }
+                            publications.push_back({clip.id, rate, std::move(left), std::move(right), fingerprint});
+                        }
+                        std::lock_guard lock(araPublicationMutex);
+                        if (alignPlaybackGeneration.load(std::memory_order_acquire) == generation) {
+                            araPendingPublications = std::move(publications);
+                            araPublicationGeneration = generation;
+                        }
+                    }
+#endif
                     if (result && alignPlaybackGeneration.load(std::memory_order_acquire) == generation) {
                         result->generation = generation;
                         alignPlaybackExchange.publish(std::move(result));
@@ -1847,6 +2071,10 @@ void Processor::timerCallback() {
                 }
             });
         }
+#if JucePlugin_Enable_ARA
+        flushAraPublications();
+#endif
+        if (!prepared) return;
         engine.collectRetiredGraphs();
         const auto graph = processingGraph(routingDraft);
         const auto requirements = processingRequirements(graph);

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(VocalStack VERSION 1.20.4 LANGUAGES C CXX)
+project(VocalStack VERSION 1.21.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
@@ -9,7 +9,7 @@ endif()
 include(FetchContent)
 option(VOCALSTACK_BUILD_PLUGIN "Build the CLAP and VST3 plugins" ON)
 option(VOCALSTACK_BUILD_TESTS "Build the DSP and host validation tests" ON)
-option(VOCALSTACK_BUILD_ARA "Build the HEAVEN Align ARA VST3" OFF)
+option(VOCALSTACK_BUILD_ARA "Enable ARA in the HEAVEN VST3" OFF)
 set(VOCALSTACK_ARA_SDK_PATH "" CACHE PATH "Local checkout of the pinned Celemony ARA SDK")
 option(VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW "Build the standalone Spatial EQ GUI preview" OFF)
 
@@ -40,6 +40,20 @@ if(VOCALSTACK_BUILD_PLUGIN OR VOCALSTACK_BUILD_ARA OR VOCALSTACK_BUILD_SPATIAL_E
     endif()
 endif()
 
+if(VOCALSTACK_BUILD_ARA)
+    if(NOT VOCALSTACK_ARA_SDK_PATH)
+        FetchContent_Declare(heaven_ara_sdk
+            GIT_REPOSITORY https://github.com/Celemony/ARA_SDK.git
+            GIT_TAG e723ce48a917b1ce2d7851c78e468f36b51ea151)
+        FetchContent_GetProperties(heaven_ara_sdk)
+        if(NOT heaven_ara_sdk_POPULATED)
+            FetchContent_Populate(heaven_ara_sdk)
+        endif()
+        set(VOCALSTACK_ARA_SDK_PATH "${heaven_ara_sdk_SOURCE_DIR}")
+    endif()
+    juce_set_ara_sdk_path("${VOCALSTACK_ARA_SDK_PATH}")
+endif()
+
 if(VOCALSTACK_BUILD_PLUGIN)
     FetchContent_Declare(clap_juce
         GIT_REPOSITORY https://github.com/free-audio/clap-juce-extensions.git
@@ -62,6 +76,9 @@ if(VOCALSTACK_BUILD_PLUGIN)
         FORMATS VST3
         VST3_CATEGORIES Fx Tools
         VST3_AUTO_MANIFEST FALSE
+        IS_ARA_EFFECT ${VOCALSTACK_BUILD_ARA}
+        ARA_FACTORY_ID "\"audio.vocalstack.effect.arafactory.1\""
+        ARA_DOCUMENT_ARCHIVE_ID "\"audio.vocalstack.effect.aradocumentarchive.1\""
         NEEDS_MIDI_INPUT TRUE
         EDITOR_WANTS_KEYBOARD_FOCUS TRUE
         COPY_PLUGIN_AFTER_BUILD FALSE)
@@ -72,6 +89,9 @@ if(VOCALSTACK_BUILD_PLUGIN)
     target_link_libraries(VocalStack PUBLIC VocalStackFonts)
     target_sources(VocalStack PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/MeterPanel.cpp src/SpatialEqView.cpp
         src/SpatialEqResponse.cpp src/AlignReferenceController.cpp)
+    if(VOCALSTACK_BUILD_ARA)
+        target_sources(VocalStack PRIVATE src/ARAAlignPlugin.cpp)
+    endif()
     target_compile_definitions(VocalStack PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0)
     target_link_libraries(VocalStack PRIVATE
@@ -92,36 +112,6 @@ if(VOCALSTACK_BUILD_PLUGIN)
             APPEND DEPENDS "${vocalstack_version_info}/Info.txt")
         target_sources(VocalStack_CLAP PRIVATE $<TARGET_OBJECTS:VocalStack_rc_lib>)
     endif()
-endif()
-
-if(VOCALSTACK_BUILD_ARA)
-    if(NOT VOCALSTACK_ARA_SDK_PATH)
-        FetchContent_Declare(heaven_ara_sdk
-            GIT_REPOSITORY https://github.com/Celemony/ARA_SDK.git
-            GIT_TAG e723ce48a917b1ce2d7851c78e468f36b51ea151)
-        FetchContent_GetProperties(heaven_ara_sdk)
-        if(NOT heaven_ara_sdk_POPULATED)
-            FetchContent_Populate(heaven_ara_sdk)
-        endif()
-        set(VOCALSTACK_ARA_SDK_PATH "${heaven_ara_sdk_SOURCE_DIR}")
-    endif()
-    juce_set_ara_sdk_path("${VOCALSTACK_ARA_SDK_PATH}")
-    juce_add_plugin(HeavenAlignARA
-        COMPANY_NAME "lil grass block"
-        BUNDLE_ID audio.vocalstack.align.ara
-        PLUGIN_MANUFACTURER_CODE VoSt
-        PLUGIN_CODE Va01
-        PRODUCT_NAME "HEAVEN Align (ARA)"
-        FORMATS VST3
-        VST3_CATEGORIES Fx Tools
-        VST3_AUTO_MANIFEST FALSE
-        IS_ARA_EFFECT TRUE
-        COPY_PLUGIN_AFTER_BUILD FALSE)
-    target_sources(HeavenAlignARA PRIVATE src/ARAAlignPlugin.cpp)
-    target_compile_definitions(HeavenAlignARA PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
-        JUCE_VST3_CAN_REPLACE_VST2=0)
-    target_link_libraries(HeavenAlignARA PRIVATE signalsmith-stretch
-        juce::juce_audio_processors juce::juce_audio_formats juce::juce_recommended_config_flags)
 endif()
 
 if(VOCALSTACK_BUILD_SPATIAL_EQ_PREVIEW)

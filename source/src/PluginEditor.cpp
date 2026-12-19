@@ -142,7 +142,11 @@ void Editor::SettingsButton::paintButton(Graphics& g, bool hover, bool down) {
 }
 
 Editor::Editor(Processor& processor)
-    : AudioProcessorEditor(processor), owner(processor), presets(processor), globalMix(processor, "globalMix", "MIX", "%"), routingPanel(processor),
+    : AudioProcessorEditor(processor),
+#if JucePlugin_Enable_ARA
+      AudioProcessorEditorARAExtension(&processor),
+#endif
+      owner(processor), presets(processor), globalMix(processor, "globalMix", "MIX", "%"), routingPanel(processor),
       advancedPanel(processor), mainBusFxRack(processor) {
     style.setTooltipThemeSource(*this);
     setLookAndFeel(&style);

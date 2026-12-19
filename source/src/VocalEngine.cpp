@@ -632,7 +632,7 @@ void VocalEngine::renderRecordedSample(RoutingSources& sources, int offset, int 
 void VocalEngine::process(const float* const* input, float* const* output, int count,
                           const Settings& settings, bool hostBypass,
                           const float* const* auxiliary, int auxiliaryChannels,
-                          Vst3SpatialEqAutomation* spatialAutomation, int hostOffset) {
+                          Vst3SpatialEqAutomation* spatialAutomation, int hostOffset, const float* const* dryInput) {
     updateControls(settings, hostBypass);
     if (!auxiliary || auxiliaryChannels <= 0 || !auxiliary[0] || (auxiliaryChannels > 1 && !auxiliary[1]))
         auxiliaryChannels = 0;
@@ -668,7 +668,7 @@ void VocalEngine::process(const float* const* input, float* const* output, int c
             untilUpdate = quantum;
         }
         const int chunk = std::min(untilUpdate, count - offset);
-        processChunk(input, output, offset, chunk, auxiliary, auxiliaryChannels, spatialAutomation, hostOffset);
+        processChunk(input, output, offset, chunk, auxiliary, auxiliaryChannels, spatialAutomation, hostOffset, dryInput);
         untilUpdate -= chunk;
         offset += chunk;
     }
@@ -676,7 +676,7 @@ void VocalEngine::process(const float* const* input, float* const* output, int c
 
 void VocalEngine::processChunk(const float* const* input, float* const* output, int offset, int count,
                                const float* const* auxiliary, int auxiliaryChannels,
-                               Vst3SpatialEqAutomation* spatialAutomation, int hostOffset) {
+                               Vst3SpatialEqAutomation* spatialAutomation, int hostOffset, const float* const* dryInput) {
     routedVoices = routing.beginSpan(defaultRoutedVoices);
     const bool updateSpectral = untilUpdate == quantum;
     const auto& sidechainTarget = targets.sidechainSettings;
@@ -772,15 +772,16 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
         }
         for (int channel = 0; channel < inChannels; ++channel) {
             const float sample = channel == 0 ? left : right;
-            inputMeters[channel].process(sample);
+            const float drySample = dryInput ? sampleAt(dryInput[channel], offset + i) : sample;
+            inputMeters[channel].process(drySample);
             leadSpectral.input[channel][i] = sample * multiplier;
             if (latencySamples != 0) {
-                dryDelay[channel].push(sample);
+                dryDelay[channel].push(drySample);
                 levelDelay[channel].push(leadSpectral.input[channel][i]);
                 alignedDry[channel][i] = dryDelay[channel].read(static_cast<float>(latencySamples));
                 alignedLevel[channel][i] = levelDelay[channel].read(static_cast<float>(latencySamples));
             } else {
-                alignedDry[channel][i] = sample;
+                alignedDry[channel][i] = drySample;
                 alignedLevel[channel][i] = leadSpectral.input[channel][i];
             }
         }

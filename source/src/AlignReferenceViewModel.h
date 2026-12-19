@@ -35,6 +35,10 @@ struct ReferenceViewSnapshot {
 };
 
 struct ReferenceViewCallbacks {
+    std::function<bool()> araAvailable;
+    std::function<bool()> araMode;
+    std::function<void(bool)> setAraMode;
+    std::function<juce::String(bool)> importAraSelection;
     std::function<void(size_t, double, double)> audition;
     std::function<void()> stopAudition;
     std::function<bool()> auditionActive;

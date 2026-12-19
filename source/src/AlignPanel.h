@@ -96,6 +96,25 @@ public:
         : layout(l), session(s) {
         setComponentID("alignPanel");
         if (s && references.snapshot && (l == Layout::tab || l == Layout::tabSide)) {
+            araActions = references;
+            if (araActions.araAvailable) {
+                for (auto* button : {&araToggle, &araGuide, &araDub}) {
+                    addAndMakeVisible(*button);
+                    button->setWantsKeyboardFocus(false);
+                    button->setMouseClickGrabsKeyboardFocus(false);
+                }
+                araToggle.setButtonText("Manual / ARA");
+                araToggle.onClick = [this] {
+                    if (araActions.araAvailable() || araActions.araMode()) araActions.setAraMode(!araActions.araMode());
+                    refresh();
+                };
+                araGuide.setButtonText("Set selected as reference");
+                araDub.setButtonText("Add selected dubs");
+                araGuide.onClick = [this] { araStatus.setText(araActions.importAraSelection(true), juce::dontSendNotification); };
+                araDub.onClick = [this] { araStatus.setText(araActions.importAraSelection(false), juce::dontSendNotification); };
+                addAndMakeVisible(araStatus);
+                araStatus.setJustificationType(juce::Justification::centredLeft);
+            }
             reference = std::make_unique<AlignReferenceView>(std::move(references));
             addAndMakeVisible(*reference);
         }
@@ -440,6 +459,15 @@ public:
         using S = heaven::align::Session;
         if (reference) {
             if (isShowing()) {
+                if (araActions.araAvailable) {
+                    const bool available = araActions.araAvailable();
+                    const bool active = available && araActions.araMode();
+                    araToggle.setButtonText(araActions.araMode() ? "Mode: ARA" : "Mode: Manual");
+                    araToggle.setEnabled(available || araActions.araMode());
+                    araGuide.setEnabled(active);
+                    araDub.setEnabled(active);
+                    if (!available) araStatus.setText("ARA connection unavailable", juce::dontSendNotification);
+                }
                 reference->refresh();
                 if (!(session->settings() == lastSettings)) loadControls();
             }
@@ -590,6 +618,13 @@ public:
                                                                  &exportWav, &dragWav, &mix})
                 c->setVisible(false);
             auto area = getLocalBounds();
+            if (araActions.araAvailable) {
+                auto row = area.removeFromTop(32).reduced(3);
+                araToggle.setBounds(row.removeFromLeft(112)); row.removeFromLeft(4);
+                araGuide.setBounds(row.removeFromLeft(170)); row.removeFromLeft(4);
+                araDub.setBounds(row.removeFromLeft(140)); row.removeFromLeft(4);
+                araStatus.setBounds(row);
+            }
             controlsR = area.removeFromBottom(158);
             reference->setBounds(area.withTrimmedBottom(8));
             layoutSession();
@@ -840,6 +875,9 @@ private:
     Layout layout;
     heaven::align::Session* session = nullptr;
     std::unique_ptr<AlignReferenceView> reference;
+    ReferenceViewCallbacks araActions;
+    juce::TextButton araToggle, araGuide, araDub;
+    juce::Label araStatus;
     std::vector<std::unique_ptr<KnobCtl>> ctlKnobs;
     std::vector<std::unique_ptr<ToggleCtl>> ctlToggles;
     std::vector<std::unique_ptr<RangeCtl>> ctlRanges;

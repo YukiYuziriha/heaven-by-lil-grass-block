@@ -1045,6 +1045,33 @@ void advancedAutomation() {
     }
 }
 
+void araDryMix() {
+    constexpr int rate = 48000, frames = 12000, block = 137;
+    const auto dryLeft = tone(rate, .2f, 260, 1);
+    const auto dryRight = tone(rate, .5f, 310, 1);
+    const Track wet(frames, 0.f);
+    for (const int channels : {1, 2}) {
+        for (const float mix : {0.f, .5f, 1.f}) {
+            auto settings = neutral();
+            settings.globalMix = mix;
+            VocalEngine engine;
+            engine.prepare(rate, channels, channels, settings);
+            Track left(frames), right(frames);
+            for (int position = 0; position < frames; position += block) {
+                const float* input[] = {wet.data() + position, wet.data() + position};
+                const float* dry[] = {dryLeft.data() + position, dryRight.data() + position};
+                float* output[] = {left.data() + position, right.data() + position};
+                engine.process(input, output, std::min(block, frames - position), settings, false, nullptr, 0, nullptr, 0, dry);
+            }
+            for (int i = engine.latency(); i < frames; ++i) {
+                expect(std::abs(left[i] - (1.f - mix) * dryLeft[i - engine.latency()]) < 1e-6f, "ARA dry/wet blend differs from original input");
+                if (channels == 2)
+                    expect(std::abs(right[i] - (1.f - mix) * dryRight[i - engine.latency()]) < 1e-6f, "ARA stereo dry/wet blend differs from original input");
+            }
+        }
+    }
+}
+
 void benchmark() {
     constexpr int rate = 48000, duration = 6;
     const auto input = vowel(rate, duration);
@@ -1067,6 +1094,7 @@ int main() {
         levelerDisableTransition();
         voiceCountCompensation();
         mixEndpoints();
+        araDryMix();
         advancedVoices();
         advancedAutomation();
         formant();

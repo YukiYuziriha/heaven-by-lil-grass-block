@@ -438,6 +438,9 @@ inline constexpr std::array<const char*, 4> switchParameterIds{
 };
 
 class Processor final : public juce::AudioProcessor,
+#if JucePlugin_Enable_ARA
+                        public juce::AudioProcessorARAExtension,
+#endif
                         public clap_juce_extensions::clap_juce_audio_processor_capabilities,
                         public HostStateLoader,
                         private juce::AudioProcessorValueTreeState::Listener,
@@ -563,6 +566,39 @@ public:
     }
     heaven::align::Session& alignSession() noexcept { return align; }
     ReferenceViewCallbacks referenceViewCallbacks();
+#if JucePlugin_Enable_ARA
+    std::atomic<bool> araMode{false};
+    juce::String importAraSelection(bool asGuide);
+    std::vector<std::string> araPlaybackIds();
+    std::vector<std::string> araDocumentIds(bool guide);
+    std::vector<std::string> araPublishedIds();
+    void registerAraOwner();
+    bool araReferenceIsCurrent();
+    void flushAraPublications();
+    void setAraMode(bool enabled, bool explicitChoice);
+    struct AraPublication {
+        std::string id;
+        double rate = 0;
+        std::vector<float> left, right;
+        uint64_t fingerprint = 0;
+    };
+    bool publishAraAudio(std::vector<AraPublication>&);
+    juce::String araOwnerId = juce::Uuid().toString();
+    std::shared_ptr<int> araOwnerToken = std::make_shared<int>(0);
+    bool araModeExplicit = false;
+    std::mutex araPublicationMutex;
+    std::vector<AraPublication> araPendingPublications;
+    uint64_t araPublicationGeneration = 0;
+    std::vector<std::string> araPreviousDocumentIds, araPreviousGuideIds;
+    void configureAraReplacement(const std::vector<std::string>&);
+    bool prepareAraReplacement(bool ready, bool allowDocumentRenders) noexcept;
+    bool araDryAvailable() const noexcept;
+    juce::AudioBuffer<float> araDry;
+    uint8_t previousAraVoiceModes = 0;
+    bool araReplacementApplied() const noexcept;
+    std::vector<std::string> araPreviousIds;
+    uint8_t otherAraVoiceModes = 0, otherAraEnabledVoices = 0;
+#endif
     int externalSidechainChannels() const noexcept { return sidechainChannels.load(std::memory_order_relaxed); }
     float getCreativeGainReduction(size_t slot) const noexcept { return fxMonitor.gainReduction(slot); }
         bool readGrainSnapshot(size_t slot, RoutingGrainFrame& out) const noexcept;

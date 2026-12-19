@@ -130,6 +130,7 @@ void AlignReferenceController::observeTransport(double beat, double bpm, int64_t
     if (std::isfinite(rate) && rate > 0.0) renderRate.store(rate, std::memory_order_relaxed);
     if (!std::isfinite(beat) || !std::isfinite(bpm) || bpm <= 0.0 || rate <= 0.0) return;
     playheadBeat.store(beat, std::memory_order_relaxed);
+    observedTransport.store(true, std::memory_order_relaxed);
     const double seconds = double(sample) / rate;
     const auto predicted = lastTransport.beat + (seconds - lastTransport.seconds) * lastTransport.bpm / 60.0;
     const bool tempoChanged = std::abs(lastTransport.bpm - bpm) > 1e-6;
@@ -154,7 +155,9 @@ void AlignReferenceController::observeMeter(int numerator, int denominator, doub
 void AlignReferenceController::drainClock()
 {
     const auto incoming = clockQueue.read(clockQueue.getNumReady());
-    incoming.forEach([&](int i) { if (tempo.observe(pendingClock[size_t(i)])) ++revision; });
+    incoming.forEach([&](int i) {
+        if ((!hostMode || !authoritativeHostTempo) && tempo.observe(pendingClock[size_t(i)])) ++revision;
+    });
 }
 
 bool AlignReferenceController::refreshStore()
@@ -272,6 +275,9 @@ ReferenceViewSnapshot AlignReferenceController::snapshot()
     result.lanes.push_back({"local", "Voice 1", local, true});
     for (size_t i = 0; i < voices.size(); ++i)
         result.lanes.push_back({"voice" + std::to_string(i + 2), "Voice " + std::to_string(i + 2), voices[i], true});
+    if (hostMode)
+        for (size_t i = 0; i < hostLaneNames.size(); ++i)
+            if (hostLaneNames[i].isNotEmpty()) result.lanes[i].name += " / " + hostLaneNames[i].toStdString();
     result.lanes.push_back({"shared", "Shared", sharedSnapshot.shared, true});
     for (const auto& peer : sharedSnapshot.peers)
         if (peer.id != store.instanceId())
@@ -369,6 +375,148 @@ AlignReferenceController::ReferenceLane AlignReferenceController::audibleLane(co
     return audible;
 }
 
+void AlignReferenceController::swapModeBanks()
+{
+    std::swap(local, dormant.first);
+    std::swap(voices, dormant.rest);
+    std::swap(alignedVoices, dormant.aligned);
+    std::swap(history, dormantHistory);
+    std::swap(voiceReference, dormantReference);
+    std::swap(activeLane, dormantActive);
+    std::swap(shared, dormantShared);
+    // Pending edits are scoped to one acquisition mode.
+    renders.clear();
+    ++referenceRevision;
+    ++revision;
+    latestImport = {};
+    hostMode = !hostMode;
+}
+void AlignReferenceController::setHostTempo(heaven::align::TempoMap map)
+{
+    std::lock_guard lock(mutex);
+    if (!hostMode || map.observations().empty()) return;
+    tempo = std::move(map);
+    authoritativeHostTempo = true;
+    ++revision;
+}
+void AlignReferenceController::setHostMode(bool enabled)
+{
+    {
+        std::lock_guard lock(mutex);
+        if (hostMode == enabled) return;
+        swapModeBanks();
+        authoritativeHostTempo = false;
+        if (store.groupId().isNotEmpty()) store.publishLocal(local);
+        updateGuide();
+    }
+    changed();
+}
+
+void AlignReferenceController::invalidateHostGuide()
+{
+    std::lock_guard lock(mutex);
+    if (!hostMode) return;
+    ++referenceRevision;
+    ++revision;
+}
+
+juce::String AlignReferenceController::importHostRegions(ReferenceLane clips, bool guide, juce::String laneName, bool* succeeded)
+{
+    return importHostGroups({{std::move(laneName), std::move(clips)}}, guide, succeeded);
+}
+juce::String AlignReferenceController::importHostGroups(std::vector<HostRegionGroup> groups, bool guide, bool* succeeded)
+{
+    if (succeeded) *succeeded = false;
+    std::erase_if(groups, [](const auto& group) { return group.clips.empty(); });
+    if (groups.empty()) return "No readable host regions selected.";
+    if (guide && groups.size() > 1) return "Select regions from one reference track.";
+    size_t count = 0;
+    std::vector<size_t> importedSlots;
+    {
+        std::lock_guard lock(mutex);
+        drainClock();
+        if (!hostMode) return "Switch to ARA mode first.";
+        if (!authoritativeHostTempo && !observedTransport.load(std::memory_order_relaxed) && tempo.observations().empty())
+            return "No host tempo map available. Play the DAW briefly before binding regions.";
+        const auto preferred = voiceSlot(activeLane);
+        if (!preferred) return "Select a voice lane before importing host regions.";
+        const auto beatAt = [this](double seconds) {
+            double lo = -1.0, hi = 1.0;
+            while (tempo.secondsAt(lo) > seconds && lo > -1e9) lo *= 2;
+            while (tempo.secondsAt(hi) < seconds && hi < 1e9) hi *= 2;
+            for (int i = 0; i < 50; ++i) {
+                const auto mid = (lo + hi) / 2;
+                if (tempo.secondsAt(mid) < seconds) lo = mid; else hi = mid;
+            }
+            return (lo + hi) / 2;
+        };
+        const auto bindingKey = [](const std::string& id) { return id.substr(0, id.rfind('-')); };
+        std::array<ReferenceLane, 8> pending;
+        pending[0] = local;
+        std::copy(voices.begin(), voices.end(), pending.begin() + 1);
+        auto names = hostLaneNames;
+        std::array<bool, 8> used{};
+        for (auto& group : groups) {
+            std::optional<size_t> destination;
+            for (const auto& clip : group.clips)
+                for (size_t slot = 0; slot < pending.size(); ++slot)
+                    if (std::any_of(pending[slot].begin(), pending[slot].end(), [&](const auto& old) { return bindingKey(old.id) == bindingKey(clip.id); })) {
+                        if (destination && *destination != slot) return "Selected regions already belong to different voice lanes.";
+                        destination = slot;
+                    }
+            if (!destination && importedSlots.empty()) destination = preferred;
+            if (!destination)
+                for (size_t slot = 0; slot < pending.size(); ++slot)
+                    if (!used[slot] && names[slot] == group.name && names[slot].isNotEmpty()) { destination = slot; break; }
+            if (!destination)
+                for (size_t delta = 0; delta < pending.size(); ++delta) {
+                    const size_t slot = (*preferred + delta) % pending.size();
+                    if (!used[slot] && pending[slot].empty()) { destination = slot; break; }
+                }
+            if (!destination || used[*destination]) return "No free voice lane for every selected host track.";
+            auto& lane = pending[*destination];
+            for (auto& clip : group.clips) {
+                const auto start = clip.beat;
+                const auto duration = clip.beats;
+                const auto first = beatAt(start);
+                clip.beats = beatAt(start + duration) - first;
+                clip.beat = first;
+                for (const auto& point : tempo.observations())
+                    if (point.beat > first + 1e-8 && point.beat < first + clip.beats - 1e-8)
+                        clip.sourceWarp.emplace_back(point.beat - first, clip.sourceOffset + (point.seconds - start) * clip.sourceDuration / duration);
+                ++count;
+                if (std::any_of(lane.begin(), lane.end(), [&](const auto& old) { return old.id == clip.id; })) continue;
+                std::erase_if(lane, [&](const auto& old) { return bindingKey(old.id) == bindingKey(clip.id); });
+                if (std::any_of(lane.begin(), lane.end(), [&](const auto& old) {
+                        return old.beat < clip.beat + clip.beats && clip.beat < old.beat + old.beats;
+                    }) || !addReferenceClip(lane, clip)) return "Host regions overlap existing audio in a voice lane. Choose an empty lane.";
+            }
+            names[*destination] = group.name;
+            used[*destination] = true;
+            importedSlots.push_back(*destination);
+        }
+        if (history.size() >= 32) history.erase(history.begin());
+        history.push_back({local, voices, alignedVoices});
+        local = std::move(pending[0]);
+        std::move(pending.begin() + 1, pending.end(), voices.begin());
+        hostLaneNames = std::move(names);
+        latestImport = groups.back().clips.back();
+        if (guide) {
+            const auto slot = importedSlots.front();
+            voiceReference = slot ? "voice" + std::to_string(slot + 1) : "local";
+            ++referenceRevision;
+        }
+        ++revision;
+        if (store.groupId().isNotEmpty()) store.publishLocal(local);
+        updateGuide();
+    }
+    if (!guide && importedVoice)
+        for (const auto slot : importedSlots) importedVoice(slot);
+    changed();
+    if (succeeded) *succeeded = true;
+    return juce::String(int(count)) + (guide ? " host reference region(s)." : " host dub region(s) in " + juce::String(int(importedSlots.size())) + " lane(s).");
+}
+
 bool AlignReferenceController::copyVoiceLanes(uint64_t& previous, std::array<ReferenceLane, 8>& out, TempoMap* clock)
 {
     std::lock_guard<std::mutex> lock(mutex);
@@ -390,6 +538,9 @@ bool AlignReferenceController::editLane(const std::string& id, const std::functi
                 if (clip.id != id.substr(sep + 1)) continue;
                 auto events = clipEvents(clip);
                 if (!action(events)) return false;
+                if (clip.id.starts_with("ara-"))
+                    for (const auto& event : events)
+                        if (event.beat < -1e-8 || event.beat + event.beats > clip.beats + 1e-8) return false;
                 auto result = clip;
                 result.container = true;
                 result.events = std::move(events);
@@ -410,6 +561,12 @@ bool AlignReferenceController::editLane(const std::string& id, const std::functi
         auto& dst = id == "local" ? local : voices[id.back() - '2'];
         auto candidate = dst;
         if (!action(candidate)) return false;
+        for (const auto& clip : dst) {
+            if (!clip.id.starts_with("ara-")) continue;
+            const auto match = std::find_if(candidate.begin(), candidate.end(), [&](const auto& item) { return item.id == clip.id; });
+            // Host owns the outer item placement and extent. The detail editor can change its events.
+            if (match == candidate.end() || match->beat != clip.beat || match->beats != clip.beats) return false;
+        }
         dst = std::move(candidate);
         ++revision;
         if (store.groupId().isNotEmpty()) store.publishLocal(local);
@@ -457,6 +614,7 @@ bool AlignReferenceController::transfer(const std::string& sourceId, const std::
     if (!source) return false;
     const auto clip = std::find_if(source->begin(), source->end(), [&](const auto& item) { return item.id == clipId; });
     if (clip == source->end()) return false;
+    if (!copy && clip->id.starts_with("ara-")) return false;
     auto duplicate = *clip;
     duplicate.id = juce::Uuid().toString().toStdString();
     duplicate.beat = beat;
@@ -989,6 +1147,7 @@ juce::Identifier AlignReferenceController::savedLaneType(size_t index)
 {
     if (index == 0) return "Local";
     if (index == 8) return "Shared";
+    if (index >= 9) return juce::Identifier("ARAVoice" + juce::String(int(index - 8)));
     return juce::Identifier("Voice" + juce::String(int(index + 1)));
 }
 
@@ -1014,7 +1173,8 @@ AlignReferenceController::SaveSnapshot AlignReferenceController::snapshotForSave
 {
     std::lock_guard<std::mutex> lock(mutex);
     drainClock();
-    if (viewport == ReferenceViewport{} && local.empty() && store.groupId().isEmpty()
+    if (!hostMode && dormant.first.empty() && std::all_of(dormant.rest.begin(), dormant.rest.end(), [](const auto& lane) { return lane.empty(); })
+        && viewport == ReferenceViewport{} && local.empty() && store.groupId().isEmpty()
         && activeLane == "local" && voiceReference == "local"
         && std::none_of(alignedVoices.begin(), alignedVoices.end(), [](bool enabled) { return enabled; })
         && std::all_of(voices.begin(), voices.end(), [](const auto& lane) { return lane.empty(); })) return {};
@@ -1025,12 +1185,23 @@ AlignReferenceController::SaveSnapshot AlignReferenceController::snapshotForSave
     }
     if (viewport.laneHeight > 0) state.setProperty("laneHeight", viewport.laneHeight, nullptr);
     state.setProperty("group", store.groupId(), nullptr);
-    state.setProperty("shared", shared, nullptr);
-    state.setProperty("voiceReference", juce::String(voiceReference), nullptr);
+    state.setProperty("shared", hostMode ? dormantShared : shared, nullptr);
+    state.setProperty("araShared", hostMode ? shared : dormantShared, nullptr);
+    // Encode the manual and ARA banks independently. Old projects still use the original lane names.
+    state.setProperty("hostMode", hostMode, nullptr);
+    for (size_t i = 0; i < hostLaneNames.size(); ++i)
+        if (hostLaneNames[i].isNotEmpty()) state.setProperty("araName" + juce::String(int(i + 1)), hostLaneNames[i], nullptr);
+    const auto& manualAligned = hostMode ? dormant.aligned : alignedVoices;
+    const auto& araAligned = hostMode ? alignedVoices : dormant.aligned;
+    state.setProperty("voiceReference", juce::String(hostMode ? dormantReference : voiceReference), nullptr);
+    state.setProperty("araReference", juce::String(hostMode ? voiceReference : dormantReference), nullptr);
+    state.setProperty("araActive", juce::String(hostMode ? activeLane : dormantActive), nullptr);
     for (size_t i = 0; i < alignedVoices.size(); ++i)
-        if (alignedVoices[i]) state.setProperty("voiceAligned" + juce::String(int(i + 1)), true, nullptr);
-    state.setProperty("active", activeLane == "local" || activeLane == "shared" || extraVoice(activeLane)
-        ? juce::String(activeLane) : shared ? "shared" : "local", nullptr);
+    {
+        if (manualAligned[i]) state.setProperty("voiceAligned" + juce::String(int(i + 1)), true, nullptr);
+        if (araAligned[i]) state.setProperty("araAligned" + juce::String(int(i + 1)), true, nullptr);
+    }
+    state.setProperty("active", juce::String(hostMode ? dormantActive : activeLane), nullptr);
     for (const auto& point : tempo.observations())
     {
         juce::ValueTree entry("Tempo");
@@ -1040,9 +1211,13 @@ AlignReferenceController::SaveSnapshot AlignReferenceController::snapshotForSave
         state.addChild(entry, -1, nullptr);
     }
     SaveSnapshot snapshot{std::move(state), {}};
-    snapshot.lanes.front() = local;
-    std::copy(voices.begin(), voices.end(), snapshot.lanes.begin() + 1);
-    snapshot.lanes.back() = sharedSnapshot.shared;
+    snapshot.lanes.front() = hostMode ? dormant.first : local;
+    const auto& manualVoices = hostMode ? dormant.rest : voices;
+    std::copy(manualVoices.begin(), manualVoices.end(), snapshot.lanes.begin() + 1);
+    snapshot.lanes[8] = sharedSnapshot.shared;
+    snapshot.lanes[9] = hostMode ? local : dormant.first;
+    const auto& araVoices = hostMode ? voices : dormant.rest;
+    std::copy(araVoices.begin(), araVoices.end(), snapshot.lanes.begin() + 10);
     return snapshot;
 }
 
@@ -1060,6 +1235,17 @@ void AlignReferenceController::restore(const juce::ValueTree& state, SavedLanes*
     const auto laneHeight = int(state.getProperty("laneHeight", 0));
     if (laneHeight >= 47 && laneHeight <= 2200) viewport.laneHeight = laneHeight;
     history.clear();
+    dormantHistory.clear();
+    dormant = {};
+    dormantShared = bool(state.getProperty("araShared", false));
+    authoritativeHostTempo = false;
+    for (size_t i = 0; i < hostLaneNames.size(); ++i)
+        hostLaneNames[i] = state.getProperty("araName" + juce::String(int(i + 1)), {}).toString();
+    hostMode = false;
+    dormantReference = state.getProperty("araReference", "local").toString().toStdString();
+    dormantActive = state.getProperty("araActive", "local").toString().toStdString();
+    for (size_t i = 0; i < dormant.aligned.size(); ++i)
+        dormant.aligned[i] = bool(state.getProperty("araAligned" + juce::String(int(i + 1)), false));
     renders.clear();
     latestImport = {};
     ++referenceRevision;
@@ -1074,13 +1260,18 @@ void AlignReferenceController::restore(const juce::ValueTree& state, SavedLanes*
     ReferenceLane fallback;
     if (decoded) {
         local = std::move(decoded->front());
-        std::move(decoded->begin() + 1, decoded->end() - 1, voices.begin());
-        fallback = std::move(decoded->back());
+        std::move(decoded->begin() + 1, decoded->begin() + 8, voices.begin());
+        fallback = std::move((*decoded)[8]);
+        dormant.first = std::move((*decoded)[9]);
+        std::move(decoded->begin() + 10, decoded->end(), dormant.rest.begin());
     } else {
         ReferenceStore::decodeLane(state.getChildWithName(savedLaneType(0)), local);
         for (size_t i = 0; i < voices.size(); ++i)
             ReferenceStore::decodeLane(state.getChildWithName(savedLaneType(i + 1)), voices[i]);
         ReferenceStore::decodeLane(state.getChildWithName(savedLaneType(8)), fallback);
+        ReferenceStore::decodeLane(state.getChildWithName(savedLaneType(9)), dormant.first);
+        for (size_t i = 0; i < dormant.rest.size(); ++i)
+            ReferenceStore::decodeLane(state.getChildWithName(savedLaneType(10 + i)), dormant.rest[i]);
     }
     const auto group = state.getProperty("group").toString();
     store.setGroup({});
@@ -1095,6 +1286,10 @@ void AlignReferenceController::restore(const juce::ValueTree& state, SavedLanes*
     shared = bool(state.getProperty("shared", false));
     activeLane = state.getProperty("active", shared ? "shared" : "local").toString().toStdString();
     if (!findLane(activeLane)) activeLane = shared ? "shared" : "local";
+    if (bool(state.getProperty("hostMode", false))) {
+        swapModeBanks();
+        if (store.groupId().isNotEmpty()) store.publishLocal(local);
+    }
     tempo = {};
     for (const auto& entry : state)
         if (entry.hasType("Tempo"))

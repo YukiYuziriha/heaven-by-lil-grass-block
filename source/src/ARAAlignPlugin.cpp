@@ -1,6 +1,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "ARAAlignRender.h"
+#include "PluginProcessor.h"
 
 #include <thread>
 #include <atomic>
@@ -17,39 +18,49 @@ static Mapping mapping(const ARAPlaybackRegion& region) {
              region.getStartInAudioModificationTime(), region.getDurationInAudioModificationTime() };
 }
 
-struct Clip {
-    String id, name;
-    Mapping range;
-    std::shared_ptr<const Audio> audio;
-    bool canAlign = false, aligned = false, hasRender = false;
-};
 struct Render {
     Mapping range;
     std::shared_ptr<const Audio> pcm;
-    uint64_t sourceFingerprint = 0, guideFingerprint = 0;
-    double guideAnchor = 0;
-    Clip linkedGuide;
-    String guideId;
+    uint64_t sourceFingerprint = 0, contextFingerprint = 0;
+    double sourceRate = 0;
 };
-static Clip snapshotLinkedGuide(const Clip& guide, const std::atomic<bool>& cancel) {
-    if (!guide.id.isEmpty() || !guide.audio || !guide.range.straight()) return {};
-    const auto frames = guide.range.duration * guide.audio->rate;
-    if (!(frames >= 1 && frames <= maxFrames)) return {};
-    auto audio = std::make_shared<Audio>();
-    audio->rate = guide.audio->rate;
-    audio->fingerprint = guide.audio->fingerprint;
-    audio->left.resize(size_t(std::llround(frames)));
-    if (!guide.audio->right.empty()) audio->right.resize(audio->left.size());
-    for (size_t i = 0; i < audio->left.size(); ++i) {
-        if (cancel.load(std::memory_order_relaxed)) return {};
-        const double seconds = guide.range.sourceStart + double(i) / audio->rate;
-        audio->left[i] = guide.audio->sample(0, seconds);
-        if (!audio->right.empty()) audio->right[i] = guide.audio->sample(1, seconds);
+class Context final : public ARAMusicalContext {
+public:
+    using ARAMusicalContext::ARAMusicalContext;
+    TempoMap tempo;
+    uint64_t fingerprint = 0;
+    void refresh() noexcept {
+        try {
+            TempoMap map;
+            uint64_t hash = 14695981039346656037ull;
+            ARA::PlugIn::HostContentReader<ARA::kARAContentTypeTempoEntries> reader(this);
+            if (reader && reader.getEventCount() >= 2 && size_t(reader.getEventCount()) <= TempoMap::maxPoints) {
+                for (int i = 0; i < reader.getEventCount(); ++i) {
+                    const auto point = reader.getDataForEvent(i);
+                    const int before = i == reader.getEventCount() - 1 ? i - 1 : i;
+                    const auto a = reader.getDataForEvent(before);
+                    const auto b = reader.getDataForEvent(before + 1);
+                    const double bpm = 60.0 * (b.quarterPosition - a.quarterPosition) / (b.timePosition - a.timePosition);
+                    map.observe({point.quarterPosition, point.timePosition, bpm});
+                    hash ^= std::bit_cast<uint64_t>(point.quarterPosition); hash *= 1099511628211ull;
+                    hash ^= std::bit_cast<uint64_t>(point.timePosition); hash *= 1099511628211ull;
+                }
+            }
+            fingerprint = map.observations().empty() ? 0 : hash;
+            tempo = std::move(map);
+        } catch (...) {
+            tempo = {};
+            fingerprint = 0;
+        }
     }
-    auto result = guide;
-    result.audio = std::move(audio);
-    result.range.sourceStart = 0;
-    return result;
+};
+static const Context* regionContext(const ARAPlaybackRegion& region) noexcept {
+    if (auto* sequence = region.getRegionSequence()) return sequence->getMusicalContext<Context>();
+    return nullptr;
+}
+static uint64_t contextFingerprint(const ARAPlaybackRegion& region) noexcept {
+    if (const auto* context = regionContext(region)) return context->fingerprint;
+    return 0;
 }
 class Source final : public ARAAudioSource {
 public:
@@ -59,20 +70,18 @@ public:
 class Modification final : public ARAAudioModification {
 public:
     Modification(ARAAudioSource* source, ARA::ARAAudioModificationHostRef ref, const Modification* clone)
-        : ARAAudioModification(source, ref, clone) {
-        if (clone) { render = clone->render; aligned = clone->aligned; }
-    }
+        : ARAAudioModification(source, ref, clone) {}
+    String owner;
     Render render;
-    bool aligned = false;
+    std::atomic<int> assignedRenderers{0};
 };
-static const Audio* validRender(const Modification& mod, Mapping range) noexcept {
-    // Moving a rendered clip preserves the source mapping and its already rendered audio.
-    const auto& old = mod.render.range;
-    const auto* source = mod.getAudioSource<Source>()->audio.get();
-    return mod.aligned && mod.render.pcm && mod.getPlaybackRegions().size() == 1
-        && (!source || mod.render.sourceFingerprint == source->fingerprint)
-        && old.duration == range.duration && old.sourceStart == range.sourceStart
-        && old.sourceDuration == range.sourceDuration ? mod.render.pcm.get() : nullptr;
+static const Audio* validRender(const ARAPlaybackRegion& region) noexcept {
+    const auto* mod = region.getAudioModification<Modification>();
+    const auto* source = mod->getAudioSource<Source>()->audio.get();
+    const auto& render = mod->render;
+    if (!render.pcm || !source || mod->owner.isEmpty() || mod->getPlaybackRegions().size() != 1 || region.isTimestretchEnabled()) return nullptr;
+    return render.sourceFingerprint == source->fingerprint && render.sourceRate == source->rate
+        && render.contextFingerprint == contextFingerprint(region) && render.range == mapping(region) ? render.pcm.get() : nullptr;
 }
 
 static std::shared_ptr<const Audio> readSource(Source& source) {
@@ -124,13 +133,90 @@ private:
     std::atomic<int> readers{0};
 };
 
+static std::string regionKey(const ARAPlaybackRegion& region, bool guide) {
+    const auto* modification = region.getAudioModification<Modification>();
+    const auto* source = modification->getAudioSource<Source>();
+    if (!source->audio || modification->getPlaybackRegions().size() != 1 || region.isTimestretchEnabled()) return {};
+    const auto range = mapping(region);
+    if (!range.straight()) return {};
+    // Include the complete source slice and host position in the binding version.
+    const String identity = String(modification->getPersistentID()) + "|" + String(source->getPersistentID());
+    String data = String::toHexString((int64) source->audio->fingerprint)
+        + "|" + String(source->audio->rate, 8) + "|" + String(int64(source->audio->left.size()))
+        + "|" + String::toHexString((int64) contextFingerprint(region))
+        + "|" + String(range.start, 14) + "|" + String(range.duration, 14)
+        + "|" + String(range.sourceStart, 14) + "|" + String(range.sourceDuration, 14);
+    return ((guide ? "ara-guide-" : "ara-dub-") + String::toHexString(identity.hashCode64())
+        + "-" + String::toHexString(data.hashCode64())).toStdString();
+}
+static bool uniquelyAssigned(const ARAPlaybackRegion* region) noexcept {
+    const auto* modification = region->getAudioModification<Modification>();
+    return modification->getPlaybackRegions().size() == 1
+        && modification->assignedRenderers.load(std::memory_order_acquire) == 1;
+}
 class Controller;
 class Playback final : public ARAPlaybackRenderer {
 public:
     Playback(ARA::PlugIn::DocumentController* dc, ModelGate& gateIn)
         : ARAPlaybackRenderer(dc), gate(gateIn) {}
+    ~Playback() override {
+        // ARA allows a host to destroy a renderer without removing its assignments first.
+        for (auto* region : getPlaybackRegions())
+            region->getAudioModification<Modification>()->assignedRenderers.fetch_sub(1, std::memory_order_release);
+    }
+    void didAddPlaybackRegion(ARA::PlugIn::PlaybackRegion* region) noexcept override {
+        region->getAudioModification<Modification>()->assignedRenderers.fetch_add(1, std::memory_order_release);
+    }
+    void willRemovePlaybackRegion(ARA::PlugIn::PlaybackRegion* region) noexcept override {
+        region->getAudioModification<Modification>()->assignedRenderers.fetch_sub(1, std::memory_order_release);
+    }
     void prepareToPlay(double rate, int, int, AudioProcessor::ProcessingPrecision, AlwaysNonRealtime) override {
         sampleRate = rate;
+    }
+    void configure(const std::vector<std::string>& ids, const String& owner) {
+        std::vector<Replacement> next;
+        for (auto* region : getPlaybackRegions()) {
+            auto key = regionKey(*region, false);
+            if (!key.empty() && std::find(ids.begin(), ids.end(), key) != ids.end()) {
+                auto* source = region->getAudioModification<Modification>()->getAudioSource<Source>();
+                next.push_back({region, mapping(*region), source->audio->fingerprint,
+                    contextFingerprint(*region), source->audio->rate});
+            }
+        }
+        gate.enterWrite();
+        instanceOwner = owner;
+        for (const auto& bound : next) {
+            auto* mod = bound.region->getAudioModification<Modification>();
+            if (mod->owner.isEmpty()) mod->owner = owner;
+        }
+        replacements = std::move(next);
+        gate.leaveWrite();
+    }
+    bool setReady(bool ready, bool allowRemote, AudioBuffer<float>* dry) noexcept {
+        replacementRequested = ready;
+        remoteRequested = allowRemote;
+        dryBuffer = dry;
+        replacementReady = dryReady = false;
+        return ready;
+    }
+    bool isReplacing() const noexcept { return replacementReady; }
+    bool hasDry() const noexcept { return dryReady; }
+    const Audio* remoteRender(const ARAPlaybackRegion& region) const noexcept {
+        if (!remoteRequested || region.getAudioModification<Modification>()->owner == instanceOwner
+            || !uniquelyAssigned(&region)) return nullptr;
+        return validRender(region);
+    }
+    bool validateReplacements() const noexcept {
+        if (!replacementRequested) return false;
+        for (const auto& bound : replacements) {
+            if (std::find(getPlaybackRegions().begin(), getPlaybackRegions().end(), bound.region) == getPlaybackRegions().end()
+                || !uniquelyAssigned(bound.region)) return false;
+            const auto* mod = bound.region->getAudioModification<Modification>();
+            const auto* source = mod->getAudioSource<Source>();
+            if (mod->owner != instanceOwner || !source->audio || source->audio->fingerprint != bound.fingerprint || source->audio->rate != bound.sourceRate || mapping(*bound.region) != bound.range
+                || bound.region->isTimestretchEnabled() || contextFingerprint(*bound.region) != bound.contextFingerprint) return false;
+        }
+        return !replacements.empty();
     }
     bool processBlock(AudioBuffer<float>& buffer, AudioProcessor::Realtime,
                       const AudioPlayHead::PositionInfo& position) noexcept override {
@@ -138,6 +224,12 @@ public:
         const auto release = ScopeGuard{[this] { gate.leaveRead(); }};
         const auto begin = *position.getTimeInSamples();
         if (!position.getIsPlaying()) return true;
+        const bool canPreserveDry = dryBuffer && dryBuffer->getNumSamples() >= buffer.getNumSamples()
+            && dryBuffer->getNumChannels() >= buffer.getNumChannels();
+        replacementReady = canPreserveDry && validateReplacements();
+        remoteRequested &= canPreserveDry;
+        const bool hasRemote = std::any_of(getPlaybackRegions().begin(), getPlaybackRegions().end(), [&](auto* region) { return remoteRender(*region) != nullptr; });
+        if (replacementReady || hasRemote) dryBuffer->clear(0, buffer.getNumSamples());
         bool rendered = false;
         for (auto* region : getPlaybackRegions()) {
             auto* mod = region->getAudioModification<Modification>();
@@ -148,19 +240,31 @@ public:
             const auto from = std::max<int64>(0, song.getStart() - begin);
             const auto to = std::min<int64>(buffer.getNumSamples(), song.getEnd() - begin);
             if (from >= to || !(range.duration > 0)) continue;
-            const auto* aligned = region->isTimestretchEnabled() ? nullptr : validRender(*mod, range);
-            if (!aligned && !original) continue;
+            // The full processor consumes the edited voice from its immutable AlignPlayback.
+            // Silence only those exact host regions once that playback is current.
+            const bool replaced = replacementReady && std::any_of(replacements.begin(), replacements.end(), [&](const auto& bound) {
+                return bound.region == region && bound.range == range && original && bound.fingerprint == original->fingerprint;
+            });
+            if (!original) continue;
+            const auto* remote = remoteRender(*region);
+            dryReady |= replaced || remote != nullptr;
             if (!rendered) { buffer.clear(); rendered = true; }
             for (int c = 0; c < buffer.getNumChannels(); ++c) {
                 auto* samples = buffer.getWritePointer(c);
                 for (auto i = from; i < to; ++i) {
                     const double time = double(begin + i - song.getStart()) / sampleRate;
                     const double sourceTime = range.sourceStart + time * range.sourceDuration / range.duration;
-                    const auto* pcm = aligned ? aligned : original;
-                    const auto offset = aligned ? time : sourceTime;
-                    const float value = pcm->sample(c, offset);
-                    samples[i] += buffer.getNumChannels() == 1 && !pcm->right.empty()
-                        ? 0.5f * (value + pcm->sample(1, offset)) : value;
+                    const float left = original->sample(c, sourceTime);
+                    const float value = buffer.getNumChannels() == 1 && !original->right.empty()
+                        ? 0.5f * (left + original->sample(1, sourceTime)) : left;
+                    if (replacementReady || hasRemote) dryBuffer->addSample(c, int(i), value);
+                    if (!replaced) {
+                        if (remote) {
+                            const float aligned = remote->sample(c, time);
+                            samples[i] += buffer.getNumChannels() == 1 && !remote->right.empty()
+                                ? 0.5f * (aligned + remote->sample(1, time)) : aligned;
+                        } else samples[i] += value;
+                    }
                 }
             }
         }
@@ -168,98 +272,123 @@ public:
     }
     using ARAPlaybackRenderer::processBlock;
 private:
+    struct Replacement { ARAPlaybackRegion* region; Mapping range; uint64_t fingerprint, contextFingerprint; double sourceRate; };
+    std::vector<Replacement> replacements;
+    String instanceOwner;
+    bool replacementRequested = false, replacementReady = false, remoteRequested = false, dryReady = false;
+    AudioBuffer<float>* dryBuffer = nullptr;
     ModelGate& gate;
     double sampleRate = 0;
 };
 
-class Controller final : public ARADocumentControllerSpecialisation, private Timer {
+class Controller final : public ARADocumentControllerSpecialisation {
 public:
     Controller(const ARA::PlugIn::PlugInEntry* entry, const ARA::ARADocumentControllerHostInstance* instance)
         : ARADocumentControllerSpecialisation(entry, instance) {}
-    ~Controller() override {
-        stopTimer();
-        cancel.store(true);
-        if (worker.joinable()) worker.join();
+
+    bool registerOwner(String& owner, const std::shared_ptr<int>& token) {
+        const auto key = owner.toStdString();
+        std::erase_if(liveOwners, [&](const auto& pair) {
+            auto current = pair.second.lock();
+            return !current || (current == token && pair.first != key);
+        });
+        bool changed = false;
+        if (auto existing = liveOwners.find(key); existing != liveOwners.end() && existing->second.lock() != token) {
+            owner = Uuid().toString();
+            changed = true;
+        }
+        liveOwners[owner.toStdString()] = token;
+        return changed;
     }
-    std::vector<Clip> clips() {
-        std::vector<Clip> result;
+    std::vector<std::string> publishedIds(const String& owner) {
+        std::vector<std::string> result;
         if (getDocumentController()->isHostEditingDocument()) return result;
         for (auto* source : getDocument()->getAudioSources<Source>())
             for (auto* mod : source->getAudioModifications<Modification>()) {
-                const auto& regions = mod->getPlaybackRegions();
-                if (regions.empty()) continue;
-                auto* region = regions.front();
-                const auto range = mapping(*region);
-                Clip clip{String(mod->getPersistentID()), convertOptionalARAString(region->getName(), "Audio clip"),
-                          range, source->audio, regions.size() == 1 && !region->isTimestretchEnabled() && range.straight() && bool(source->audio),
-                          validRender(*mod, range) != nullptr, bool(mod->render.pcm)};
-                if (regions.size() > 1) clip.name += " (shared modification)";
-                result.push_back(std::move(clip));
+                if (mod->owner != owner || mod->getPlaybackRegions().size() != 1) continue;
+                auto* region = mod->getPlaybackRegions().front();
+                if (validRender(*region) && uniquelyAssigned(region)) result.push_back(regionKey(*region, false));
             }
+        std::sort(result.begin(), result.end());
         return result;
     }
-    String savedDirectGuide() {
-        if (getDocumentController()->isHostEditingDocument()) return {};
+    std::vector<std::string> ids(bool guide, const String& owner) {
+        std::vector<std::string> result;
+        if (getDocumentController()->isHostEditingDocument()) return result;
         for (auto* source : getDocument()->getAudioSources<Source>())
-            for (auto* mod : source->getAudioModifications<Modification>())
-                if (mod->render.guideId.isNotEmpty()) return mod->render.guideId;
-        return {};
-    }
-    std::optional<Clip> savedGuide() {
-        if (getDocumentController()->isHostEditingDocument()) return {};
-        for (auto* source : getDocument()->getAudioSources<Source>())
-            for (auto* mod : source->getAudioModifications<Modification>())
-                if (mod->render.linkedGuide.audio) return mod->render.linkedGuide;
-        return {};
-    }
-    String status = "Choose a reference and targets.";
-    bool busy() const noexcept { return running; }
-    void cancelRender() { cancel.store(true); status = "Cancelling alignmentâ€¦"; }
-    void start(const Clip& guide, const std::vector<Clip>& targets) {
-        if (running || targets.empty()) return;
-        if (!guide.canAlign) {
-            status = "Reference audio is unavailable or uses an unsupported clip mapping.";
-            return;
-        }
-        running = true;
-        cancel.store(false);
-        done.store(false);
-        requestedRevision = revision;
-        status = "Rendering alignmentâ€¦";
-        worker = std::thread([this, guide, targets] {
-            try {
-                const auto linked = snapshotLinkedGuide(guide, cancel);
-                for (const auto& clip : targets) {
-                    if (cancel.load()) break;
-                    if (clip.id != guide.id)
-                        if (auto pcm = alignClip(guide, clip, cancel))
-                            results.push_back({clip.id, {clip.range, std::move(pcm), clip.audio->fingerprint,
-                                                       guide.audio->fingerprint, guide.range.start, linked, guide.id}});
+            for (auto* mod : source->getAudioModifications<Modification>()) {
+                if (!guide && mod->owner.isNotEmpty() && mod->owner != owner) continue;
+                for (auto* region : mod->getPlaybackRegions()) {
+                    if (!guide && !uniquelyAssigned(region)) continue;
+                    auto id = regionKey(*region, guide);
+                    if (!id.empty()) result.push_back(std::move(id));
                 }
-            } catch (...) {
-                results.clear();
             }
-            done.store(true, std::memory_order_release);
-        });
-        startTimer(40);
+        std::sort(result.begin(), result.end());
+        return result;
     }
-    void toggle(const std::vector<Clip>& selection, bool aligned) {
+    void claim(const std::vector<std::string>& ids, const String& owner) {
         if (getDocumentController()->isHostEditingDocument()) return;
-        for (const auto& clip : selection)
-            if (auto* mod = find(clip.id); mod && mod->render.pcm) {
+        std::vector<Modification*> changed;
+        {
+            gate.enterWrite();
+            const auto leave = ScopeGuard{[this] { gate.leaveWrite(); }};
+            for (auto* source : getDocument()->getAudioSources<Source>())
+                for (auto* mod : source->getAudioModifications<Modification>()) {
+                    if (mod->getPlaybackRegions().size() != 1) continue;
+                    const auto id = regionKey(*mod->getPlaybackRegions().front(), false);
+                    if (id.empty() || std::find(ids.begin(), ids.end(), id) == ids.end() || mod->owner == owner) continue;
+                    if (mod->render.pcm) changed.push_back(mod);
+                    mod->render = {};
+                    mod->owner = owner;
+                }
+        }
+        for (auto* mod : changed) notify(*mod);
+    }
+    bool publish(const String& owner, std::vector<vocalstack::Processor::AraPublication>& publications) {
+        if (getDocumentController()->isHostEditingDocument()) return false;
+        std::vector<Modification*> changed;
+        for (auto* source : getDocument()->getAudioSources<Source>())
+            for (auto* mod : source->getAudioModifications<Modification>()) {
+                if (mod->owner.isNotEmpty() && mod->owner != owner) continue;
+                auto* region = mod->getPlaybackRegions().size() == 1 ? mod->getPlaybackRegions().front() : nullptr;
+                const auto id = region && uniquelyAssigned(region) ? regionKey(*region, false) : std::string{};
+                auto publication = std::find_if(publications.begin(), publications.end(), [&](const auto& candidate) { return !id.empty() && candidate.id == id; });
+                if (publication == publications.end()) {
+                    if (mod->owner == owner && mod->render.pcm) {
+                        gate.enterWrite(); mod->render = {}; gate.leaveWrite();
+                        changed.push_back(mod);
+                    }
+                    continue;
+                }
+                const auto range = mapping(*region);
+                if (publication->left.empty() || publication->left.size() != publication->right.size() || publication->left.size() > size_t(maxFrames)
+                    || !(publication->rate >= 8000 && publication->rate <= 384000)
+                    || std::abs(double(publication->left.size()) / publication->rate - range.duration) > 2.0 / publication->rate) continue;
+                if (const auto* current = validRender(*region); current && current->fingerprint == publication->fingerprint && mod->owner == owner) continue;
+                auto pcm = std::make_shared<Audio>();
+                pcm->rate = publication->rate;
+                pcm->fingerprint = publication->fingerprint;
+                pcm->left = std::move(publication->left);
+                pcm->right = std::move(publication->right);
                 gate.enterWrite();
-                mod->aligned = aligned;
+                mod->owner = owner;
+                mod->render = {range, std::move(pcm), source->audio->fingerprint, contextFingerprint(*region), source->audio->rate};
                 gate.leaveWrite();
-                notify(*mod);
+                changed.push_back(mod);
             }
+        for (auto* mod : changed) notify(*mod);
+        return true;
     }
 protected:
-    void willBeginEditing(ARADocument*) override {
-        gate.enterWrite();
-        ++revision;
-        cancel.store(true);
+    void willBeginEditing(ARADocument*) override { gate.enterWrite(); }
+    void didEndEditing(ARADocument* document) override {
+        for (auto* context : document->getMusicalContexts<Context>()) context->refresh();
+        gate.leaveWrite();
     }
-    void didEndEditing(ARADocument*) override { gate.leaveWrite(); }
+    ARAMusicalContext* doCreateMusicalContext(ARADocument* document, ARA::ARAMusicalContextHostRef ref) override {
+        return new Context(document, ref);
+    }
     ARAAudioSource* doCreateAudioSource(ARADocument* document, ARA::ARAAudioSourceHostRef ref) override {
         return new Source(document, ref);
     }
@@ -267,352 +396,218 @@ protected:
                                                    const ARAAudioModification* clone) noexcept override {
         return new Modification(source, ref, static_cast<const Modification*>(clone));
     }
-    ARAPlaybackRenderer* doCreatePlaybackRenderer() noexcept override {
-        return new Playback(getDocumentController(), gate);
-    }
+    ARAPlaybackRenderer* doCreatePlaybackRenderer() noexcept override { return new Playback(getDocumentController(), gate); }
     void didEnableAudioSourceSamplesAccess(ARAAudioSource* source, bool enabled) override {
-        auto& s = *static_cast<Source*>(source);
-        ++revision;
-        cancel.store(true);
         if (!enabled) return;
-        auto audio = readSource(s);
-        gate.enterWrite();
-        s.audio = std::move(audio);
-        gate.leaveWrite();
+        auto& current = *static_cast<Source*>(source);
+        auto audio = readSource(current);
+        gate.enterWrite(); current.audio = std::move(audio); gate.leaveWrite();
     }
     void willUpdateAudioSourceProperties(ARAAudioSource* source, ARAAudioSource::PropertiesPtr properties) override {
         if (source->getSampleCount() == properties->sampleCount && source->getSampleRate() == properties->sampleRate
             && source->getChannelCount() == properties->channelCount) return;
-        auto& s = *static_cast<Source*>(source);
+        auto& current = *static_cast<Source*>(source);
         gate.enterWrite();
-        s.audio.reset();
-        for (auto* mod : s.getAudioModifications<Modification>()) {
-            mod->render = {};
-            mod->aligned = false;
-        }
+        current.audio.reset();
+        for (auto* mod : current.getAudioModifications<Modification>()) mod->render = {};
         gate.leaveWrite();
     }
     void doUpdateAudioSourceContent(ARAAudioSource* source, ARAContentUpdateScopes scope) override {
         if (!scope.affectSamples()) return;
-        auto& s = *static_cast<Source*>(source);
-        auto refreshed = s.isSampleAccessEnabled() ? readSource(s) : nullptr;
+        auto& current = *static_cast<Source*>(source);
+        auto updated = current.isSampleAccessEnabled() ? readSource(current) : nullptr;
         gate.enterWrite();
-        ++revision;
-        cancel.store(true);
-        s.audio = std::move(refreshed);
-        for (auto* mod : s.getAudioModifications<Modification>()) {
-            mod->render = {};
-            mod->aligned = false;
-        }
+        current.audio = std::move(updated);
+        for (auto* mod : current.getAudioModifications<Modification>()) mod->render = {};
         gate.leaveWrite();
     }
-
     bool doStoreObjectsToStream(ARAOutputStream& out, const ARAStoreObjectsFilter* filter) noexcept override {
         const auto& mods = filter->getAudioModificationsToStore<Modification>();
-        if (!out.writeInt(3) || !out.writeInt64(int64(mods.size()))) return false;
+        if (!out.writeInt(1) || !out.writeInt64(int64(mods.size()))) return false;
         for (auto* mod : mods) {
-            if (!out.writeString(mod->getPersistentID()) || !out.writeBool(mod->aligned)
-                || !out.writeBool(bool(mod->render.pcm))) return false;
+            if (!out.writeString(mod->getPersistentID()) || !out.writeString(mod->getAudioSource()->getPersistentID())
+                || !out.writeString(mod->owner) || !out.writeBool(bool(mod->render.pcm))) return false;
             if (!mod->render.pcm) continue;
-            auto& m = mod->render.range;
-            auto& p = *mod->render.pcm;
-            if (!out.writeString(mod->getAudioSource()->getPersistentID())
-                || !out.writeDouble(m.start) || !out.writeDouble(m.duration)
-                || !out.writeDouble(m.sourceStart) || !out.writeDouble(m.sourceDuration)
-                || !out.writeInt64(std::bit_cast<int64>(mod->render.sourceFingerprint))
-                || !out.writeInt64(std::bit_cast<int64>(mod->render.guideFingerprint))
-                || !out.writeDouble(mod->render.guideAnchor) || !out.writeString(mod->render.guideId)
-                || !writeAudio(out, p)) return false;
-            const auto& linked = mod->render.linkedGuide;
-            if (!out.writeBool(bool(linked.audio))) return false;
-            if (linked.audio && (!out.writeString(linked.name) || !out.writeDouble(linked.range.start)
-                || !out.writeDouble(linked.range.duration) || !writeAudio(out, *linked.audio))) return false;
+            const auto& r = mod->render;
+            if (!out.writeDouble(r.range.start) || !out.writeDouble(r.range.duration)
+                || !out.writeDouble(r.range.sourceStart) || !out.writeDouble(r.range.sourceDuration)
+                || !out.writeInt64(std::bit_cast<int64>(r.sourceFingerprint))
+                || !out.writeInt64(std::bit_cast<int64>(r.contextFingerprint))
+                || !out.writeDouble(r.sourceRate) || !out.writeInt64(std::bit_cast<int64>(r.pcm->fingerprint))
+                || !writeAudio(out, *r.pcm)) return false;
         }
         return true;
     }
     bool doRestoreObjectsFromStream(ARAInputStream& in, const ARARestoreObjectsFilter* filter) noexcept override {
         try {
-            if (in.readInt() != 3) return false;
-            struct Restored { Modification* mod; Render render; bool aligned; };
+            if (in.readInt() != 1) return false;
+            struct Restored { Modification* mod; String owner; Render render; };
             std::vector<Restored> pending;
             const auto count = in.readInt64();
             if (count < 0 || count > 10000) return false;
             for (int64 i = 0; i < count; ++i) {
                 const auto id = in.readString();
-                const auto aligned = in.readBool();
-                const auto has = in.readBool();
+                const auto sourceId = in.readString();
+                auto owner = in.readString();
                 auto* mod = filter->getAudioModificationToRestoreStateWithID<Modification>(id.toRawUTF8());
                 Render render;
-                String sourceId;
-                if (has) {
-                    sourceId = in.readString();
+                if (in.readBool()) {
                     render.range = {in.readDouble(), in.readDouble(), in.readDouble(), in.readDouble()};
                     render.sourceFingerprint = std::bit_cast<uint64_t>(in.readInt64());
-                    render.guideFingerprint = std::bit_cast<uint64_t>(in.readInt64());
-                    render.guideAnchor = in.readDouble();
-                    render.guideId = in.readString();
-                    if (render.guideId.isNotEmpty())
-                        if (auto* guide = filter->getAudioModificationToRestoreStateWithID<Modification>(render.guideId.toRawUTF8()))
-                            render.guideId = String(guide->getPersistentID());
-                    if (!render.range.straight()) return false;
-                    render.pcm = readAudio(in, render.range.duration);
-                    if (!render.pcm) return false;
-                    if (in.readBool()) {
-                        auto& guide = render.linkedGuide;
-                        guide.name = in.readString();
-                        guide.range.start = in.readDouble();
-                        guide.range.duration = in.readDouble();
-                        guide.range.sourceDuration = guide.range.duration;
-                        auto audio = readAudio(in, guide.range.duration);
-                        if (!audio || !guide.range.straight()) return false;
-                        audio->fingerprint = render.guideFingerprint;
-                        guide.audio = std::move(audio);
-                        guide.canAlign = true;
-                    }
+                    render.contextFingerprint = std::bit_cast<uint64_t>(in.readInt64());
+                    render.sourceRate = in.readDouble();
+                    const auto fingerprint = std::bit_cast<uint64_t>(in.readInt64());
+                    if (!render.range.straight() || !(render.sourceRate >= 8000 && render.sourceRate <= 384000)) return false;
+                    auto pcm = readAudio(in, render.range.duration);
+                    if (!pcm) return false;
+                    pcm->fingerprint = fingerprint;
+                    render.pcm = std::move(pcm);
                 }
-                if (mod && (!has || sourceId == String(mod->getAudioSource()->getPersistentID())
-                            || filter->getAudioSourceToRestoreStateWithID(sourceId.toRawUTF8()) == mod->getAudioSource())) {
-                    pending.push_back({mod, std::move(render), aligned});
-                }
+                if (mod && (sourceId == String(mod->getAudioSource()->getPersistentID())
+                            || filter->getAudioSourceToRestoreStateWithID(sourceId.toRawUTF8()) == mod->getAudioSource()))
+                    pending.push_back({mod, std::move(owner), std::move(render)});
             }
             if (in.failed()) return false;
             gate.enterWrite();
             for (auto& item : pending) {
+                item.mod->owner = std::move(item.owner);
                 item.mod->render = std::move(item.render);
-                item.mod->aligned = item.aligned && bool(item.mod->render.pcm);
             }
             gate.leaveWrite();
             return true;
         } catch (...) { return false; }
     }
-
 private:
-    Modification* find(const String& id) {
-        for (auto* source : getDocument()->getAudioSources<Source>())
-            for (auto* mod : source->getAudioModifications<Modification>())
-                if (id == String(mod->getPersistentID())) return mod;
-        return nullptr;
-    }
     static void notify(Modification& mod) {
         mod.notifyContentChanged(ARAContentUpdateScopes::samplesAreAffected(), true);
-        for (auto* region : mod.getPlaybackRegions())
-            region->notifyContentChanged(ARAContentUpdateScopes::samplesAreAffected(), true);
-    }
-    void timerCallback() override {
-        if (!done.load(std::memory_order_acquire) || getDocumentController()->isHostEditingDocument()) return;
-        stopTimer();
-        worker.join();
-        int applied = 0;
-        if (revision == requestedRevision && !cancel.load())
-            for (auto& [id, render] : results)
-                if (auto* mod = find(id); mod && mod->getPlaybackRegions().size() == 1
-                    && mapping(*mod->getPlaybackRegions().front()) == render.range) {
-                    gate.enterWrite();
-                    mod->render = std::move(render);
-                    mod->aligned = true;
-                    gate.leaveWrite();
-                    notify(*mod);
-                    ++applied;
-                }
-        results.clear();
-        running = false;
-        status = String(applied) + " target(s) aligned. Skipped targets retain their previous audio.";
+        for (auto* region : mod.getPlaybackRegions()) region->notifyContentChanged(ARAContentUpdateScopes::samplesAreAffected(), true);
     }
     ModelGate gate;
-    std::thread worker;
-    std::atomic<bool> cancel{false}, done{false};
-    bool running = false;
-    uint64_t revision = 0, requestedRevision = 0;
-    std::vector<std::pair<String, Render>> results;
+    std::unordered_map<std::string, std::weak_ptr<int>> liveOwners;
 };
 
-class Processor final : public AudioProcessor, public AudioProcessorARAExtension {
-public:
-    Processor() : AudioProcessor(BusesProperties().withInput("Input", AudioChannelSet::stereo(), true)
-                                                   .withOutput("Output", AudioChannelSet::stereo(), true)) {}
-    const String getName() const override { return "HEAVEN Align (ARA)"; }
-    void prepareToPlay(double rate, int block) override {
-        prepareToPlayForARA(rate, block, getMainBusNumOutputChannels(), getProcessingPrecision());
-    }
-    void releaseResources() override { releaseResourcesForARA(); }
-    bool isBusesLayoutSupported(const BusesLayout& layouts) const override {
-        const auto output = layouts.getMainOutputChannelSet();
-        return output == layouts.getMainInputChannelSet() && (output == AudioChannelSet::mono() || output == AudioChannelSet::stereo());
-    }
-    void processBlock(AudioBuffer<float>& audio, MidiBuffer&) override {
-        if (auto* playhead = getPlayHead()) processBlockForARA(audio, isRealtime(), playhead);
-    }
-    bool acceptsMidi() const override { return false; }
-    bool producesMidi() const override { return false; }
-    double getTailLengthSeconds() const override { return 0; }
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram(int) override {}
-    const String getProgramName(int) override { return {}; }
-    void changeProgramName(int, const String&) override {}
-    void getStateInformation(MemoryBlock&) override {}
-    void setStateInformation(const void*, int) override {}
-    bool hasEditor() const override { return true; }
-    AudioProcessorEditor* createEditor() override;
-    Controller* controller() {
-        if (auto* view = getEditorView())
-            return ARADocumentControllerSpecialisation::getSpecialisedDocumentController<Controller>(view->getDocumentController());
-        if (auto* renderer = getPlaybackRenderer())
-            return ARADocumentControllerSpecialisation::getSpecialisedDocumentController<Controller>(renderer->getDocumentController());
-        return nullptr;
-    }
-};
+} // namespace heaven::ara
 
-class Editor final : public AudioProcessorEditor, public AudioProcessorEditorARAExtension,
-                     private Timer, private ListBoxModel {
-public:
-    explicit Editor(Processor& p) : AudioProcessorEditor(p), AudioProcessorEditorARAExtension(&p),
-        processor(p), list("Double clips", this) {
-        setSize(650, 400);
-        setResizable(true, true);
-        setResizeLimits(530, 320, 1100, 900);
-        title.setText("HEAVEN / ALIGN", dontSendNotification);
-        title.setFont(FontOptions(24.0f, Font::bold));
-        referenceLabel.setText("Reference", dontSendNotification);
-        targetsLabel.setText("Select double clips", dontSendNotification);
-        list.setMultipleSelectionEnabled(true);
-        list.setRowHeight(30);
-        for (auto* child : std::initializer_list<Component*>{&title, &referenceLabel, &targetsLabel, &reference,
-             &list, &align, &original, &aligned, &status, &publish, &anchor})
-            addAndMakeVisible(child);
-        for (auto* control : std::initializer_list<Component*>{&reference, &list, &align, &original, &aligned, &publish}) {
-            control->setWantsKeyboardFocus(false);
-            control->setMouseClickGrabsKeyboardFocus(false);
+namespace vocalstack {
+using namespace heaven::ara;
+juce::String Processor::importAraSelection(bool asGuide) {
+    const std::lock_guard<std::recursive_mutex> lock(controlMutex);
+    if (!araMode.load()) return "Switch to ARA mode first.";
+    registerAraOwner();
+    auto* view = getEditorView();
+    auto* renderer = getPlaybackRenderer<Playback>();
+    if (!view && !renderer) return "This instance is not connected to an ARA document.";
+    auto* document = view ? view->getDocumentController() : renderer->getDocumentController();
+    if (document->isHostEditingDocument()) return "Wait for the host to finish editing.";
+    auto* controller = juce::ARADocumentControllerSpecialisation::getSpecialisedDocumentController<Controller>(document);
+    std::vector<juce::ARAPlaybackRegion*> regions;
+    if (view) regions = view->getViewSelection().getEffectivePlaybackRegions<juce::ARAPlaybackRegion>();
+    if (regions.empty() && renderer) regions = renderer->getPlaybackRegions();
+    std::vector<AlignReferenceController::HostRegionGroup> groups;
+    std::vector<const juce::ARARegionSequence*> sequences;
+    std::vector<std::string> claims;
+    size_t otherRendererCount = 0, skipped = 0;
+    const Context* selectedContext = nullptr;
+    for (auto* region : regions) {
+        const bool local = renderer && std::find(renderer->getPlaybackRegions().begin(), renderer->getPlaybackRegions().end(), region) != renderer->getPlaybackRegions().end();
+        if (!asGuide && !uniquelyAssigned(region)) { ++skipped; continue; }
+        const auto id = regionKey(*region, asGuide);
+        if (id.empty()) { ++skipped; continue; }
+        auto* context = regionContext(*region);
+        if (selectedContext && context && context->fingerprint != selectedContext->fingerprint)
+            return "Selected host regions do not share the same musical timeline.";
+        if (context) selectedContext = context;
+        auto* source = region->getAudioModification<Modification>()->getAudioSource<Source>();
+        const auto data = source->audio;
+        const auto map = mapping(*region);
+        const auto first = size_t(std::max(0.0, std::floor(map.sourceStart * data->rate)));
+        const auto last = size_t(std::min(double(data->left.size()), std::ceil((map.sourceStart + map.sourceDuration) * data->rate) + 1));
+        if (first >= last) { ++skipped; continue; }
+        const auto left = std::make_shared<const std::vector<float>>(data->left.begin() + first, data->left.begin() + last);
+        const auto right = data->right.empty() ? nullptr : std::make_shared<const std::vector<float>>(data->right.begin() + first, data->right.begin() + last);
+        const auto* sequence = region->getRegionSequence();
+        auto selected = std::find(sequences.begin(), sequences.end(), sequence);
+        const size_t groupIndex = size_t(selected - sequences.begin());
+        if (selected == sequences.end()) {
+            sequences.push_back(sequence);
+            groups.push_back({sequence ? juce::convertOptionalARAString(sequence->getName(), "Host track") : "Host track", {}});
         }
-        publish.setButtonText("Share guide");
-        anchor.setTextToShowWhenEmpty("Guide project start (seconds)", Colours::grey);
-        anchor.setInputRestrictions(20, "0123456789.-");
-        anchor.onReturnKey = [this] { anchor.giveAwayKeyboardFocus(); };
-        anchor.onEscapeKey = [this] { anchor.giveAwayKeyboardFocus(); };
-        align.onClick = [this] {
-            if (auto* dc = processor.controller()) {
-                if (dc->busy()) { dc->cancelRender(); return; }
-                Clip guide;
-                if (reference.getSelectedId() == savedId && saved) {
-                    guide = *saved;
-                } else if (reference.getSelectedId() == externalId && sharedGuide()) {
-                    guide = *sharedGuide();
-                    guide.id.clear();
-                    guide.range.start = anchor.getText().getDoubleValue();
-                } else if (reference.getSelectedItemIndex() >= 0
-                    && size_t(reference.getSelectedItemIndex()) < clips.size())
-                    guide = clips[size_t(reference.getSelectedItemIndex())];
-                dc->start(guide, selected());
-            }
-        };
-        publish.onClick = [this] {
-            const auto index = reference.getSelectedItemIndex();
-            if (index >= 0 && size_t(index) < clips.size() && clips[size_t(index)].canAlign)
-                sharedGuide() = clips[size_t(index)];
-        };
-        original.onClick = [this] { if (auto* dc = processor.controller()) dc->toggle(selected(), false); };
-        aligned.onClick = [this] { if (auto* dc = processor.controller()) dc->toggle(selected(), true); };
-        startTimer(200);
-        timerCallback();
-    }
-    void paint(Graphics& g) override { g.fillAll(Colour(0xff171b24)); }
-    void resized() override {
-        auto bounds = getLocalBounds().reduced(18);
-        title.setBounds(bounds.removeFromTop(34));
-        referenceLabel.setBounds(bounds.removeFromTop(22));
-        auto row = bounds.removeFromTop(34);
-        publish.setBounds(row.removeFromRight(110).reduced(3));
-        reference.setBounds(row.reduced(3));
-        anchor.setBounds(bounds.removeFromTop(28).reduced(3));
-        targetsLabel.setBounds(bounds.removeFromTop(24));
-        status.setBounds(bounds.removeFromBottom(30));
-        auto buttons = bounds.removeFromBottom(40);
-        align.setBounds(buttons.removeFromLeft(150).reduced(3));
-        original.setBounds(buttons.removeFromLeft(100).reduced(3));
-        aligned.setBounds(buttons.removeFromLeft(100).reduced(3));
-        list.setBounds(bounds.reduced(3));
-    }
-private:
-    static constexpr int externalId = 100000, savedId = 100001;
-    static std::optional<Clip>& sharedGuide() { static std::optional<Clip> guide; return guide; }
-    std::vector<Clip> selected() const {
-        std::vector<Clip> result;
-        for (int i = 0; i < int(clips.size()); ++i)
-            if (list.isRowSelected(i)) result.push_back(clips[size_t(i)]);
-        return result;
-    }
-    int getNumRows() override { return int(clips.size()); }
-    void paintListBoxItem(int row, Graphics& g, int width, int height, bool selected) override {
-        if (row < 0 || size_t(row) >= clips.size()) return;
-        if (selected) g.fillAll(Colour(0xff34516a));
-        auto& clip = clips[size_t(row)];
-        g.setColour(Colours::white);
-        const auto text = clip.name + "   " + String(clip.range.start, 2) + " s   Â·   "
-            + (clip.aligned ? "Aligned" : clip.hasRender ? "Original" : clip.canAlign ? "Ready" : "Unavailable");
-        g.drawFittedText(text, 8, 0, width - 16, height, Justification::centredLeft, 1);
-    }
-    void timerCallback() override {
-        if (auto* dc = processor.controller()) {
-            auto current = dc->clips();
-            auto currentSaved = dc->savedGuide();
-            const auto id = reference.getSelectedId();
-            const bool initial = reference.getNumItems() == 0;
-            String old;
-            if (id > 0 && id < externalId && size_t(id - 1) < clips.size()) old = clips[size_t(id - 1)].id;
-            if (initial && old.isEmpty()) old = dc->savedDirectGuide();
-            const auto selectedClips = selected();
-            bool changed = current.size() != clips.size();
-            if (!changed)
-                for (size_t i = 0; i < current.size(); ++i)
-                    if (current[i].id != clips[i].id || current[i].name != clips[i].name) { changed = true; break; }
-            clips = std::move(current);
-            if (bool(saved) != bool(currentSaved)
-                || (saved && currentSaved && saved->audio != currentSaved->audio)) changed = true;
-            saved = std::move(currentSaved);
-            const auto expectedItems = int(clips.size()) + int(bool(sharedGuide())) + int(bool(saved));
-            if (changed || reference.getNumItems() != expectedItems) {
-                reference.clear(dontSendNotification);
-                int restoreId = 0;
-                for (int i = 0; i < int(clips.size()); ++i) {
-                    reference.addItem(clips[size_t(i)].name + " Â· " + String(clips[size_t(i)].range.start, 2) + " s", i + 1);
-                    if (clips[size_t(i)].id == old) restoreId = i + 1;
-                }
-                if (sharedGuide()) reference.addItem("Shared guide: " + sharedGuide()->name, externalId);
-                if (saved) reference.addItem("Saved guide: " + saved->name, savedId);
-                if ((id == savedId || (initial && restoreId == 0)) && saved) restoreId = savedId;
-                if (id == externalId && sharedGuide()) restoreId = externalId;
-                reference.setSelectedId(restoreId, dontSendNotification);
-                list.deselectAllRows();
-                for (int i = 0; i < int(clips.size()); ++i)
-                    for (auto& selection : selectedClips)
-                        if (clips[size_t(i)].id == selection.id) list.selectRow(i, false, false);
-            }
-            list.updateContent();
-            list.repaint();
-            const bool external = reference.getSelectedId() == externalId;
-            anchor.setEnabled(external);
-            align.setButtonText(dc->busy() ? "Cancel" : "Align");
-            align.setEnabled(dc->busy() || (reference.getSelectedId() != 0 && (!external || anchor.getText().isNotEmpty())
-                && list.getNumSelectedRows() > 0));
-            status.setText(dc->status, dontSendNotification);
-        } else {
-            status.setText("Assign HEAVEN Align to an audio clip using the host's ARA integration.", dontSendNotification);
-            align.setEnabled(false);
+        groups[groupIndex].clips.push_back({id, map.start, map.duration, map.sourceStart - double(first) / data->rate, map.sourceDuration, unsigned(data->rate), left, {}, right});
+        if (!asGuide) {
+            claims.push_back(id);
+            if (!local) ++otherRendererCount;
         }
     }
-    Processor& processor;
-    Label title, referenceLabel, targetsLabel, status;
-    ComboBox reference;
-    TextEditor anchor;
-    ListBox list;
-    TextButton align{"Align"}, original{"Original"}, aligned{"Aligned"}, publish;
-    std::vector<Clip> clips;
-    std::optional<Clip> saved;
-};
-AudioProcessorEditor* Processor::createEditor() { return new Editor(*this); }
+    if (groups.empty() && skipped) return "Selected regions are unreadable, unsupported, or lack a unique ARA playback role.";
+    if (selectedContext) alignReference.setHostTempo(selectedContext->tempo);
+    bool succeeded = false;
+    auto message = alignReference.importHostGroups(std::move(groups), asGuide, &succeeded);
+    if (succeeded && !asGuide) {
+        controller->claim(claims, araOwnerId);
+        if (otherRendererCount) message += " " + juce::String(int(otherRendererCount)) + " on other playback roles.";
+    }
+    if (succeeded && skipped) message += " " + juce::String(int(skipped)) + " unsupported or unassigned skipped.";
+    if (succeeded) araPreviousGuideIds = araDocumentIds(true);
+    return message;
 }
+std::vector<std::string> Processor::araPlaybackIds() {
+    auto* renderer = getPlaybackRenderer<Playback>();
+    std::vector<std::string> result;
+    if (!renderer || renderer->getDocumentController()->isHostEditingDocument()) return result;
+    for (auto* region : renderer->getPlaybackRegions()) {
+        if (!uniquelyAssigned(region)) continue;
+        const auto& owner = region->getAudioModification<Modification>()->owner;
+        if (owner.isNotEmpty() && owner != araOwnerId) continue;
+        auto id = regionKey(*region, false);
+        if (!id.empty()) result.push_back(std::move(id));
+    }
+    std::sort(result.begin(), result.end());
+    return result;
+}
+void Processor::configureAraReplacement(const std::vector<std::string>& ids) {
+    if (auto* renderer = getPlaybackRenderer<Playback>(); renderer && !renderer->getDocumentController()->isHostEditingDocument())
+        renderer->configure(ids, araOwnerId);
+}
+bool Processor::araReplacementApplied() const noexcept {
+    if (auto* renderer = getPlaybackRenderer<Playback>()) return renderer->isReplacing();
+    return false;
+}
+bool Processor::araDryAvailable() const noexcept {
+    if (auto* renderer = getPlaybackRenderer<Playback>()) return renderer->hasDry();
+    return false;
+}
+bool Processor::prepareAraReplacement(bool ready, bool allowDocumentRenders) noexcept {
+    if (auto* renderer = getPlaybackRenderer<Playback>()) return renderer->setReady(ready, allowDocumentRenders, &araDry);
+    return false;
+}
+static Controller* controllerOf(Processor& processor) {
+    if (auto* view = processor.getEditorView())
+        return juce::ARADocumentControllerSpecialisation::getSpecialisedDocumentController<Controller>(view->getDocumentController());
+    if (auto* renderer = processor.getPlaybackRenderer())
+        return juce::ARADocumentControllerSpecialisation::getSpecialisedDocumentController<Controller>(renderer->getDocumentController());
+    return nullptr;
+}
+std::vector<std::string> Processor::araDocumentIds(bool guide) {
+    if (auto* controller = controllerOf(*this)) return controller->ids(guide, araOwnerId);
+    return {};
+}
+std::vector<std::string> Processor::araPublishedIds() {
+    if (auto* controller = controllerOf(*this)) return controller->publishedIds(araOwnerId);
+    return {};
+}
+void Processor::registerAraOwner() {
+    if (auto* controller = controllerOf(*this); controller && controller->registerOwner(araOwnerId, araOwnerToken)) {
+        alignPlaybackRevision = std::numeric_limits<uint64_t>::max();
+        alignPlaybackGeneration.fetch_add(1, std::memory_order_release);
+        updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
+    }
+}
+bool Processor::publishAraAudio(std::vector<AraPublication>& publications) {
+    if (auto* controller = controllerOf(*this)) return controller->publish(araOwnerId, publications);
+    return false;
+}
+} // namespace vocalstack
 
-juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new heaven::ara::Processor(); }
 const ARA::ARAFactory* JUCE_CALLTYPE createARAFactory() {
     return juce::ARADocumentControllerSpecialisation::createARAFactory<heaven::ara::Controller>();
 }

@@ -73,6 +73,63 @@ bool checkShared(const juce::File& storage)
     return true;
 }
 
+bool checkAraModeBanks()
+{
+    using namespace heaven::align;
+    Session session;
+    session.prepare(rate, blockSize);
+    std::vector<float> signal(size_t(rate), 0.1f), silence(signal.size());
+    session.restoreProject({}, signal, silence, 0, unsigned(rate));
+    session.waitIdle();
+    vocalstack::AlignReferenceController controller(session, [] {});
+    auto cb = controller.callbacks();
+    if (!cb.setReference()) return false;
+    const auto oldId = cb.snapshot().lanes.front().clips.front().id;
+    controller.setHostMode(true);
+    if (!cb.snapshot().lanes.front().clips.empty()) return false;
+    TempoMap tempo;
+    tempo.observe({0, 0, 120});
+    tempo.observe({2, 1, 60});
+    controller.setHostTempo(tempo);
+    auto pcm = std::make_shared<std::vector<float>>(size_t(rate * 2), 0.2f);
+    ReferenceClip guide{"ara-guide-1-v1", .5, 1.5, 0, 1.5, unsigned(rate), pcm};
+    ReferenceClip dub{"ara-dub-2-v1", .5, 1.5, 0, 1.5, unsigned(rate), pcm};
+    controller.importHostRegions({guide}, true, "Lead");
+    cb.selectReferenceLane("voice2");
+    controller.importHostRegions({dub}, false, "Double");
+    auto state = cb.snapshot();
+    if (state.lanes[1].clips.size() != 1 || !state.lanes[0].reference || state.lanes[0].name.find("Lead") == std::string::npos) return false;
+    const auto& bound = state.lanes[1].clips.front();
+    if (std::abs(bound.beat - 1) > 1e-8 || std::abs(bound.beats - 2) > 1e-8 || bound.sourceWarp.size() != 1) return false;
+    if (cb.transfer("voice2", bound.id, "voice3", bound.beat, false) || cb.erase("voice2", 1, 3)) return false;
+    const auto detail = "detail/voice2/" + bound.id;
+    if (!cb.split(detail, .5) || !cb.snapshot().lanes[1].clips.front().container) return false;
+    auto moved = dub;
+    moved.id = "ara-dub-2-v2";
+    moved.beat = 1;
+    controller.importHostRegions({moved}, false, "Double");
+    if (cb.snapshot().lanes[1].clips.size() != 1 || cb.snapshot().lanes[1].clips.front().id != moved.id) return false;
+    auto second = dub, third = dub;
+    second.id = "ara-dub-3-v1"; third.id = "ara-dub-4-v1";
+    cb.selectReferenceLane("voice3");
+    bool imported = false;
+    controller.importHostGroups({{"Double 2", {second}}, {"Double 3", {third}}}, false, &imported);
+    state = cb.snapshot();
+    if (!imported || state.lanes[2].clips.size() != 1 || state.lanes[3].clips.size() != 1
+        || state.lanes[2].clips.front().id != second.id || state.lanes[3].clips.front().id != third.id) return false;
+    controller.setHostMode(false);
+    if (cb.snapshot().lanes.front().clips.front().id != oldId || !cb.snapshot().lanes[1].clips.empty()) return false;
+    const auto saved = controller.save();
+    vocalstack::AlignReferenceController reopened(session, [] {});
+    reopened.restore(saved);
+    auto recalled = reopened.callbacks();
+    if (recalled.snapshot().lanes.front().clips.front().id != oldId) return false;
+    reopened.setHostMode(true);
+    state = recalled.snapshot();
+    return state.lanes.size() == 9 && state.lanes[0].reference && state.lanes[1].clips.size() == 1
+        && state.lanes[1].clips.front().id == moved.id && state.lanes[0].name.find("Lead") != std::string::npos;
+}
+
 bool checkImport(const juce::File& storage)
 {
     heaven::align::Session session;
@@ -368,6 +425,8 @@ bool checkStoppedAudition()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceScope;
+    std::cerr << "Checking ARA/manual lane banks and host-owned bounds\n";
+    if (!checkAraModeBanks()) return 25;
     std::cerr << "Checking arranger viewport recall\n";
     if (!checkViewportRecall()) return 24;
     std::cerr << "Checking recorded sources\n";

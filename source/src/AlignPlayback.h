@@ -18,6 +18,7 @@ struct AlignPlayback {
         std::vector<std::pair<double, double>> audioSpans;
     };
     std::array<Lane, 8> lanes;
+    std::unique_ptr<AlignPlayback> auditionPlayback;
     double rate = 48000, bpm = 120;
     heaven::align::TempoMap tempo;
     uint64_t generation = 0;

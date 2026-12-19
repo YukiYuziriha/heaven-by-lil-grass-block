@@ -78,7 +78,8 @@ public:
     void process(const float* const* input, float* const* output, int count,
                  const Settings&, bool hostBypass = false,
                  const float* const* auxiliary = nullptr, int auxiliaryChannels = 0,
-                 Vst3SpatialEqAutomation* spatialAutomation = nullptr, int hostOffset = 0);
+                 Vst3SpatialEqAutomation* spatialAutomation = nullptr, int hostOffset = 0,
+                 const float* const* dryInput = nullptr);
     void setAlignPlayback(const AlignPlayback* playback, double beat, double beatStep, bool discontinuity = false) noexcept {
         const auto generation = playback ? playback->generation : 0;
         resetRecorded |= discontinuity || (alignPlayback == nullptr) != (playback == nullptr)
@@ -203,7 +204,7 @@ private:
     void renderRecordedSample(RoutingSources&, int offset, int sample, float timeStep);
     void processChunk(const float* const* input, float* const* output, int offset, int count,
                       const float* const* auxiliary, int auxiliaryChannels,
-                      Vst3SpatialEqAutomation*, int hostOffset);
+                      Vst3SpatialEqAutomation*, int hostOffset, const float* const* dryInput);
     float coefficient(double seconds) const;
 
     std::array<float*, 4> extraOutputs{};

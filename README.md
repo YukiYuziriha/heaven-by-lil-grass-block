@@ -16,6 +16,8 @@ Drop recordings onto up to eight voice lanes, choose a **REF** lane and align th
 
 [Align workflow and shortcuts](docs/Getting-Started.md#align-recorded-voices)
 
+The ARA-capable VST3 build exposes the same Align workspace in a compatible host. Use the Manual / ARA mode control and bind the selected host regions to a voice lane. [ARA workflow and supported scope](docs/ARA-Align.md)
+
 ## Included FX
 
 ### Tune
