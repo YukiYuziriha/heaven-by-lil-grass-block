@@ -47,7 +47,11 @@ The bundled AGPL text was downloaded verbatim from
 
 ## Current binaries and source provenance
 
-The current **v1.11.1** binaries correspond to source commit
+The 1.23.0 integrated ARA and Harmonics branch build records binary and source hashes in [Windows-x64/BUILD-PROVENANCE.json](../Windows-x64/BUILD-PROVENANCE.json). It links the pinned Celemony ARA API and Library under Apache-2.0. The dependency checkout, submodule pins, license and upstream notice are recorded in [ThirdParty/ARA-SDK.md](../ThirdParty/ARA-SDK.md). A corresponding source archive for an ARA-enabled distribution must include those pinned SDK sources. Public-release archive tooling has not yet been validated with the integrated ARA dependency.
+
+### Historical v1.11.1 provenance
+
+The **v1.11.1** binaries correspond to source commit
 [`e6bd0ff28b3d103c4045cf141680e51286e4d0f3`](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/tree/e6bd0ff28b3d103c4045cf141680e51286e4d0f3).
 Download their [complete corresponding source](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/download/v1.11.1/VocalStack-1.11.1-corresponding-source.zip).
 Dependency pins below are unchanged. For source bundling, pass this revision and

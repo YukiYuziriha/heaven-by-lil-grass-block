@@ -90,7 +90,12 @@ if(VOCALSTACK_BUILD_PLUGIN)
     target_sources(VocalStack PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/MeterPanel.cpp src/SpatialEqView.cpp
         src/SpatialEqResponse.cpp src/AlignReferenceController.cpp)
     if(VOCALSTACK_BUILD_ARA)
-        target_sources(VocalStack PRIVATE src/ARAAlignPlugin.cpp)
+        # The shared processor is also consumed by CLAP and the native test apps.
+        # JUCE normally compiles the ARA SDK implementation only in its VST3 wrapper.
+        # Put the same translation unit in the static shared-code library so those
+        # consumers can resolve ARA extension symbols without advertising ARA in CLAP.
+        target_sources(VocalStack PRIVATE src/ARAAlignPlugin.cpp
+            "${JUCE_SOURCE_DIR}/modules/juce_audio_plugin_client/juce_audio_plugin_client_ARA.cpp")
     endif()
     target_compile_definitions(VocalStack PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0)

@@ -1,15 +1,29 @@
 {
-  "base_commit_not_producing_revision": "fe1592ae18f4ff33067b8bd959ab08f793ca8bc8",
-  "build_directory": "source/build",
-  "build_exit_code": 0,
-  "build_log": "source/build/harmonics-build.log",
-  "build_log_sha256": "35b1850cdd7c083b0afc89a93126ae52dddeab4b2f885348e2c71339dab8fbf9",
-  "observed_utc": "2026-12-18T14:16:01.632102+00:00",
-  "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "e5c217d49a6b24c8a75a479c21614579f7ca03dffde478e4517851d82fd4368e",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "0338d6ce9f3bfad4079d61f8ec321b14b1f617a90af964cde06c0b0dcdefe2a8"
+  "ara_sdk": {
+    "ARA_API": "d8a3d608e5243255aea40b1d40654d3b2c66af71",
+    "ARA_Library": "ac1beaa7a3b58c8b970628c40c8fe823f8bec573",
+    "commit": "e723ce48a917b1ce2d7851c78e468f36b51ea151"
   },
+  "base_commit_not_producing_revision": "cbd18541da5163a196d5352e171a62c0ee077717",
+  "build_configuration": "Release; VOCALSTACK_BUILD_ARA=ON",
+  "build_directory": "C:/Projects/vibe-coded-shit/.cache/heaven-integrated-build",
+  "build_exit_code": 0,
+  "build_log": "C:/Projects/vibe-coded-shit/.cache/heaven-integrated-build/build-log.txt",
+  "build_log_sha256": "76cf9244a8baf1ac44de67dadbf675d35110201461a50f6bdeab8c309a559ff7",
+  "observed_utc": "2026-12-19T14:04:08.650397+00:00",
+  "packaged_binaries_sha256": {
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "9bfda7913f3f89362047960d09b322d7b3efaca7f0ac54d4c6a5e3e8a38d0c81",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "4a23a03b65e928d7c15bb3dbba47f0e1ecdd21da46525951286b8013245d9718"
+  },
+  "post_build_notice_only": [
+    "ThirdParty/ARA-SDK.md",
+    "ThirdParty/ARA-SDK-LICENSE.txt",
+    "ThirdParty/ARA-SDK-NOTICE.txt"
+  ],
   "source_inputs_sha256": {
+    "ThirdParty/ARA-SDK-LICENSE.txt": "1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6",
+    "ThirdParty/ARA-SDK-NOTICE.txt": "fa860c9dfba20db856ad6f4eef40a40b1bb9169cf8c8259d9926ab10184dee56",
+    "ThirdParty/ARA-SDK.md": "82bf5a3a5969eaf94bbdc229470cf1dc91000adb4fb9beec445b55fab1d13741",
     "ThirdParty/CLAP-Helpers.txt": "da7cee3f00825d45db7cad8e0c65abf150faad60f4acb0ab46137887ba536abe",
     "ThirdParty/CLAP-JUCE-Extensions.txt": "d28d9cd501e65ef5011c9aa0ecf9aa5df99eace7193e2bf6e2aaa6854d1ff037",
     "ThirdParty/CLAP.txt": "da7cee3f00825d45db7cad8e0c65abf150faad60f4acb0ab46137887ba536abe",
@@ -51,7 +65,7 @@
     "ThirdParty/Vital/src/synthesis/framework/utils.h": "03ab20657db95414fe8f4710413921cd0af6bf9cc06dc081d9ec054c4c5ebd74",
     "ThirdParty/Vital/src/synthesis/lookups/lookup_table.h": "f9a517b8a4443722f3b48557ac2178a204cec1f4f910525e7e313d956e882de4",
     "ThirdParty/Vital/src/synthesis/lookups/memory.h": "a74ac243b4b1a6c2b114c203ef247eb018b9bef61eec7d30d28eaf4343935b97",
-    "source/CMakeLists.txt": "2cb742b524c45fbeb99216ba245795b236761b1aa5432a186e129b1a300715b0",
+    "source/CMakeLists.txt": "83cb79ae1e18115b03d4c78a753d039e7e3fba8f1ea5cf30ceef1c613718b9c1",
     "source/assets/OxaniumMedium.ttf": "d0676de4894cd22591b4bb538dae5b8e06c44e0fb943300a7cff3945fe643689",
     "source/assets/OxaniumSemiBold.ttf": "e2d77ec4ee67b0152166adf5d6393360550a012c2066e0d4589053e14a733cdc",
     "source/assets/PixelifySans.ttf": "9ba86cd010a4de309d263ceff8e8044092c9db7efda869620cb9ff1c4389e8a5",
@@ -65,14 +79,16 @@
     "source/cmake/PatchVst3SpatialEq.cmake": "08051a7dbfcbb723dacd7746834532291fa4fb5280194a28b68b7551215eba40",
     "source/cmake/PatchVst3StateSave.cmake": "88af3391dac498824a132b3745f1bc6e40d4a23872661c453a07b933529bf9f7",
     "source/cmake/clap-ports.patch": "8bdd92d820494008774d64ce79b71372cf851dce2a55877f6e7f184ea928ce70",
+    "source/src/ARAAlignPlugin.cpp": "50e9174acc6163a578bdd21ddee4054bf9dcc2fdcf30011ac5bd28845eb40ed5",
+    "source/src/ARAAlignRender.h": "9704faf9928512d1c07b5cec08fae2845ecba0108faa13f110d9689a3eb32d78",
     "source/src/AlignEngine.h": "c61ad7c490428273314860c40f87a3e2542a8927c79ff560a506f2bc62e261d6",
-    "source/src/AlignPanel.h": "85b7a85fb716d9943bf1e3741affa54cf2fe58d09db4ff594b2b0668e00abace",
-    "source/src/AlignPlayback.h": "99a9d79f082f137b106456095460149c6afea253823db680470e4ee83db41696",
-    "source/src/AlignReferenceController.cpp": "95667aed13fbb83001ef889ee408fae915deac19d1a5ae1e30d9136b8b377c68",
-    "source/src/AlignReferenceController.h": "8d410c9b56d68439ed68b0a01c03591786fb406a96407540ed7dc64af61cbf7b",
+    "source/src/AlignPanel.h": "cfd689e787b2bb2729ca611a298182a9dd5c21812b2bb62dff48456e23e6fbf5",
+    "source/src/AlignPlayback.h": "9ac1596f579f33ee79ceab0d34e52ce9c5a03ea800f53b74b8a95e64c94608a8",
+    "source/src/AlignReferenceController.cpp": "9273d6fe81fafcb1eb6287d72b60ec2d87efb28819f0824b31a8e86599ac5847",
+    "source/src/AlignReferenceController.h": "e86956577f0652332888663d0fe00d187c56953cc6b931f030629753d1baef92",
     "source/src/AlignReferenceStore.h": "a3a65b8f4d7f77aabef4fcec65b479fd57b88234f26a91fb32b6df104d7c8520",
     "source/src/AlignReferenceView.h": "46c5aaf5d93537440c7baea7ad2002212c5b8be38aae5fb094b5270b4f9a0d4c",
-    "source/src/AlignReferenceViewModel.h": "46b6158f1a13c68d885859cd6b068661c4e2ae78d4f8c41b6ad5702ebe945820",
+    "source/src/AlignReferenceViewModel.h": "7e5ccfc9de1f279ed6e4f8bdf0f686a7968075db8eca6f428c5b5a1d34197b14",
     "source/src/AlignSession.h": "0cfbe95e3f2b6dcd7be6ec1c2a06fa6116fc2cd2422db4555d8029d9aa2d931b",
     "source/src/AlignTakeExport.h": "d3cab4a97432a9a2084e0a1ceac12039129a0809c88b364f14862ac9c25f0493",
     "source/src/AlignTempoMap.h": "a786523c344589f7471c962e0e0ba37068a6df6ae5becc522a7294f12f703b99",
@@ -98,7 +114,7 @@
     "source/src/FxVisuals.h": "9981a5e2df13c52cb11865d14e3b2e09dafda67ded7d10888417fbf55c134956",
     "source/src/HalfBandResampler.h": "784f4690b62c5d549b97ba4ab2ae744b1e6de1d605613528443c2855302ee9e4",
     "source/src/Harmonics.h": "903920e190af297dd20a3d74589cd2c65e92e8d00d628d07586a3e317d27b7a9",
-    "source/src/HarmonicsGraph.h": "b836b5416da67b524b47c2b917bf7c10e4cb89c6b018ca242a83b44656951c84",
+    "source/src/HarmonicsGraph.h": "58e4a4d7f2997ac91db261d1ee43e875800f6e0cbde86f741c4f93ae87ca5a1e",
     "source/src/HarmonicsMatch.h": "f929bc6d732d60dc21444be7508c3f8667344cf70205938b2c5ebd4169b5f4eb",
     "source/src/HarmonicsPanel.h": "5155110777706ec3680504dbbf6de4820228a082a7a3fc373faf7e73dcbf6df3",
     "source/src/HarmonyShifter.h": "85b725df782ea8d944d2aacc631f587363cca8c31241b6c41fbf7197fb57b34f",
@@ -116,10 +132,10 @@
     "source/src/ModulationUI.h": "f5dd6902e0bb6b33f34c7017f182792a168016a6d7dabd0c0310f10f77727cdd",
     "source/src/Multiband.h": "83bc38ac56188bf8733d5f6150883274d0ee0e5f277272bb278ec03a6325a3d6",
     "source/src/ParameterKnob.h": "e8ae3b64a588df45a98f7e897121a514332a0bd6ba395653d9ba40b99f48bc00",
-    "source/src/PluginEditor.cpp": "a9a97b08221b3791c3be468ef6fbdf4b82afce8f30e2f22e78538663dbefe06c",
-    "source/src/PluginEditor.h": "b6efff95500e350b528b723bd97a8733b39d8da15b0c68000dcc83b25d7db67c",
-    "source/src/PluginProcessor.cpp": "681f0d051d17be6a37fbcf54e53665a7a8f0aba814a79a7d3b4ed1a433d78ede",
-    "source/src/PluginProcessor.h": "0c0f2aa2955db48fe282eecb40d7349d995cd44ab8c2639e8ae57f7d5c83897f",
+    "source/src/PluginEditor.cpp": "ef5e88eda230a0621b575764194ff85fa81c7e46cf1bc2178aefa406118a854f",
+    "source/src/PluginEditor.h": "af4c32fc95ba1a1c52ca7344acc1c1b45d54d56fa49733de43bdd5848bb08d85",
+    "source/src/PluginProcessor.cpp": "bdf372edf5633f9ef53cb863740d58edd7d3805a49ce2a8ff4973973a3369285",
+    "source/src/PluginProcessor.h": "5a14a0001bd4ef897d4c5703f0d74c6f8611367fc1c66f6d915b430a01755cfc",
     "source/src/PresetManager.h": "1f490bc7ce97c4e98bc306cdc6667e70d0b52186e516443aa54ac70fb06545ba",
     "source/src/ProcessorRoutingState.h": "aa7d4bd7eebbdc4bf827259f6117698c1a0e406411d361947490b99cbe1fc2b4",
     "source/src/ReactiveFxVisualModels.h": "b3512340e0e4938da45fd56d9469d69422dd9a20e6032c059e637881cab36712",
@@ -145,8 +161,8 @@
     "source/src/UtilityTelemetry.h": "4921e2baf1df831186bc97124fe029a25e16bbe240912bb3773f556cd9f70108",
     "source/src/VisualTheme.h": "8e9153761be687730c7cc8d5adeda26b5f1b59f152c38810e9fe08ff9d37af51",
     "source/src/VitalFilterDSP.h": "def897917262084098bd88394e37d6b5104fe41f448456e783d392f0af9c27d2",
-    "source/src/VocalEngine.cpp": "c0e22b156016091804108aa799449e4b8bf552be0ce39fecc9b5a3efcc00b7e1",
-    "source/src/VocalEngine.h": "3b00d1d205ad061ef2bcd4aaaaace1f49c5da1b26c8efe6875ce7f7c1c2fad1e",
+    "source/src/VocalEngine.cpp": "22086514daf4c47121f6c7355b9e93f768fd48bb1e1647c300848211814edda2",
+    "source/src/VocalEngine.h": "438315bd874b80364589d1d0a86b95f8bac9c2d0c3778268a14b1b74295d39d2",
     "source/src/VocalGlitch.h": "a6bcdd4425856eb7c92bf22833d48a286a5de726578d84287f8292a1a3eb0bd0",
     "source/src/VoiceBridge.h": "99814f40c0094008b9e0ca374968d6be12d3404eb343eef98ad00e1d69351f98",
     "source/src/VoiceMonitor.h": "b6757e8a5558b2718316cbc9ddf8308001836f816aab5803976d8870c259fac1",
@@ -157,5 +173,11 @@
     "source/src/WetPinConnections.h": "3bec2e7ba70a73d3ac3da1d5b32e72c7bc2229f0956a05b38042e5c6b035cfe4"
   },
   "source_mode": "uncommitted-working-tree",
-  "version": "1.22.0"
+  "validation": {
+    "align_host_suite": "passed",
+    "dsp_suite": "passed",
+    "external_ara_host": "not run",
+    "harmonics_suite": "passed"
+  },
+  "version": "1.23.0"
 }

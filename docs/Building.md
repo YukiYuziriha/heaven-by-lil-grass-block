@@ -34,6 +34,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& './tools/Invoke-HalfCpu.ps1' -Executable ctest -CommandArguments @('--test-dir', 'source/build-vs2022', '-C', 'Release', '--output-on-failure')"
 ```
 
+To include the integrated ARA VST3 feature, configure the same plugin target with `-DVOCALSTACK_BUILD_ARA=ON`. CMake fetches the pinned Celemony SDK, or an exact local SDK checkout can be supplied by adding `-DVOCALSTACK_ARA_SDK_PATH=<path-to-ARA-SDK>`. The CLAP build remains usable in Manual mode. See [ARA Align](ARA-Align.md) for the workflow and current supported scope.
+
 The CTest invocation passes an explicit argument array so PowerShell does not
 consume `-C` as an abbreviation of the wrapper's `CommandArguments` parameter.
 The separate `source/build-vs2022` directory avoids colliding with an existing
