@@ -65,6 +65,7 @@ public:
         write = filled = sinceAnalysis = averaged = 0;
         sum = 0.0;
         pitch.reset();
+        candidateCount = 0;
     }
 
     // Raw MIDI channel status byte plus two data bytes. Last held key wins across
@@ -103,7 +104,7 @@ public:
     // Feed pre-effect mono samples only when pitch detection is needed. A fixed
     // history and YIN-style difference search estimate ~50–1200 Hz, with ~60
     // ms of history and ~10 ms updates. Silence/unconfident audio has no pitch.
-    void feed(float mono) noexcept {
+    void feed(float mono, bool collectCandidates = false) noexcept {
         if (stride == 0)
             return;
         sum += std::isfinite(mono) ? double(mono) : 0.0;
@@ -120,7 +121,7 @@ public:
             return;
         }
         sinceAnalysis = 0;
-        analyse();
+        analyse(collectCandidates);
     }
 
     // Selected MIDI note, or the last selected note after gate closure (-1 on reset).
@@ -128,6 +129,16 @@ public:
     bool gate() const noexcept { return currentKey >= 0; }
     std::uint64_t noteOnSerial() const noexcept { return serial; }
     std::optional<float> detectedMidiPitch() const noexcept { return pitch; }
+    std::optional<float> detectedPitchHz(float low, float high) const noexcept {
+        if (low >= high) return std::nullopt;
+        if (low <= 50 && high >= 1200 && pitch)
+            return std::max(50.f, 440.f * std::exp2((*pitch - 69.f) / 12.f));
+        for (size_t i = 0; i < candidateCount; ++i) {
+            const auto hz = candidates[i];
+            if (hz >= low && hz <= high) return hz;
+        }
+        return std::nullopt;
+    }
 
 private:
     void selectHeld() noexcept {
@@ -143,8 +154,9 @@ private:
             lastNote = currentKey % 128;
     }
 
-    void analyse() noexcept {
+    void analyse(bool collectCandidates) noexcept {
         pitch.reset();
+        candidateCount = 0;
         const int compare = 2 * maxLag;
         std::array<double, 3 * maxSupportedLag + 1> frame;
         for (int i = 0, j = write; i < window; ++i) {
@@ -192,8 +204,19 @@ private:
             const auto correction = curvature > 0.0
                 ? std::clamp(0.5 * (a - c) / curvature, -0.5, 0.5) : 0.0;
             const auto hz = pitchRate / (lag - 1 + correction);
-            pitch = float(69.0 + 12.0 * std::log2(hz / 440.0));
-            return;
+            if (!pitch) pitch = float(69.0 + 12.0 * std::log2(hz / 440.0));
+            if (!collectCandidates) return;
+            // Repeated periods of an already qualified candidate are the
+            // same periodicity, not a second lower fundamental.
+            bool repeatedPeriod = false;
+            for (size_t i = 0; i < candidateCount; ++i) {
+                const double multiple = candidates[i] / hz;
+                if (multiple >= 1.5 && std::abs(multiple - std::round(multiple)) < .025 * multiple) {
+                    repeatedPeriod = true;
+                    break;
+                }
+            }
+            if (!repeatedPeriod && candidateCount < candidates.size()) candidates[candidateCount++] = float(hz);
         }
     }
 
@@ -204,6 +227,8 @@ private:
     int currentKey = -1, lastNote = -1;
     std::array<float, 3 * maxSupportedLag + 1> history {};
     std::optional<float> pitch;
+    std::array<float, maxSupportedLag> candidates{};
+    size_t candidateCount = 0;
     double pitchRate = 0.0, sum = 0.0;
     int stride = 0, minLag = 0, maxLag = 0, window = 0, hop = 0;
     int write = 0, filled = 0, sinceAnalysis = 0, averaged = 0;

@@ -38,11 +38,12 @@ struct FxMonitorFrame {
     size_t historyBinSamples = 960;
     using StereoWindow = std::array<std::array<float, sampleCount>, 2>;
     StereoWindow input{}, output{};
-    // Actual crossover ports before downstream FX, oldest first like input.
-    std::array<StereoWindow, 3> bandSamples{};
+    // Actual crossover ports or Harmonics H2–H5 deltas after slot Mix, oldest first like input.
+    std::array<StereoWindow, 4> bandSamples{};
     // Linear amplitude RMS: sqrt(mean((L*L + R*R)/2)), over this window.
-    // Crossover ports only; bypass has one full-band port, unused entries zero.
-    std::array<float, 3> bandRms{};
+    // Crossover bypass has one full-band port, unused entries zero.
+    std::array<float, 4> bandRms{};
+    float harmonicsPitchHz = 0, harmonicsBand1CutoffHz = 0;
     float wetRms = 0; // Measured creative FX: processed wet signal before slot blend.
     bool hasWet = false;
     // Left channel, sample-aligned with input[0]. Quantizer/hold output before LPF and Mix.
@@ -159,16 +160,19 @@ public:
     }
     void capture(size_t slot, uint32_t nodeId, float inL, float inR,
                  float outL, float outR, int bandCount,
-                 const std::array<std::array<float, 2>, 3>& bands,
+                 const std::array<std::array<float, 2>, 4>& bands,
                                   bool hasWet = false, float wetL = 0, float wetR = 0,
                                   int nodeKind = -1, bool hasGainReduction = false,
                                   UtilityDynamicsSnapshot utilityDynamics = {}, bool hasUtilityDynamics = false,
                                   std::optional<float> crusherHeldLeft = {},
                                   const std::optional<AutoLevelSnapshot>& autoLevel = std::nullopt,
-                                  float pitch = 0, float ratio = 1) noexcept {
+                                  float pitch = 0, float ratio = 1,
+                                  float harmonicsPitchHz = 0, float harmonicsBand1CutoffHz = 0) noexcept {
         if (slot >= slotCount) return;
         auto& s = (*slots)[slot];
         if (!s.enabled) return;
+        s.staging.harmonicsPitchHz = harmonicsPitchHz;
+        s.staging.harmonicsBand1CutoffHz = harmonicsBand1CutoffHz;
         const bool hasCrusherHold = crusherHeldLeft && std::isfinite(*crusherHeldLeft);
         if (s.staging.nodeId != nodeId || s.staging.bandCount != bandCount || s.staging.hasWet != hasWet
                     || s.staging.nodeKind != nodeKind || s.staging.hasGainReduction != hasGainReduction
@@ -323,6 +327,8 @@ private:
             }
             frame.nodeId = s.staging.nodeId;
             frame.bandCount = s.staging.bandCount;
+            frame.harmonicsPitchHz = s.staging.harmonicsPitchHz;
+            frame.harmonicsBand1CutoffHz = s.staging.harmonicsBand1CutoffHz;
             frame.nodeKind = s.staging.nodeKind;
             frame.gainReductionDb = s.staging.gainReductionDb;
             frame.hasGainReduction = s.staging.hasGainReduction;

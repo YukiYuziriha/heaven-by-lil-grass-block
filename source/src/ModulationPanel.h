@@ -302,6 +302,7 @@ private:
             case NodeType::equalizer: return "EQ8";
             case NodeType::crossover: return "Multiband";
             case NodeType::spectralMorph: return "Spectral Morph";
+            case NodeType::harmonics: return "Harmonics";
             default: return {};
         }
     }
@@ -328,7 +329,8 @@ private:
                 const juce::String controlPrefix = n.type == NodeType::chorale ? "Chorale "
                     : n.type == NodeType::waveshaper ? "Wave "
                     : n.type == NodeType::equalizer ? "EQ "
-                    : n.type == NodeType::spectralMorph ? "Spectral " : "";
+                    : n.type == NodeType::spectralMorph ? "Spectral "
+                    : n.type == NodeType::harmonics ? "Harmonics " : "";
                 if (controlPrefix.isNotEmpty() && control.startsWith(controlPrefix))
                     control = control.substring(controlPrefix.length());
                 break;

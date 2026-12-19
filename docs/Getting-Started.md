@@ -115,6 +115,23 @@ Switching the Stack/Routing view does not itself change sound.
 - A branched or auxiliary path can make rack topology controls read-only. Use
   Routing to edit those wires/nodes; the rack will not flatten your graph.
 
+### Harmonics
+
+Add **Harmonics** from **+ FX** in Stack or FX Only, or insert it on a branch in Routing. Start with one band enabled and use the shared **Mix** bar to blend the effect with the source.
+
+- **H1 Dry** sets the dry level inside the effect. **H2–H5** independently set the second through fifth harmonics. The defaults are 0, −12, −19, −24 and −28 dB respectively. Set a level to Mute to remove that contribution. The Solo switches isolate one or more selected harmonic orders; clear every Solo switch to hear all five together.
+- **Dynamics** (0–1) controls the level dependence of harmonic generation. **Drive** (−30 to +30 dB) adjusts the level driving that behavior. **Spread** (−1 to +1) changes the stereo distribution of the added harmonics. **Strength** (0–200%) sets the total harmonic contribution.
+- **Bands 1–4** run in parallel ahead of harmonic generation. Band 1 becomes low-pass when its lower edge reaches 20 Hz or Pitch Track is enabled, and passes the full range when both edges reach the frequency limits. Bands 2–4 are band-pass. The bands may overlap. Each band has an enable switch, Frequency (Hz), Bandwidth (octaves) and Gain (dB). Band 1 starts enabled, the others start disabled.
+- **Frequency graph** shows the shaping response of each enabled input band, with frequency and gain editable by dragging the numbered nodes. Drag a band edge or use Alt-wheel over the node to adjust its bandwidth. The neutral spectrum shows the input, while the four colored spectra measure the separately generated H2�H5 signals after Strength, Spread and Mix. Their displayed levels use the right-hand FFT dBFS scale. Filter response uses the left-hand dB scale.
+- **Pitch Track** makes Band 1 follow a qualified detected fundamental from the main plugin input. Set Pitch Low and Pitch High to constrain the search between 50 and 1200 Hz, or drag the marked region on the graph. The detector discards repeated periods of a qualified higher fundamental to avoid tracking its false subharmonics. The default 50�1200 Hz range retains the original tracking behavior. When there is no qualified pitch, or the low limit is at or above the high limit, Band 1 uses the manual Frequency setting in low-pass mode. The graph shows the detected F0 separately from the effective filter response. Bandwidth determines the upper cutoff relative to that frequency. Turn Pitch Track off to use Frequency directly.
+- **Match** selects phase-aligned processing with 40 ms of routing latency per serial stage. The default mode adds five samples of routing latency. Changing Match can request host reactivation to update delay compensation. The panel displays an active or pending latency readout, and the node's normal bypass preserves the compensated dry path.
+
+With H1 Dry muted and Mix at 100%, the added harmonics can be auditioned on their own. Lower Mix when a small amount of harmonic coloration is wanted without changing the level of H1 inside the effect.
+
+The effect's control workflow was inspired by the public [apulSoft apOpalize manual](https://apulsoft.ch/opalize/opalize-manual.pdf). HEAVEN uses its own harmonic generation, input filtering and phase-match processing.
+
+[Harmonics calibration measurements](Harmonics-Calibration.md) describe the independent DSP model and measured accuracy.
+
 ### Multiband
 
 Choose two or three bands and set the crossover frequencies in the Routing

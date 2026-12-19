@@ -7,6 +7,7 @@
 #include "ToneEffectPanel.h"
 #include "CreativeEffectPanel.h"
 #include "SpectralMorphVisual.h"
+#include "HarmonicsPanel.h"
 #include "UtilityEffectPanel.h"
 #include "ModulationPanel.h"
 #include "FluidBackground.h"
@@ -47,6 +48,7 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
         static_assert(utilityParameterCount <= 64);
         std::array<std::bitset<creativeParameterCount>, 15> creativeUndoMasks{};
         std::array<std::array<float, utilityParameterCount>, 15> utilityValues{};
+        std::array<std::array<float, harmonicsParameterCount>, 15> harmonicsValues{};
         std::array<std::uint64_t, 15> utilityUndoMasks{};
         unsigned fxMixUndoMask = 0;
         unsigned fxOnUndoMask = 0;
@@ -94,6 +96,10 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
             } else if (n.type == NodeType::chorale && slot >= 0) {
                 addKnob(fxParameterId(size_t(slot), "Mix"), "Mix", "%");
                 addKnob(fxParameterId(size_t(slot), "Motion"), "Motion", "%");
+            } else if (slot > 0 && n.type == NodeType::harmonics) {
+                harmonics = std::make_unique<HarmonicsPanel>(panel.owner, size_t(slot));
+                harmonics->setInspectorLayout(true);
+                addAndMakeVisible(*harmonics);
             } else if (slot > 0 && n.type == NodeType::spectralMorph) {
                 spectral = std::make_unique<SpectralMorphPanel>(panel.owner, size_t(slot));
                 spectral->onOpenRouting = [this] { panel.selectedNode = model.id; panel.rebuildInspector(); panel.canvas.repaint(); };
@@ -158,6 +164,7 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
             if (voice) voice->setBounds(body);
             if (tone) tone->setBounds(body);
             if (spectral) spectral->setBounds(body);
+            if (harmonics) harmonics->setBounds(body);
             if (creative) creative->setBounds(body);
             if (utility) utility->setBounds(body);
             const int rowHeight = model.type == NodeType::sidechainBlend ? blendRowHeight : fxui::mixHeight;
@@ -172,6 +179,7 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
             if (voice) voice->setNeon(neon);
             if (tone) tone->setNeon(neon);
             if (spectral) spectral->setNeon(neon);
+            if (harmonics) harmonics->setNeon(neon);
             if (creative) creative->setNeon(neon);
             if (utility) utility->setNeon(neon);
             for (auto& knob : knobs) knob->setNeon(neon);
@@ -191,6 +199,7 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
         juce::Component* reveal(const juce::String& id) {
             if (tone) tone->revealParameter(id);
             if (creative) creative->revealParameter(id);
+            if (harmonics) return harmonics->revealParameter(id);
             return utility ? utility->revealParameter(id) : nullptr;
         }
         void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
@@ -232,6 +241,7 @@ class RoutingPanel final : public juce::Component, private juce::Timer {
         std::unique_ptr<VoiceControls> voice;
         std::unique_ptr<ToneEffectPanel> tone;
         std::unique_ptr<SpectralMorphPanel> spectral;
+        std::unique_ptr<HarmonicsPanel> harmonics;
         std::unique_ptr<CreativeEffectPanel> creative;
         std::unique_ptr<UtilityEffectPanel> utility;
         std::vector<std::unique_ptr<ParameterKnob>> knobs;
@@ -510,7 +520,7 @@ public:
         if (volumeMatch) volumeMatch->refreshTheme();
         status.setFont(themeFont(theme, 12.0f));
         inspectorTitle.setFont(themeFont(theme, 14.0f, juce::Font::bold));
-        inspectorInfo.setFont(themeFont(theme, (tonePanel || spectralPanel || creativePanel || utilityPanel) ? 11.0f : 12.0f));
+        inspectorInfo.setFont(themeFont(theme, (tonePanel || spectralPanel || harmonicsPanel || creativePanel || utilityPanel) ? 11.0f : 12.0f));
         const auto* selected = node(selectedNode);
         inspectorTitle.setColour(juce::Label::textColourId,
             selected && selected->type == NodeType::sidechain ? sidechainColour() : palette.text);
@@ -531,6 +541,7 @@ public:
         for (auto& field : fields) field->setNeon(neon);
         if (tonePanel) tonePanel->setNeon(neon);
         if (spectralPanel) spectralPanel->setNeon(neon);
+        if (harmonicsPanel) harmonicsPanel->setNeon(neon);
         if (creativePanel) creativePanel->setNeon(neon);
         if (utilityPanel) utilityPanel->setNeon(neon);
                 if (voiceControls) voiceControls->setNeon(neon);
@@ -764,6 +775,7 @@ private:
         }
         if (tonePanel) tonePanel->revealParameter(id);
         if (creativePanel) creativePanel->revealParameter(id);
+        if (harmonicsPanel) harmonicsPanel->revealParameter(id);
         if (utilityPanel) {
             auto* target = utilityPanel->revealParameter(id);
             if (inspectorVisible) utilityTarget = target;
@@ -817,6 +829,7 @@ private:
         if (n.type == NodeType::output) return n.id == 16 ? "OUT 2" : n.id == 17 ? "OUT 3" : "MAIN OUT";
         if (const auto alias = names.find(n.id); alias != names.end() && !isWetBoundary(n.type)) return alias->second;
         switch (n.type) {
+        case NodeType::harmonics: return "HARMONICS " + juce::String(routingFxSlot(n.id));
         case NodeType::spectralMorph: return "SPECTRAL MORPH " + juce::String(routingFxSlot(n.id));
         case NodeType::lead: return "LEAD";
         case NodeType::sidechain: return sidechainLabel();
@@ -854,7 +867,7 @@ private:
     }
     static bool isEffect(NodeType type) {
         return type == NodeType::chorale || type == NodeType::waveshaper
-            || type == NodeType::equalizer || type == NodeType::spatialEq || type == NodeType::crossover || isCreativeEffect(type) || isUtilityEffect(type) || type == NodeType::spectralMorph;
+            || type == NodeType::equalizer || type == NodeType::spatialEq || type == NodeType::crossover || isCreativeEffect(type) || isUtilityEffect(type) || type == NodeType::spectralMorph || type == NodeType::harmonics;
     }
     static bool canOwnWetPocket(const RoutingNode& n) {
         return !n.wetOwner && routingSupportsWetPocket(n.type);
@@ -1019,6 +1032,7 @@ private:
     static juce::Point<int> defaultBodySize(const RoutingNode& n) {
         if (n.type == NodeType::voice || n.type == NodeType::lead) return {400, 258};
         if (n.type == NodeType::spectralMorph) return {500, 310};
+        if (n.type == NodeType::harmonics) return {500, 470};
         if (isCreativeEffect(n.type)) return {500, 470};
         if (n.type == NodeType::autoLevel) return {560, 470};
         if (n.type == NodeType::gain) return {204, 32 + UtilityEffectPanel::compactGainHeight};
@@ -1038,7 +1052,7 @@ private:
         if (n.type == NodeType::spatialEq) minimum.y = 330; // Keep room for the native plot and its header.
         else if (n.type == NodeType::equalizer || n.type == NodeType::waveshaper || n.type == NodeType::crossover)
             minimum = {360, 250};
-        else if (n.type != NodeType::gain && (isUtilityEffect(n.type) || isCreativeEffect(n.type)))
+        else if (n.type == NodeType::harmonics || (n.type != NodeType::gain && (isUtilityEffect(n.type) || isCreativeEffect(n.type))))
             minimum = {360, 250}; // These bodies have their own scrolling content.
         return {juce::roundToInt(juce::jlimit(float(minimum.x), 1200.0f, size.x)),
                 juce::roundToInt(juce::jlimit(float(minimum.y), 900.0f, size.y))};
@@ -1865,6 +1879,7 @@ private:
             case NodeType::saturator:
             case NodeType::tune: case NodeType::vocalGlitch:
             case NodeType::spectralMorph:
+            case NodeType::harmonics:
             case NodeType::gain:
             case NodeType::stereo:
             case NodeType::gate:
@@ -1951,6 +1966,10 @@ private:
             for (size_t field = 0; field < utilityParameterCount; ++field)
                 if (const auto* p = owner.parameters.getRawParameterValue(utilityParameterId(slot, field)))
                     result.utilityValues[slot - 1][field] = p->load();
+        for (size_t slot = 1; slot < 16; ++slot)
+            for (size_t field = 0; field < harmonicsParameterCount; ++field)
+                if (const auto* p = owner.parameters.getRawParameterValue(harmonicsParameterId(slot, field)))
+                    result.harmonicsValues[slot - 1][field] = p->load();
         for (size_t slot = 1; slot < 16; ++slot)
             result.crossoverSlopeValues[slot - 1] = owner.values[crossoverSlopeParameterStart + slot - 1]->load();
         for (const auto& node : result.graph.nodes) if (node.type == NodeType::spatialEq) {
@@ -2079,6 +2098,8 @@ private:
                                                 setParameter(utilityParameterId(slot, field), s.utilityValues[slot - 1][field]);
             }
             if (slot > 0 && lifecycleChange) {
+                for (size_t field = 0; field < harmonicsParameterCount; ++field)
+                    setParameter(harmonicsParameterId(slot, field), s.harmonicsValues[slot - 1][field]);
                 if (after && after->type == NodeType::crossover)
                     setParameter(crossoverSlopeParameterId(slot), s.crossoverSlopeValues[slot - 1]);
                 if (after && after->type == NodeType::spatialEq) {
@@ -2247,6 +2268,7 @@ private:
         {67, NodeType::tune, "Tune | pitch correction"},
         {58, NodeType::vocalGlitch, "Vocal Glitch | grab / fire"},
         {57, NodeType::spectralMorph, "Spectral Morph | MAIN / DONOR"},
+        {68, NodeType::harmonics, "Harmonics | additive harmonics"},
 
         {56, NodeType::saturator, "Saturator | warm / 2x ADAA"},
         {60, NodeType::gain, "Gain | level / mute"},
@@ -2425,6 +2447,9 @@ private:
                 setParameter(parameterIds[creativeParameterIndex(slot, field)], n.creative.values[field]);
                             for (size_t field = 0; field < utilityParameterCount; ++field)
                                 setParameter(utilityParameterId(slot, field), n.utility.values[field]);
+            if (n.type == NodeType::harmonics)
+                for (size_t field = 0; field < harmonicsParameterCount; ++field)
+                    setParameter(harmonicsParameterId(slot, field), harmonicsParameters[field].defaultValue);
             for (size_t field = 0; field < toneParametersPerSlot; ++field) {
                 const auto id = parameterIds[toneParameterIndex(slot, field)];
                 if (const auto* parameter = owner.parameters.getParameter(id))
@@ -2439,7 +2464,7 @@ private:
         const auto* n = node(selectedNode);
         inspectorTitle.setEditable(false, n && n->type != NodeType::sidechain && !isWetBoundary(n->type), false);
         toneViewport.setViewedComponent(nullptr, false);
-        volumeMatch.reset(); tonePanel.reset(); spectralPanel.reset(); creativePanel.reset(); utilityPanel.reset(); voiceControls.reset(); mixControl.reset(); fields.clear(); nodeValueLink.reset(); inspector.removeAllChildren();
+        volumeMatch.reset(); tonePanel.reset(); spectralPanel.reset(); harmonicsPanel.reset(); creativePanel.reset(); utilityPanel.reset(); voiceControls.reset(); mixControl.reset(); fields.clear(); nodeValueLink.reset(); inspector.removeAllChildren();
 
         inspector.addAndMakeVisible(inspectorTitle); inspector.addAndMakeVisible(inspectorInfo);
         nodeValue.onValueChange = nullptr; nodeValue.onDragStart = nullptr; nodeValue.onDragEnd = nullptr;
@@ -2487,6 +2512,11 @@ private:
                             inspector.addAndMakeVisible(*fields.back());
                         }
                         info += "\nOne independent machine; routing chooses its input.\nNew Chorale slots start On / 25% Mix / 35% Motion.";
+                    } else if (slot > 0 && n->type == NodeType::harmonics) {
+                        harmonicsPanel = std::make_unique<HarmonicsPanel>(owner, size_t(slot));
+                        harmonicsPanel->setInspectorLayout(true);
+                        inspector.addAndMakeVisible(*harmonicsPanel);
+                        info = "Slot " + juce::String(slot) + " | independent host automation";
                     } else if (slot > 0 && n->type == NodeType::spectralMorph) {
                         spectralPanel = std::make_unique<SpectralMorphPanel>(owner, size_t(slot));
                         spectralPanel->onOpenRouting = [this] { fitIfUnpositioned(); };
@@ -2654,9 +2684,10 @@ private:
             volumeMatch->setBounds(4, 34, juce::jmax(0, inspector.getWidth() - 8), VolumeMatchControls::rowHeight);
         }
         disconnect.setBounds(4, 34, 130, 28);
-        if (creativePanel || utilityPanel || spectralPanel) {
+        if (creativePanel || utilityPanel || spectralPanel || harmonicsPanel) {
             const int available = juce::jmax(0, inspector.getHeight() - 96);
             if (spectralPanel) spectralPanel->setBounds(0, 68, inspector.getWidth(), available);
+            if (harmonicsPanel) harmonicsPanel->setBounds(0, 68, inspector.getWidth(), available);
             if (creativePanel) creativePanel->setBounds(0, 68, inspector.getWidth(), available);
             if (utilityPanel) utilityPanel->setBounds(0, 68, inspector.getWidth(), available);
             inspectorInfo.setBounds(0, 72 + available, inspector.getWidth(), 24);
@@ -2880,6 +2911,7 @@ private:
         std::vector<std::unique_ptr<ModulatorTile>> modulatorButtons;
     std::unique_ptr<ToneEffectPanel> tonePanel;
     std::unique_ptr<SpectralMorphPanel> spectralPanel;
+    std::unique_ptr<HarmonicsPanel> harmonicsPanel;
     std::unique_ptr<CreativeEffectPanel> creativePanel;
     std::unique_ptr<UtilityEffectPanel> utilityPanel;
     juce::Viewport toneViewport;

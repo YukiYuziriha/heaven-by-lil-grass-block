@@ -198,6 +198,21 @@ void audioPitch() {
     input.resetPitch();
     check(input.gate() && input.mostRecentNote() == 61, "pitch reset preserves held MIDI keys");
 }
+void restrictedPitch() {
+    for (double rate : {44100., 48000., 96000.}) {
+        FilterMotionInput input;
+        input.prepare(rate);
+        for (int i = 0; i < int(rate / 5); ++i)
+            input.feed(float(.2 * std::sin(2 * std::numbers::pi * 200 * i / rate)), true);
+        check(near(input.detectedPitchHz(180, 220).value_or(0), 200, 1), "in-range fundamental");
+        check(!input.detectedPitchHz(80, 120), "repeated period cannot qualify as a lower pitch");
+        check(!input.detectedPitchHz(300, 500), "out-of-range pitch must fall back");
+        check(!input.detectedPitchHz(400, 100), "invalid range rejects pitch");
+        check(near(input.detectedPitchHz(50, 1200).value_or(0), 200, 1), "full range preserves global pitch");
+        input.resetPitch();
+        check(!input.detectedPitchHz(180, 220), "reset clears candidate history");
+    }
+}
 } // namespace
 
 int main() {
@@ -205,6 +220,7 @@ int main() {
     envelopeStages();
     envelopeSpanInvariance();
     audioPitch();
+    restrictedPitch();
     if (failures == 0)
         std::cout << "FilterMotion tests passed\n";
     return failures != 0;

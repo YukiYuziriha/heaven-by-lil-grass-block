@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <memory>
 #include <numbers>
 #include <stdexcept>
 #include <vector>
@@ -619,7 +620,8 @@ void meterRoutingAndReset() {
     expect(mono.meters.input[0].clipped && mono.meters.output[0].clipped,
            "Clip latches were lost at a later host block");
     Track inPlace = input;
-    VocalEngine aliased;
+    auto aliasedStorage = std::make_unique<VocalEngine>();
+    auto& aliased = *aliasedStorage;
     aliased.prepare(rate, 1, 1, settings);
     for (int i = 0; i < rate; i += 137) {
         const float* in[] = {inPlace.data() + i};
@@ -634,7 +636,10 @@ void meterRoutingAndReset() {
     settings.human = 0.8f;
     settings.formant = -4;
     settings.outputGainDb = -6;
-    VocalEngine cleared, reference;
+    auto clearedStorage = std::make_unique<VocalEngine>();
+    auto referenceStorage = std::make_unique<VocalEngine>();
+    auto& cleared = *clearedStorage;
+    auto& reference = *referenceStorage;
     cleared.prepare(rate, 1, 2, settings);
     reference.prepare(rate, 1, 2, settings);
     Track left(rate), right(rate), referenceLeft(rate), referenceRight(rate);
