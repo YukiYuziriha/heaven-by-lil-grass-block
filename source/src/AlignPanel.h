@@ -98,7 +98,7 @@ public:
         if (s && references.snapshot && (l == Layout::tab || l == Layout::tabSide)) {
             araActions = references;
             if (araActions.araAvailable) {
-                for (auto* button : {&araToggle, &araGuide, &araDub}) {
+                for (auto* button : {&araToggle}) {
                     addAndMakeVisible(*button);
                     button->setWantsKeyboardFocus(false);
                     button->setMouseClickGrabsKeyboardFocus(false);
@@ -464,9 +464,9 @@ public:
                     const bool active = available && araActions.araMode();
                     araToggle.setButtonText(araActions.araMode() ? "Mode: ARA" : "Mode: Manual");
                     araToggle.setEnabled(available || araActions.araMode());
-                    araGuide.setEnabled(active);
-                    araDub.setEnabled(active);
                     if (!available) araStatus.setText("ARA connection unavailable", juce::dontSendNotification);
+                    else if (active && araActions.araDiscoveryStatus) araStatus.setText(araActions.araDiscoveryStatus(), juce::dontSendNotification);
+                    else araStatus.setText({}, juce::dontSendNotification);
                 }
                 reference->refresh();
                 if (!(session->settings() == lastSettings)) loadControls();
@@ -621,9 +621,7 @@ public:
             if (araActions.araAvailable) {
                 auto row = area.removeFromTop(32).reduced(3);
                 araToggle.setBounds(row.removeFromLeft(112)); row.removeFromLeft(4);
-                araGuide.setBounds(row.removeFromLeft(170)); row.removeFromLeft(4);
-                araDub.setBounds(row.removeFromLeft(140)); row.removeFromLeft(4);
-                araStatus.setBounds(row);
+                 araStatus.setBounds(row);
             }
             controlsR = area.removeFromBottom(158);
             reference->setBounds(area.withTrimmedBottom(8));

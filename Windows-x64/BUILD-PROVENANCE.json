@@ -4,22 +4,17 @@
     "ARA_Library": "ac1beaa7a3b58c8b970628c40c8fe823f8bec573",
     "commit": "e723ce48a917b1ce2d7851c78e468f36b51ea151"
   },
-  "base_commit_not_producing_revision": "cbd18541da5163a196d5352e171a62c0ee077717",
+  "base_commit_not_producing_revision": "bf83771b1ef1633c8c9c89bd5fb09554fd96f40c",
   "build_configuration": "Release; VOCALSTACK_BUILD_ARA=ON",
   "build_directory": "C:/Projects/vibe-coded-shit/.cache/heaven-integrated-build",
   "build_exit_code": 0,
-  "build_log": "C:/Projects/vibe-coded-shit/.cache/heaven-integrated-build/build-log.txt",
-  "build_log_sha256": "76cf9244a8baf1ac44de67dadbf675d35110201461a50f6bdeab8c309a559ff7",
-  "observed_utc": "2026-12-19T14:04:08.650397+00:00",
+  "build_log": "C:/Projects/vibe-coded-shit/.cache/heaven-integrated-build/ara-discovery-final.txt",
+  "build_log_sha256": "ce62b1d3ead9c6ba5d4216380d735928342f851af7cf323b935daa8941f5ffe9",
+  "observed_utc": "2026-12-20T11:18:23.002504+00:00",
   "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "9bfda7913f3f89362047960d09b322d7b3efaca7f0ac54d4c6a5e3e8a38d0c81",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "4a23a03b65e928d7c15bb3dbba47f0e1ecdd21da46525951286b8013245d9718"
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "713498bab16b7e73b8c2acec2f4b7d09ead783c76bb85b4fa3eb397fc73d3493",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "bfa2ff99e6cb537893bde8583d2d5afa400b749fb238e110f432118ba098fc96"
   },
-  "post_build_notice_only": [
-    "ThirdParty/ARA-SDK.md",
-    "ThirdParty/ARA-SDK-LICENSE.txt",
-    "ThirdParty/ARA-SDK-NOTICE.txt"
-  ],
   "source_inputs_sha256": {
     "ThirdParty/ARA-SDK-LICENSE.txt": "1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6",
     "ThirdParty/ARA-SDK-NOTICE.txt": "fa860c9dfba20db856ad6f4eef40a40b1bb9169cf8c8259d9926ab10184dee56",
@@ -65,7 +60,7 @@
     "ThirdParty/Vital/src/synthesis/framework/utils.h": "03ab20657db95414fe8f4710413921cd0af6bf9cc06dc081d9ec054c4c5ebd74",
     "ThirdParty/Vital/src/synthesis/lookups/lookup_table.h": "f9a517b8a4443722f3b48557ac2178a204cec1f4f910525e7e313d956e882de4",
     "ThirdParty/Vital/src/synthesis/lookups/memory.h": "a74ac243b4b1a6c2b114c203ef247eb018b9bef61eec7d30d28eaf4343935b97",
-    "source/CMakeLists.txt": "83cb79ae1e18115b03d4c78a753d039e7e3fba8f1ea5cf30ceef1c613718b9c1",
+    "source/CMakeLists.txt": "252ceccd4596389bdc0b9249789aa722563cac3ab720d2e749c2a00121e0b727",
     "source/assets/OxaniumMedium.ttf": "d0676de4894cd22591b4bb538dae5b8e06c44e0fb943300a7cff3945fe643689",
     "source/assets/OxaniumSemiBold.ttf": "e2d77ec4ee67b0152166adf5d6393360550a012c2066e0d4589053e14a733cdc",
     "source/assets/PixelifySans.ttf": "9ba86cd010a4de309d263ceff8e8044092c9db7efda869620cb9ff1c4389e8a5",
@@ -79,16 +74,16 @@
     "source/cmake/PatchVst3SpatialEq.cmake": "08051a7dbfcbb723dacd7746834532291fa4fb5280194a28b68b7551215eba40",
     "source/cmake/PatchVst3StateSave.cmake": "88af3391dac498824a132b3745f1bc6e40d4a23872661c453a07b933529bf9f7",
     "source/cmake/clap-ports.patch": "8bdd92d820494008774d64ce79b71372cf851dce2a55877f6e7f184ea928ce70",
-    "source/src/ARAAlignPlugin.cpp": "50e9174acc6163a578bdd21ddee4054bf9dcc2fdcf30011ac5bd28845eb40ed5",
+    "source/src/ARAAlignPlugin.cpp": "f645e735ea8061ac8d82e3337640551919c57e656e1e40471ab552073d04d4d2",
     "source/src/ARAAlignRender.h": "9704faf9928512d1c07b5cec08fae2845ecba0108faa13f110d9689a3eb32d78",
     "source/src/AlignEngine.h": "c61ad7c490428273314860c40f87a3e2542a8927c79ff560a506f2bc62e261d6",
-    "source/src/AlignPanel.h": "cfd689e787b2bb2729ca611a298182a9dd5c21812b2bb62dff48456e23e6fbf5",
+    "source/src/AlignPanel.h": "76847cc93737212ec760106538a82c28c697d0c77971fe2e22c9402b793e857e",
     "source/src/AlignPlayback.h": "9ac1596f579f33ee79ceab0d34e52ce9c5a03ea800f53b74b8a95e64c94608a8",
-    "source/src/AlignReferenceController.cpp": "9273d6fe81fafcb1eb6287d72b60ec2d87efb28819f0824b31a8e86599ac5847",
-    "source/src/AlignReferenceController.h": "e86956577f0652332888663d0fe00d187c56953cc6b931f030629753d1baef92",
+    "source/src/AlignReferenceController.cpp": "47c951bbf2db8c5b0b9c94adab7b78f3688ac996390c4dbb06f3708c3ead7061",
+    "source/src/AlignReferenceController.h": "a42c03f86c6ba4c475145961514d43f1feee9e5fe9a6d4ffdf7ea10ca20631d4",
     "source/src/AlignReferenceStore.h": "a3a65b8f4d7f77aabef4fcec65b479fd57b88234f26a91fb32b6df104d7c8520",
-    "source/src/AlignReferenceView.h": "46c5aaf5d93537440c7baea7ad2002212c5b8be38aae5fb094b5270b4f9a0d4c",
-    "source/src/AlignReferenceViewModel.h": "7e5ccfc9de1f279ed6e4f8bdf0f686a7968075db8eca6f428c5b5a1d34197b14",
+    "source/src/AlignReferenceView.h": "31f5b0430f6546a5cdbc231a9a8112f3ecc93da680551b39172dafe53fdaa93c",
+    "source/src/AlignReferenceViewModel.h": "b40eb1cfb03f31552a4e851df915af607c512e8f5fbbdf5077c7f027104dc4e4",
     "source/src/AlignSession.h": "0cfbe95e3f2b6dcd7be6ec1c2a06fa6116fc2cd2422db4555d8029d9aa2d931b",
     "source/src/AlignTakeExport.h": "d3cab4a97432a9a2084e0a1ceac12039129a0809c88b364f14862ac9c25f0493",
     "source/src/AlignTempoMap.h": "a786523c344589f7471c962e0e0ba37068a6df6ae5becc522a7294f12f703b99",
@@ -134,8 +129,8 @@
     "source/src/ParameterKnob.h": "e8ae3b64a588df45a98f7e897121a514332a0bd6ba395653d9ba40b99f48bc00",
     "source/src/PluginEditor.cpp": "ef5e88eda230a0621b575764194ff85fa81c7e46cf1bc2178aefa406118a854f",
     "source/src/PluginEditor.h": "af4c32fc95ba1a1c52ca7344acc1c1b45d54d56fa49733de43bdd5848bb08d85",
-    "source/src/PluginProcessor.cpp": "bdf372edf5633f9ef53cb863740d58edd7d3805a49ce2a8ff4973973a3369285",
-    "source/src/PluginProcessor.h": "5a14a0001bd4ef897d4c5703f0d74c6f8611367fc1c66f6d915b430a01755cfc",
+    "source/src/PluginProcessor.cpp": "e4552cc592f9168f4a9d6ed69f0ea9eeee3e0b54666d0d0ec8316d4c56513deb",
+    "source/src/PluginProcessor.h": "89982d2c6d945f085e7d67c2da25bc6dfabfaa6b688d15ac6d5bd2c6d03a5043",
     "source/src/PresetManager.h": "1f490bc7ce97c4e98bc306cdc6667e70d0b52186e516443aa54ac70fb06545ba",
     "source/src/ProcessorRoutingState.h": "aa7d4bd7eebbdc4bf827259f6117698c1a0e406411d361947490b99cbe1fc2b4",
     "source/src/ReactiveFxVisualModels.h": "b3512340e0e4938da45fd56d9469d69422dd9a20e6032c059e637881cab36712",
@@ -174,10 +169,8 @@
   },
   "source_mode": "uncommitted-working-tree",
   "validation": {
-    "align_host_suite": "passed",
-    "dsp_suite": "passed",
-    "external_ara_host": "not run",
-    "harmonics_suite": "passed"
+    "external_ara_host": "pending installation; host loaded existing plugin",
+    "unrelated_suites": "not rerun per request"
   },
-  "version": "1.23.0"
+  "version": "1.23.1"
 }

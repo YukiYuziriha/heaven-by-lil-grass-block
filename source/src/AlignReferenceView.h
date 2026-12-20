@@ -196,6 +196,8 @@ public:
         firstLane = std::min(firstLane, std::max(0, projectLanes - shown));
         if (selection && !laneById(selection->lane)) setSelection(std::nullopt);
         const auto* lane = selection ? laneById(selection->lane) : nullptr;
+        const bool hostMode = actions.araMode && actions.araMode();
+        for (auto* button : {&local, &shared, &copyLink, &join, &newGroup}) button->setVisible(!hostMode);
         local.setToggleState(!state.shared, juce::dontSendNotification);
         shared.setToggleState(state.shared, juce::dontSendNotification);
         copyLink.setEnabled(!state.group.empty());

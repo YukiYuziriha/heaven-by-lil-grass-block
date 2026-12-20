@@ -29,7 +29,9 @@ public:
     void tick();
     bool copyVoiceLanes(uint64_t&, std::array<ReferenceLane, 8>&, heaven::align::TempoMap* = nullptr);
     ReferenceViewCallbacks callbacks();
-    struct HostRegionGroup { juce::String name; ReferenceLane clips; };
+    struct HostRegionGroup { juce::String name; ReferenceLane clips; std::string sequenceKey; };
+    bool syncHostGroups(std::vector<HostRegionGroup>, const std::unordered_map<std::string, std::string>& versions,
+                        const std::vector<std::string>& live, size_t& overflow);
     juce::String importHostRegions(ReferenceLane, bool guide, juce::String laneName, bool* succeeded = nullptr);
     juce::String importHostGroups(std::vector<HostRegionGroup>, bool guide, bool* succeeded = nullptr);
     void invalidateHostGuide();
@@ -82,6 +84,9 @@ private:
     std::string dormantReference = "local", dormantActive = "local";
     bool hostMode = false, dormantShared = false;
     std::array<juce::String, 8> hostLaneNames;
+    std::array<std::string, 8> hostLaneKeys;
+    std::unordered_map<std::string, std::string> hostSourceVersions;
+    std::vector<ReferenceViewLane> overflowHostLanes;
     void swapModeBanks();
     bool editLane(const std::string&, const std::function<bool(ReferenceLane&)>&);
     mutable ReferenceLane detailCache;

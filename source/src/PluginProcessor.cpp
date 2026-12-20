@@ -728,6 +728,7 @@ void Processor::setAraMode(bool enabled, bool explicitChoice) {
         if (values[realVoiceParameterIndex(slot, 0)]->load() >= .5f) enabledVoices |= uint8_t(1u << slot);
     }
     araMode.store(enabled);
+    araDiscoverySignature.clear(); araDiscoveryStatus.clear(); araDiscoverySynced = false;
     alignReference.setHostMode(enabled);
     if (enabled) araPreviousGuideIds = araDocumentIds(true);
     for (size_t slot = 0; slot < 8; ++slot) {
@@ -774,6 +775,7 @@ ReferenceViewCallbacks Processor::referenceViewCallbacks() {
     callbacks.araMode = [this] { return araMode.load(); };
     callbacks.setAraMode = [this](bool enabled) { setAraMode(enabled, true); };
     callbacks.importAraSelection = [this](bool guide) { return importAraSelection(guide); };
+    callbacks.araDiscoveryStatus = [this] { const std::lock_guard<std::recursive_mutex> lock(controlMutex); return araDiscoveryStatus; };
     const auto snapshot = callbacks.snapshot;
     callbacks.snapshot = [this, snapshot] {
         auto state = snapshot();
@@ -782,6 +784,7 @@ ReferenceViewCallbacks Processor::referenceViewCallbacks() {
         const auto guides = araDocumentIds(true);
         const auto local = araPlaybackIds();
         const auto published = araPublishedIds();
+        const auto owned = araOwnedDocumentIds();
         for (const auto& id : published) state.revision ^= std::hash<std::string>{}(id) * 1099511628211ull;
         for (const auto& id : available) state.revision ^= std::hash<std::string>{}(id);
         for (const auto& id : guides) state.revision ^= std::hash<std::string>{}(id) * 16777619u;
@@ -790,11 +793,12 @@ ReferenceViewCallbacks Processor::referenceViewCallbacks() {
                     if (clip.id.starts_with("ara-dub-")) return !std::binary_search(available.begin(), available.end(), clip.id);
                     if (clip.id.starts_with("ara-guide-")) return !std::binary_search(guides.begin(), guides.end(), clip.id);
                     return false;
-                })) lane.alignmentMessage = "Host item changed, removed or rebound. Select it in the DAW and bind again.";
+                })) lane.alignmentMessage = "Host item unavailable; waiting for the host to synchronize.";
             else if (!lane.aligning) {
                 bool remote = false, pending = false;
                 for (const auto& clip : lane.clips)
-                    if (clip.id.starts_with("ara-dub-") && !std::binary_search(local.begin(), local.end(), clip.id)) {
+                    if (clip.id.starts_with("ara-dub-") && std::binary_search(owned.begin(), owned.end(), clip.id)
+                        && !std::binary_search(local.begin(), local.end(), clip.id)) {
                         remote = true;
                         pending |= !std::binary_search(published.begin(), published.end(), clip.id);
                     }
@@ -805,12 +809,64 @@ ReferenceViewCallbacks Processor::referenceViewCallbacks() {
     };
     const auto alignClip = callbacks.alignClip;
     callbacks.alignClip = [this, alignClip](const std::string& lane, const std::string& clip, auto done) {
-        if (!araReferenceIsCurrent()) { if (done) done("Host reference changed or is unavailable. Rebind the guide."); return; }
+        if (!araReferenceIsCurrent()) { if (done) done("Host reference unavailable. Wait for synchronization or select another REF lane."); return; }
+        if (!claimAraLane(lane, clip)) { if (done) done("Host document is changing. Try again shortly."); return; }
         alignClip(lane, clip, std::move(done));
+    };
+    const auto fade = callbacks.fade;
+    callbacks.fade = [this, fade](const std::string& lane, const std::string& clip, bool out, double amount, double curve) {
+        if (!fade(lane, clip, out, amount, curve)) return false;
+        claimAraLane(lane, clip); return true;
+    };
+    const auto mute = callbacks.mute;
+    callbacks.mute = [this, mute](const std::string& lane, const std::string& clip) {
+        if (!mute(lane, clip)) return false;
+        claimAraLane(lane, clip); return true;
+    };
+    const auto useAligned = callbacks.useAligned;
+    callbacks.useAligned = [this, useAligned](const std::string& lane, const std::string& clip, bool enabled) {
+        if (!useAligned(lane, clip, enabled)) return false;
+        claimAraLane(lane, clip); return true;
+    };
+    const auto useLaneAligned = callbacks.useLaneAligned;
+    callbacks.useLaneAligned = [this, useLaneAligned](const std::string& lane, bool enabled) {
+        if (!useLaneAligned(lane, enabled)) return false;
+        claimAraLane(lane); return true;
+    };
+    const auto split = callbacks.split;
+    callbacks.split = [this, split](const std::string& lane, double beat) {
+        if (!split(lane, beat)) return false;
+        claimAraLane(lane); return true;
+    };
+    const auto erase = callbacks.erase;
+    callbacks.erase = [this, erase](const std::string& lane, double first, double last) {
+        if (!erase(lane, first, last)) return false;
+        claimAraLane(lane); return true;
+    };
+    const auto resize = callbacks.resize;
+    callbacks.resize = [this, resize](const std::string& lane, const std::string& clip, double first, double last, bool stretch) {
+        if (!resize(lane, clip, first, last, stretch)) return false;
+        claimAraLane(lane, clip); return true;
+    };
+    const auto draw = callbacks.draw;
+    callbacks.draw = [this, draw](const std::string& lane, double first, double last, const std::string& seedLane, const std::string& seed) {
+        if (!draw(lane, first, last, seedLane, seed)) return false;
+        claimAraLane(lane); return true;
+    };
+    const auto splitMany = callbacks.splitMany;
+    callbacks.splitMany = [this, splitMany](const std::string& lane, const std::vector<double>& positions) {
+        if (!splitMany(lane, positions)) return false;
+        claimAraLane(lane); return true;
+    };
+    const auto joinClips = callbacks.joinClips;
+    callbacks.joinClips = [this, joinClips](const std::string& lane, const std::vector<std::string>& ids) {
+        if (!joinClips(lane, ids)) return false;
+        claimAraLane(lane); return true;
     };
     const auto alignLane = callbacks.alignLane;
     callbacks.alignLane = [this, alignLane](const std::string& lane, auto done) {
-        if (!araReferenceIsCurrent()) { if (done) done("Host reference changed or is unavailable. Rebind the guide."); return; }
+        if (!araReferenceIsCurrent()) { if (done) done("Host reference unavailable. Wait for synchronization or select another REF lane."); return; }
+        if (!claimAraLane(lane)) { if (done) done("Host document is changing. Try again shortly."); return; }
         alignLane(lane, std::move(done));
     };
 #endif
@@ -1721,6 +1777,7 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake, De
         static_cast<bool>(restored.getProperty(themeProperty, false)) ? 1 : 0)), 0, 3), std::memory_order_relaxed);
 #if JucePlugin_Enable_ARA
     araMode.store(bool(restored.getProperty("araMode", false)));
+    araDiscoverySignature.clear(); araDiscoveryStatus.clear(); araDiscoverySynced = false;
     otherAraVoiceModes = uint8_t(int(restored.getProperty("otherAraVoiceModes", 0)) & 255);
     otherAraEnabledVoices = uint8_t(int(restored.getProperty("otherAraEnabledVoices", 0)) & 255);
     araOwnerId = restored.getProperty("araOwnerId", araOwnerId).toString();
@@ -2030,8 +2087,9 @@ void Processor::timerCallback() {
         if (playbackTempo != alignPlaybackTempo || processingSampleRate != alignPlaybackRate)
             alignPlaybackRevision = std::numeric_limits<uint64_t>::max();
 #if JucePlugin_Enable_ARA
+        if (araMode.load()) syncAraDocument();
         const auto availableIds = araMode.load() ? araPlaybackIds() : std::vector<std::string>{};
-        const auto documentIds = araMode.load() ? araDocumentIds(false) : std::vector<std::string>{};
+        const auto documentIds = araMode.load() ? araOwnedDocumentIds() : std::vector<std::string>{};
         const auto guideIds = araMode.load() ? araDocumentIds(true) : std::vector<std::string>{};
         if (guideIds != araPreviousGuideIds) {
             araPreviousGuideIds = guideIds;

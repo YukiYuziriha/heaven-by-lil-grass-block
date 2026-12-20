@@ -1,6 +1,6 @@
 # HEAVEN: licenses, corresponding source and build provenance
 
-This notice covers **HEAVEN by lil grass block 1.23.0**, with the Harmonics effect, including independent H1–H5 levels and solos, four input bands, pitch tracking, and optional phase Match processing, and the optional ARA integration in the full HEAVEN VST3 Align workspace. `BUILD-PROVENANCE.json` records the build and exact binary and source-input hashes.
+This notice covers **HEAVEN by lil grass block 1.23.1**, with the Harmonics effect, including independent H1–H5 levels and solos, four input bands, pitch tracking, and optional phase Match processing, and the automatic ARA clip discovery and synchronization in the full HEAVEN VST3 Align workspace. `BUILD-PROVENANCE.json` records the build and exact binary and source-input hashes.
 
 These CLAP/VST3 binaries combine GPLv3-covered Vocal Stack/Vital code with JUCE
 8.0.12 under **AGPLv3**, using the combination permission in section 13 of both
@@ -17,11 +17,11 @@ repository and corresponding-source ZIP for build and license details.
 
 ## Release source and evidence
 
-When publishing a GitHub Release, include `HEAVEN-1.23.0-Windows-x64-Setup.exe`,
-`HEAVEN-1.23.0-Windows-x64.zip`, `HEAVEN-1.23.0-corresponding-source.zip`,
-`HEAVEN-1.23.0-installer-source.zip`, and the SHA-256 checksums. Corresponding
+When publishing a GitHub Release, include `HEAVEN-1.23.1-Windows-x64-Setup.exe`,
+`HEAVEN-1.23.1-Windows-x64.zip`, `HEAVEN-1.23.1-corresponding-source.zip`,
+`HEAVEN-1.23.1-installer-source.zip`, and the SHA-256 checksums. Corresponding
 source is offered at no extra charge under GPLv3/AGPLv3 section 6(d). The source
-archive root is `HEAVEN-1.23.0/`; other versions use their selected version.
+archive root is `HEAVEN-1.23.1/`; other versions use their selected version.
 
 The source ZIP includes the editable project, build/patch scripts, retained
 Vital subset, embedded fonts, licenses/notices, and complete pinned sources for
@@ -29,7 +29,7 @@ JUCE, CLAP JUCE extensions (including enabled CLAP submodules), Signalsmith
 Linear and Signalsmith Stretch. Dependencies are exported from pinned Git caches
 or hash-verified upstream archives, not from potentially patched cache contents.
 The included CMake patch scripts reproduce project dependency modifications.
-No compiled plugin, build cache or old automatic-tuner source is required. An ARA-enabled release source archive must additionally include the pinned ARA SDK source and submodules listed in `ThirdParty/ARA-SDK.md`. The standard public-release archive workflow has not yet been validated for that combined ARA dependency; 1.23.0 here is a local branch build, not a published release.
+No compiled plugin, build cache or old automatic-tuner source is required. An ARA-enabled release source archive must additionally include the pinned ARA SDK source and submodules listed in `ThirdParty/ARA-SDK.md`. The standard public-release archive workflow has not yet been validated for that combined ARA dependency; 1.23.1 here is a local branch build, not a published release.
 
 `SOURCE-MANIFEST.json` hashes every packaged source/dependency file. In
 `--working-tree` mode it explicitly records `working-tree-snapshot`, a null
@@ -59,9 +59,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1
 After completing and validating a Release build with the intended ARA configuration, including the ARA source archive if enabled:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Refresh-Windows-Package.py --build-directory source/build --build-log source/build/release-build.log --build-exit-file source/build/release-build.exit --version 1.23.0
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Release-Assets.py --working-tree --version 1.23.0 --deps-cache source/build/_deps --output-directory source/build/publication-1.23.0
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Verify-Release-Assets.py --directory source/build/publication-1.23.0 --version 1.23.0
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Refresh-Windows-Package.py --build-directory source/build --build-log source/build/release-build.log --build-exit-file source/build/release-build.exit --version 1.23.1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Release-Assets.py --working-tree --version 1.23.1 --deps-cache source/build/_deps --output-directory source/build/publication-1.23.1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Verify-Release-Assets.py --directory source/build/publication-1.23.1 --version 1.23.1
 ```
 
 Refresh changes repository delivery files only, never installed plugins. It
@@ -77,7 +77,7 @@ documents; it includes the selected release validation document if present.
 Use a new output directory; existing ZIPs are not overwritten. Source-only export:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Corresponding-Source.py --working-tree --deps-cache source/build/_deps --output source/build/HEAVEN-1.23.0-corresponding-source.zip
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/Invoke-HalfCpu.ps1 python tools/Bundle-Corresponding-Source.py --working-tree --deps-cache source/build/_deps --output source/build/HEAVEN-1.23.1-corresponding-source.zip
 ```
 
 `--revision COMMIT` is available for an exact, independently established

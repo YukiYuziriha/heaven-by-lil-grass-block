@@ -593,6 +593,12 @@ public:
     juce::String importAraSelection(bool asGuide);
     std::vector<std::string> araPlaybackIds();
     std::vector<std::string> araDocumentIds(bool guide);
+    std::vector<std::string> araOwnedDocumentIds();
+    void syncAraDocument();
+    bool claimAraLane(const std::string&, const std::string& = {});
+    std::vector<std::string> araDiscoverySignature;
+    bool araDiscoverySynced = false;
+    juce::String araDiscoveryStatus;
     std::vector<std::string> araPublishedIds();
     void registerAraOwner();
     bool araReferenceIsCurrent();

@@ -312,12 +312,12 @@ public:
         std::sort(result.begin(), result.end());
         return result;
     }
-    std::vector<std::string> ids(bool guide, const String& owner) {
+    std::vector<std::string> ids(bool guide, const String& owner, bool ownedOnly = false) {
         std::vector<std::string> result;
         if (getDocumentController()->isHostEditingDocument()) return result;
         for (auto* source : getDocument()->getAudioSources<Source>())
             for (auto* mod : source->getAudioModifications<Modification>()) {
-                if (!guide && mod->owner.isNotEmpty() && mod->owner != owner) continue;
+                if (!guide && ownedOnly && mod->owner != owner) continue;
                 for (auto* region : mod->getPlaybackRegions()) {
                     if (!guide && !uniquelyAssigned(region)) continue;
                     auto id = regionKey(*region, guide);
@@ -590,6 +590,108 @@ static Controller* controllerOf(Processor& processor) {
 std::vector<std::string> Processor::araDocumentIds(bool guide) {
     if (auto* controller = controllerOf(*this)) return controller->ids(guide, araOwnerId);
     return {};
+}
+std::vector<std::string> Processor::araOwnedDocumentIds() {
+    if (auto* controller = controllerOf(*this)) return controller->ids(false, araOwnerId, true);
+    return {};
+}
+void Processor::syncAraDocument() {
+    auto* controller = controllerOf(*this);
+    if (!controller || controller->getDocumentController()->isHostEditingDocument()) return;
+    auto* document = controller->getDocument();
+    if (!document) return;
+    std::vector<AlignReferenceController::HostRegionGroup> groups;
+    std::vector<std::string> signature, live;
+    std::unordered_map<std::string, std::string> versions;
+    const Context* timeline = nullptr;
+    size_t unreadable = 0, count = 0;
+    auto sequences = document->getRegionSequences<juce::ARARegionSequence>();
+    std::stable_sort(sequences.begin(), sequences.end(), [](auto* a, auto* b) { return a->getOrderIndex() < b->getOrderIndex(); });
+    for (auto* sequence : sequences) {
+        const auto name = juce::convertOptionalARAString(sequence->getName(), "Host track");
+        const auto sequenceKey = std::to_string(sequence->getOrderIndex()) + "|" + name.toStdString();
+        AlignReferenceController::HostRegionGroup group{name, {}, sequenceKey};
+        std::vector<AlignReferenceController::HostRegionGroup> overlaps;
+        for (auto* region : sequence->getPlaybackRegions<juce::ARAPlaybackRegion>()) {
+            auto* mod = region->getAudioModification<Modification>();
+            if (mod->assignedRenderers.load(std::memory_order_acquire) == 0) continue;
+            const auto* source = mod->getAudioSource<Source>();
+            const auto identity = String(mod->getPersistentID()) + "|" + String(source->getPersistentID());
+            live.push_back(String::toHexString(identity.hashCode64()).toStdString());
+            const auto id = regionKey(*region, false);
+            auto* context = regionContext(*region);
+            if (!uniquelyAssigned(region) || id.empty() || (timeline && context && timeline->fingerprint != context->fingerprint)) {
+                ++unreadable; signature.push_back(sequenceKey + "|unavailable|" + live.back()); continue;
+            }
+            if (context) timeline = context;
+            const auto data = source->audio;
+            const auto map = mapping(*region);
+            const auto left = std::shared_ptr<const std::vector<float>>(data, &data->left);
+            const auto right = data->right.empty() ? nullptr : std::shared_ptr<const std::vector<float>>(data, &data->right);
+            // Alias the immutable source cache. The existing clip mapping trims the source slice.
+            heaven::align::ReferenceClip clip{id, map.start, map.duration, map.sourceStart, map.sourceDuration, unsigned(data->rate), left, {}, right};
+            String version = String::toHexString((int64)data->fingerprint) + "|" + String(data->rate, 8)
+                + "|" + String(map.sourceStart, 14) + "|" + String(map.sourceDuration, 14) + "|" + String::toHexString((int64)contextFingerprint(*region));
+            versions.emplace(id, version.toStdString());
+            const auto fits = [&](const auto& lane) { return std::none_of(lane.clips.begin(), lane.clips.end(), [&](const auto& prior) {
+                return prior.beat < clip.beat + clip.beats && clip.beat < prior.beat + prior.beats;
+            }); };
+            if (fits(group)) group.clips.push_back(std::move(clip));
+            else {
+                auto destination = std::find_if(overlaps.begin(), overlaps.end(), fits);
+                if (destination == overlaps.end()) {
+                    const auto suffix = " / " + juce::String(int(overlaps.size() + 2));
+                    overlaps.push_back({name + suffix, {}, sequenceKey + suffix.toStdString()});
+                    destination = std::prev(overlaps.end());
+                }
+                destination->clips.push_back(std::move(clip));
+            }
+            signature.push_back(sequenceKey + "|" + id); ++count;
+        }
+        if (!group.clips.empty()) groups.push_back(std::move(group));
+        for (auto& overlap : overlaps) groups.push_back(std::move(overlap));
+    }
+    if (!timeline || timeline->tempo.observations().empty()) signature.push_back("transport-tempo|" + std::to_string(hostTempo.load()));
+    std::sort(signature.begin(), signature.end());
+    if (araDiscoverySynced && signature == araDiscoverySignature) return;
+    if (timeline && !timeline->tempo.observations().empty()) alignReference.setHostTempo(timeline->tempo);
+    size_t overflow = 0;
+    if (!alignReference.syncHostGroups(std::move(groups), versions, live, overflow)) {
+        araDiscoveryStatus = "Waiting for the host timeline. Play the DAW briefly if needed.";
+        return;
+    }
+    araDiscoverySignature = std::move(signature);
+    araDiscoverySynced = true;
+    araDiscoveryStatus = juce::String(int(count)) + " host clip(s) synced. Choose REF on the reference lane.";
+    if (unreadable) araDiscoveryStatus += " " + juce::String(int(unreadable)) + " unavailable.";
+    if (overflow) araDiscoveryStatus += " " + juce::String(int(overflow)) + " read-only lane(s).";
+}
+bool Processor::claimAraLane(const std::string& laneId, const std::string& clipId) {
+    if (!araMode.load()) return true;
+    auto* controller = controllerOf(*this);
+    if (!controller || controller->getDocumentController()->isHostEditingDocument()) return false;
+    std::string parent = laneId, target = clipId;
+    if (laneId.starts_with("detail/")) {
+        const auto separator = laneId.find('/', 7);
+        if (separator == std::string::npos) return false;
+        parent = laneId.substr(7, separator - 7); target = laneId.substr(separator + 1);
+    }
+    const auto snapshot = alignReference.callbacks().snapshot();
+    for (size_t slot = 0; slot < snapshot.lanes.size() && slot < 8; ++slot) {
+        const auto& lane = snapshot.lanes[slot];
+        if (lane.id != parent) continue;
+        std::vector<std::string> ids;
+        bool localTarget = false;
+        for (const auto& clip : lane.clips) if (clip.id.starts_with("ara-dub-") && (target.empty() || target == clip.id)) {
+            ids.push_back(clip.id);
+            if (auto* renderer = getPlaybackRenderer<Playback>())
+                localTarget |= std::any_of(renderer->getPlaybackRegions().begin(), renderer->getPlaybackRegions().end(), [&](auto* region) { return regionKey(*region, false) == clip.id; });
+        }
+        controller->claim(ids, araOwnerId);
+        if (localTarget) activateRecordedVoice(slot);
+        return true;
+    }
+    return false;
 }
 std::vector<std::string> Processor::araPublishedIds() {
     if (auto* controller = controllerOf(*this)) return controller->publishedIds(araOwnerId);
