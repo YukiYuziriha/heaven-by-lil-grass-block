@@ -10,17 +10,33 @@ inline juce::Colour harmonicOrderColour(size_t order) {
     return juce::Colour(colours.at(order - 2));
 }
 
+// The monitor supplies peak-amplitude FFT levels. Sum their squared amplitudes
+// as an estimate of added order energy; correlated components are not an output FFT.
+inline std::array<float, 5> harmonicPowerBoundaries(float input, const std::array<float, 4>& orders) {
+    const auto power = [](float db) -> double {
+        return std::isfinite(db) && db > -96.f ? std::pow(10., double(db) / 10.) : 0.;
+    };
+    const auto level = [](double sum) { return sum > 0 ? float(10. * std::log10(sum)) : -96.f; };
+    std::array<float, 5> bounds{};
+    double sum = power(input);
+    bounds[0] = level(sum);
+    for (size_t i = 0; i < orders.size(); ++i) {
+        sum += power(orders[i]);
+        bounds[i + 1] = level(sum);
+    }
+    return bounds;
+}
+
 class HarmonicsGraph final : public toneui::FxMonitorView, public juce::SettableTooltipClient {
 public:
     HarmonicsGraph(Processor& processor, size_t slot) : FxMonitorView(processor, slot, true) {
         setComponentID("harmonicsGraph");
-        setName("Harmonic band response and generated spectra");
-        setDescription("Harmonics shaping response and H2–H5 generated peak spectra in dBFS");
-        setTooltip("Drag a numbered band: frequency and gain. Drag its edges or Alt-wheel: bandwidth. "
-                   "Pitch Track: drag search-zone edges or body to select the fundamental range. "
-                   "Assign: the same gestures change modulation depth. Neutral trace: input. Coloured traces: generated harmonics.");
+        setName("Harmonic sources and added power");
+        setDescription("Edit source handles and the fundamental search range. Added power is estimated from individual harmonic orders.");
+        setTooltip("");
     }
     ~HarmonicsGraph() override { finish(); }
+    void select(size_t band) { selected = std::min(size_t(3), band); repaint(); }
     void visibilityChanged() override { FxMonitorView::visibilityChanged(); if (!isShowing()) finish(); }
     void parentHierarchyChanged() override { FxMonitorView::parentHierarchyChanged(); if (!isShowing()) finish(); }
     void paint(juce::Graphics& g) override {
@@ -34,105 +50,130 @@ public:
         const bool tracking = pitchTracking();
         const bool live = hasLiveFrame() && frame.nodeKind == int(NodeType::harmonics);
         const double rate = toneui::visualSampleRate(live ? frame.sampleRate : monitorOwner.getSampleRate());
-        g.setColour(p.muted);
-        g.drawText("Filter dB", 4, 2, 76, 15, juce::Justification::centredLeft);
-        g.drawText("FFT dBFS", getWidth() - 83, 2, 79, 15, juce::Justification::centredRight);
-        for (const int db : {-60, -40, -20, 0, 20}) {
-            const float y = yFor(float(db));
-            g.setColour(p.border.withAlpha(db == 0 ? .8f : .45f));
-            g.drawHorizontalLine(int(y), a.getX(), a.getRight());
-            g.setColour(p.muted);
-            g.drawText(juce::String(db), 0, int(y) - 6, 27, 12, juce::Justification::centredRight);
-        }
-        paintSpectrumScale(g, a);
-        for (const int hz : {20, 100, 1000, 10000, 20000}) {
-            const float x = xFor(float(hz));
-            g.setColour(p.border.withAlpha(.5f));
-            g.drawVerticalLine(int(x), a.getY(), a.getBottom());
-            if (hz == 20000 && getWidth() < 350) continue;
-            g.setColour(p.muted);
-            g.drawText(hz < 1000 ? juce::String(hz) : juce::String(hz / 1000) + "k", int(x) - 15,
-                       int(a.getBottom()) + 2, 30, 13, juce::Justification::centred);
+        if (tracking) {
+            const auto range = pitchRange();
+            const auto left = xFor(range.first), right = xFor(range.second);
+            g.setColour(p.accent.withAlpha(.10f));
+            g.fillRect(left, a.getY(), right - left, a.getHeight());
         }
         if (live) {
             juce::Graphics::ScopedSaveState clip(g);
             g.reduceClipRegion(a.toNearestInt());
-            paintSpectrum(g, a, false);
-            if (active && frame.bandCount == 4)
-                for (size_t h = 0; h < 4; ++h)
-                    paintSpectrumTrace(g, a, bandSpectrum(h), harmonicOrderColour(h + 2), .9f);
-        }
-        if (active) for (size_t b = 0; b < 4; ++b) {
-            if (!bandEnabled(b)) continue;
-            auto c = band(b, true);
-            if (b == 0 && tracking && live && frame.harmonicsBand1CutoffHz > 0)
-                c.center = float(frame.harmonicsBand1CutoffHz / std::exp2(c.width * .5));
-            juce::Path response;
-            const int steps = std::max(32, int(a.getWidth()));
-            for (int i = 0; i <= steps; ++i) {
-                const float freq = float(20 * std::pow(1000., double(i) / steps));
-                if (freq > rate * .5) break;
-                const double magnitude = Harmonics::bandResponseMagnitude(freq, c.center, c.width, b, tracking, rate,
-                                                                            monitorOwner.harmonicsMatch(monitorSlot));
-                const float y = yFor(c.gain + float(20 * std::log10(std::max(1.e-6, magnitude))));
-                const float x = xFor(freq);
-                if (i == 0) response.startNewSubPath(x, y); else response.lineTo(x, y);
+            const auto dryLine = inputSpectrum().path(a, rate);
+            if (!dryLine.isEmpty()) {
+                auto dry = dryLine;
+                dry.lineTo(dry.getCurrentPosition().x, a.getBottom());
+                dry.lineTo(a.getX(), a.getBottom());
+                dry.closeSubPath();
+                g.setColour(p.muted.withAlpha(.66f * opacity));
+                g.fillPath(dry);
             }
-            g.setColour(p.text.withAlpha(b == selected ? .95f : .45f));
-            g.strokePath(response, juce::PathStrokeType(b == selected ? 1.6f : 1.f));
+            const bool wet = toneui::visualParameter(monitorOwner, fxParameterId(monitorSlot, "Mix"), 100, &effective) > 0;
+            if (active && wet && frame.bandCount == 4) {
+                struct Sample { float x; std::array<float, 5> y; };
+                std::vector<Sample> samples;
+                const int steps = juce::jlimit(32, 1000, int(a.getWidth()));
+                for (int i = 0; i <= steps; ++i) {
+                    const double hz = 20 * std::pow(1000., double(i) / steps);
+                    if (hz > rate * .5) break;
+                    std::array<float, 4> orders{};
+                    for (size_t h = 0; h < orders.size(); ++h) orders[h] = bandSpectrum(h).levelDbAt(hz, rate);
+                    const auto bounds = harmonicPowerBoundaries(inputSpectrum().levelDbAt(hz, rate), orders);
+                    Sample sample{a.getX() + a.getWidth() * float(i) / steps, {}};
+                    for (size_t j = 0; j < bounds.size(); ++j)
+                        sample.y[j] = a.getBottom() - a.getHeight() * (juce::jlimit(-96.f, 0.f, bounds[j]) + 96) / 96;
+                    samples.push_back(sample);
+                }
+                if (samples.size() > 1) for (size_t h = 0; h < 4; ++h) {
+                    juce::Path strip;
+                    strip.startNewSubPath(samples.front().x, samples.front().y[h + 1]);
+                    for (const auto& sample : samples) strip.lineTo(sample.x, sample.y[h + 1]);
+                    for (auto it = samples.rbegin(); it != samples.rend(); ++it) strip.lineTo(it->x, it->y[h]);
+                    strip.closeSubPath();
+                    g.setColour(harmonicOrderColour(h + 2).withAlpha(opacity * .85f));
+                    g.fillPath(strip);
+                }
+            }
+
+        }
+        const auto shown = selectedSource();
+        for (size_t b = 0; b < 4; ++b) {
+            if (!bandEnabled(b)) continue;
             const auto base = band(b);
             const auto handle = bandPoint(b);
-            if (!(b == 0 && tracking)) {
+            if (b == 0 && tracking && b == shown) {
+                g.setColour(p.text.withAlpha(.8f));
+                g.drawLine(handle.x, handle.y - 12, handle.x, handle.y + 12, 1.f);
+                g.drawFittedText("LP", int(handle.x) + 10, int(handle.y) - 7, 22, 14, juce::Justification::centredLeft, 1);
+            }
+            if (!(b == 0 && tracking) && b == shown) {
+                const float left = xFor(base.center * std::exp2(-base.width * .5f));
+                const float right = xFor(base.center * std::exp2(base.width * .5f));
+                g.setColour(p.text.withAlpha(.45f));
+                g.drawLine(left, handle.y, right, handle.y, 1.f);
                 for (float edge : {base.center * std::exp2(-base.width * .5f), base.center * std::exp2(base.width * .5f)}) {
                     const float x = xFor(edge);
-                    g.setColour(p.text.withAlpha(b == selected ? .85f : .4f));
+                    g.setColour(p.text.withAlpha(b == shown ? .85f : .4f));
                     g.drawLine(x, handle.y - 6, x, handle.y + 6, 1.5f);
                 }
             }
-            g.setColour(b == selected ? p.accent : p.secondary);
-            g.fillEllipse(handle.x - 7, handle.y - 7, 14, 14);
+            g.setColour(b == shown ? p.text : p.secondary);
+            g.fillRect(handle.x - 7, handle.y - 7, 14.f, 14.f);
+            if (b == shown) g.drawRect(juce::Rectangle<float>(handle.x - 9, handle.y - 9, 18.f, 18.f), 1.f);
             g.setColour(p.inset);
             g.drawText(juce::String(int(b + 1)), int(handle.x) - 7, int(handle.y) - 7, 14, 14, juce::Justification::centred);
+            if (b == shown) {
+                g.setColour(p.text);
+                g.drawFittedText(juce::String(base.gain, 1) + " dB", juce::jlimit(int(a.getX()), int(a.getRight()) - 45, int(handle.x) - 22),
+                    int(handle.y) + 8, 45, 14, juce::Justification::centred, 1);
+            }
         }
         if (tracking) {
             const auto range = pitchRange();
             const auto left = xFor(range.first), right = xFor(range.second);
-            g.setColour(p.accent.withAlpha(.14f));
-            g.fillRect(left, a.getY(), right - left, 19.f);
             g.setColour(p.accent);
-            g.drawLine(left, a.getY(), left, a.getY() + 19, 2.f);
-            g.drawLine(right, a.getY(), right, a.getY() + 19, 2.f);
+            g.drawVerticalLine(int(left), a.getY(), a.getBottom());
+            g.drawVerticalLine(int(right), a.getY(), a.getBottom());
+            const auto badges = pitchBadges();
+            const auto badge = [&](juce::Rectangle<int> bounds, float hz) {
+                g.setColour(p.inset); g.fillRect(bounds);
+                g.setColour(p.accent); g.drawFittedText(juce::String(hz, 0) + " Hz", bounds, juce::Justification::centred, 1);
+            };
+            badge(badges.first, range.first);
+            badge(badges.second, range.second);
             if (live && frame.harmonicsPitchHz > 0) {
                 const float x = xFor(frame.harmonicsPitchHz);
-                g.drawLine(x, a.getY(), x, a.getBottom(), 1.f);
+                g.setColour(p.text);
+                g.drawVerticalLine(int(x), a.getBottom() - 13, a.getBottom());
+                g.drawFittedText("F0", int(x) - 13, int(a.getBottom()) - 25, 26, 13, juce::Justification::centred, 1);
             }
         }
-        auto legend = getLocalBounds().removeFromBottom(32).reduced(5, 0);
-        auto items = legend.removeFromTop(15);
-        const int cell = items.getWidth() / 5;
-        for (int i = 0; i < 5; ++i) {
-            g.setColour(i == 0 ? p.muted : harmonicOrderColour(size_t(i + 1)));
-            g.drawText(i == 0 ? "Input" : "H" + juce::String(i + 1), items.removeFromLeft(cell), juce::Justification::centred);
-        }
         g.setColour(p.muted);
-        juce::String status = !active ? "Bypass" : isStreamStalled() ? "Fading last FFT" : live ? "Live harmonic delta" : "No live FFT";
-        if (tracking) {
-            const auto range = pitchRange();
-            status = "Search " + juce::String(range.first, 0) + "–" + juce::String(range.second, 0) + " Hz";
-            if (live && frame.harmonicsPitchHz > 0) status += "  F0 " + juce::String(frame.harmonicsPitchHz, 0);
+        for (const int hz : {50, 100, 200, 500, 1000, 2000, 5000, 10000}) {
+            if (getWidth() < 350 && hz != 100 && hz != 1000 && hz != 10000) continue;
+            const int x = int(xFor(float(hz)));
+            const auto text = hz < 1000 ? juce::String(hz) : juce::String(hz / 1000) + "k";
+            g.drawText(text, x - 15, int(a.getBottom()) + 1, 30, 14, juce::Justification::centred);
         }
-        g.drawFittedText(status, legend, juce::Justification::centred, 1);
+        if (!active) g.drawFittedText("Bypass", getLocalBounds().removeFromTop(17), juce::Justification::centred, 1);
     }
     void mouseMove(const juce::MouseEvent& e) override {
         const auto hit = findHit(e.position);
-        setMouseCursor(hit.mode == Mode::none ? juce::MouseCursor::NormalCursor : juce::MouseCursor::DraggingHandCursor);
+        setTooltip(hit.mode == Mode::node ? (hit.band == 0 && pitchTracking() ? "Drag cutoff / gain" : "Drag frequency / gain") : juce::String());
+        const bool edge = hit.mode == Mode::pitchLeft || hit.mode == Mode::pitchRight || hit.mode == Mode::bandLeft || hit.mode == Mode::bandRight;
+        setMouseCursor(edge ? juce::MouseCursor::LeftRightResizeCursor
+                            : hit.mode == Mode::none ? juce::MouseCursor::NormalCursor : juce::MouseCursor::DraggingHandCursor);
     }
     void mouseDown(const juce::MouseEvent& e) override {
         finish();
         if (!e.mods.isLeftButtonDown()) return;
         drag = findHit(e.position);
         if (drag.mode == Mode::none) return;
-        selected = drag.band;
+        if (drag.mode == Mode::node || drag.mode == Mode::bandLeft || drag.mode == Mode::bandRight) selected = drag.band;
+        if (drag.mode == Mode::node && e.getNumberOfClicks() == 2 && !monitorOwner.modulationAssignmentId()) {
+            toneui::edit(monitorOwner, parameterId(bandField(selected) + 2), 0);
+            finish(); repaint(); return;
+        }
         start = e.position;
         startBand = band(selected);
         startRange = pitchRange();
@@ -159,7 +200,8 @@ public:
         const float shift = frequencyFor(e.position.x) / frequencyFor(start.x);
         const auto f = bandField(selected);
         if (drag.mode == Mode::node) {
-            if (!(selected == 0 && pitchTracking())) write(f, startBand.center * shift);
+            if (selected == 0 && pitchTracking()) write(f + 1, startBand.width + 2 * std::log2(shift));
+            else write(f, startBand.center * shift);
             write(f + 2, startBand.gain + gainFor(e.position.y) - gainFor(start.y));
         } else if (drag.mode == Mode::bandLeft || drag.mode == Mode::bandRight) {
             float lo = juce::jlimit(20.f, 20000.f, startBand.center * std::exp2(-startBand.width * .5f));
@@ -185,7 +227,7 @@ public:
         if (!e.mods.isAltDown()) { forwardPassiveWheel(*this, e, wheel); return; }
         const auto found = findHit(e.position);
         if (found.mode != Mode::node && found.mode != Mode::bandLeft && found.mode != Mode::bandRight) return;
-        if ((found.band == 0 && pitchTracking()) || wheel.deltaY == 0 || !edits.empty()) return;
+        if (wheel.deltaY == 0 || !edits.empty()) return;
         selected = found.band;
         const auto id = parameterId(bandField(selected) + 1);
         if (const auto source = monitorOwner.modulationAssignmentId()) {
@@ -218,7 +260,7 @@ private:
         const float hi = value(size_t(HarmonicsParameter::pitchHigh));
         return std::minmax(lo, hi);
     }
-    juce::Rectangle<float> plot() const { return getLocalBounds().toFloat().withTrimmedTop(23).withTrimmedBottom(48).withTrimmedLeft(31).withTrimmedRight(31); }
+    juce::Rectangle<float> plot() const { return getLocalBounds().toFloat().withTrimmedTop(8).withTrimmedBottom(19).withTrimmedLeft(8).withTrimmedRight(8); }
     float xFor(float hz) const { const auto a = plot(); return a.getX() + a.getWidth() * std::log10(juce::jlimit(20.f, 20000.f, hz) / 20) / 3; }
     float frequencyFor(float x) const { const auto a = plot(); return 20 * std::pow(1000.f, juce::jlimit(0.f, 1.f, (x - a.getX()) / a.getWidth())); }
     float yFor(float db) const { const auto a = plot(); return a.getBottom() - a.getHeight() * (juce::jlimit(-60.f, 20.f, db) + 60) / 80; }
@@ -226,37 +268,64 @@ private:
     juce::Point<float> bandPoint(size_t b) const {
         const auto c = band(b);
         float center = c.center;
-        if (b == 0 && pitchTracking() && hasLiveFrame() && frame.harmonicsBand1CutoffHz > 0) center = frame.harmonicsBand1CutoffHz;
+        if (b == 0 && pitchTracking())
+            center = hasLiveFrame() && frame.harmonicsBand1CutoffHz > 0 ? frame.harmonicsBand1CutoffHz : c.center * std::exp2(c.width * .5f);
         return {xFor(center), yFor(c.gain)};
+    }
+    size_t selectedSource() const {
+        if (bandEnabled(selected)) return selected;
+        for (size_t b = 0; b < 4; ++b) if (bandEnabled(b)) return b;
+        return selected;
+    }
+    std::pair<juce::Rectangle<int>, juce::Rectangle<int>> pitchBadges() const {
+        const auto a = plot();
+        const auto range = pitchRange();
+        constexpr int width = 45, height = 15;
+        const int minimumX = int(a.getX()), maximumX = juce::jmax(minimumX, int(a.getRight()) - width);
+        const int left = juce::jlimit(minimumX, maximumX, int(xFor(range.first)) - width);
+        const int right = juce::jlimit(minimumX, maximumX, int(xFor(range.second)));
+        const int top = int(a.getY());
+        return {{left, top, width, height}, {right, top + (right < left + width ? height : 0), width, height}};
     }
     Hit findHit(juce::Point<float> pos) const {
         const auto a = plot();
         if (a.getWidth() < 5 || a.getHeight() < 5) return {};
-        if (pitchTracking() && pos.y >= a.getY() && pos.y < a.getY() + 19) {
-            const auto range = pitchRange();
-            const float l = xFor(range.first), r = xFor(range.second);
-            if (std::abs(pos.x - l) < 6) return {Mode::pitchLeft, 0};
-            if (std::abs(pos.x - r) < 6) return {Mode::pitchRight, 0};
-            if (pos.x > l && pos.x < r) return {Mode::pitchBody, 0};
+        const auto shown = selectedSource();
+        if (pitchTracking() && a.contains(pos)) {
+            const auto badges = pitchBadges();
+            if (badges.first.toFloat().contains(pos)) return {Mode::pitchLeft, 0};
+            if (badges.second.toFloat().contains(pos)) return {Mode::pitchRight, 0};
         }
         for (size_t i = 0; i < 4; ++i) {
-            const size_t b = (selected + i) % 4;
+            const size_t b = (shown + i) % 4;
             if (bandEnabled(b) && bandPoint(b).getDistanceFrom(pos) < 9) return {Mode::node, b};
         }
+        if (pitchTracking() && a.contains(pos)) {
+            const auto range = pitchRange();
+            const float dl = std::abs(pos.x - xFor(range.first)), dr = std::abs(pos.x - xFor(range.second));
+            if (std::min(dl, dr) < 6.f) {
+                const bool lower = dl == dr ? pos.x < xFor(range.first) : dl < dr;
+                return {lower ? Mode::pitchLeft : Mode::pitchRight, 0};
+            }
+        }
         for (size_t i = 0; i < 4; ++i) {
-            const size_t b = (selected + i) % 4;
-            if (!bandEnabled(b) || (b == 0 && pitchTracking())) continue;
+            const size_t b = (shown + i) % 4;
+            if (b != shown || !bandEnabled(b) || (b == 0 && pitchTracking())) continue;
             const auto c = band(b);
             if (std::abs(pos.y - yFor(c.gain)) > 8) continue;
             if (std::abs(pos.x - xFor(c.center * std::exp2(-c.width * .5f))) < 7) return {Mode::bandLeft, b};
             if (std::abs(pos.x - xFor(c.center * std::exp2(c.width * .5f))) < 7) return {Mode::bandRight, b};
+        }
+        if (pitchTracking() && a.contains(pos)) {
+            const auto range = pitchRange();
+            if (pos.x > xFor(range.first) && pos.x < xFor(range.second)) return {Mode::pitchBody, 0};
         }
         return {};
     }
     std::vector<size_t> fieldsFor(Hit hit) const {
         const auto f = bandField(hit.band);
         switch (hit.mode) {
-            case Mode::node: return hit.band == 0 && pitchTracking() ? std::vector<size_t>{f + 2} : std::vector<size_t>{f, f + 2};
+            case Mode::node: return hit.band == 0 && pitchTracking() ? std::vector<size_t>{f + 1, f + 2} : std::vector<size_t>{f, f + 2};
             case Mode::bandLeft: case Mode::bandRight: return {f, f + 1};
             case Mode::pitchLeft: return {pitchLowerField};
             case Mode::pitchRight: return {pitchUpperField};

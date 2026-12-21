@@ -4,16 +4,16 @@
     "ARA_Library": "ac1beaa7a3b58c8b970628c40c8fe823f8bec573",
     "commit": "e723ce48a917b1ce2d7851c78e468f36b51ea151"
   },
-  "base_commit_not_producing_revision": "bf83771b1ef1633c8c9c89bd5fb09554fd96f40c",
+  "base_commit_not_producing_revision": "279f516c4d73ba9532f8ebf56311d0de9afaf9b0",
   "build_configuration": "Release; VOCALSTACK_BUILD_ARA=ON",
   "build_directory": "C:/Projects/vibe-coded-shit/.cache/heaven-integrated-build",
   "build_exit_code": 0,
-  "build_log": "C:/Projects/vibe-coded-shit/.cache/heaven-integrated-build/ara-discovery-final.txt",
-  "build_log_sha256": "ce62b1d3ead9c6ba5d4216380d735928342f851af7cf323b935daa8941f5ffe9",
-  "observed_utc": "2026-12-20T11:18:23.002504+00:00",
+  "build_log": "C:/Projects/vibe-coded-shit/.cache/heaven-integrated-build/harmonics-ui-build.txt",
+  "build_log_sha256": "36b9ae8cce4c80d6e2ef1dc65a45b7ec739814e02069acbcfb9445a52a8cae5b",
+  "observed_utc": "2026-12-21T09:08:16.612174+00:00",
   "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "713498bab16b7e73b8c2acec2f4b7d09ead783c76bb85b4fa3eb397fc73d3493",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "bfa2ff99e6cb537893bde8583d2d5afa400b749fb238e110f432118ba098fc96"
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "cbfa604f9772e67fbe21f7f6998dd84b626750c107d2862a885ea0d6deab7674",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "e4b56d563ddceed36abdd938b2d1cbbc28759a867759a177dcb60c83b7f1aef8"
   },
   "source_inputs_sha256": {
     "ThirdParty/ARA-SDK-LICENSE.txt": "1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6",
@@ -60,7 +60,7 @@
     "ThirdParty/Vital/src/synthesis/framework/utils.h": "03ab20657db95414fe8f4710413921cd0af6bf9cc06dc081d9ec054c4c5ebd74",
     "ThirdParty/Vital/src/synthesis/lookups/lookup_table.h": "f9a517b8a4443722f3b48557ac2178a204cec1f4f910525e7e313d956e882de4",
     "ThirdParty/Vital/src/synthesis/lookups/memory.h": "a74ac243b4b1a6c2b114c203ef247eb018b9bef61eec7d30d28eaf4343935b97",
-    "source/CMakeLists.txt": "252ceccd4596389bdc0b9249789aa722563cac3ab720d2e749c2a00121e0b727",
+    "source/CMakeLists.txt": "308b58f5e1ef42d1c25219bbc1e82fb346090d1b2158ea9705613f5617d3b2f4",
     "source/assets/OxaniumMedium.ttf": "d0676de4894cd22591b4bb538dae5b8e06c44e0fb943300a7cff3945fe643689",
     "source/assets/OxaniumSemiBold.ttf": "e2d77ec4ee67b0152166adf5d6393360550a012c2066e0d4589053e14a733cdc",
     "source/assets/PixelifySans.ttf": "9ba86cd010a4de309d263ceff8e8044092c9db7efda869620cb9ff1c4389e8a5",
@@ -109,9 +109,9 @@
     "source/src/FxVisuals.h": "9981a5e2df13c52cb11865d14e3b2e09dafda67ded7d10888417fbf55c134956",
     "source/src/HalfBandResampler.h": "784f4690b62c5d549b97ba4ab2ae744b1e6de1d605613528443c2855302ee9e4",
     "source/src/Harmonics.h": "903920e190af297dd20a3d74589cd2c65e92e8d00d628d07586a3e317d27b7a9",
-    "source/src/HarmonicsGraph.h": "58e4a4d7f2997ac91db261d1ee43e875800f6e0cbde86f741c4f93ae87ca5a1e",
+    "source/src/HarmonicsGraph.h": "4a146b8f58cf2b0e784c8ab319d8e8b9f02eb9aee9c0f20845b58dc5d8489575",
     "source/src/HarmonicsMatch.h": "f929bc6d732d60dc21444be7508c3f8667344cf70205938b2c5ebd4169b5f4eb",
-    "source/src/HarmonicsPanel.h": "5155110777706ec3680504dbbf6de4820228a082a7a3fc373faf7e73dcbf6df3",
+    "source/src/HarmonicsPanel.h": "7eb61b8e2cdb7a7e5c408139e4bcf94a736bc58ed0ece7d9f424a6b5dc5befba",
     "source/src/HarmonyShifter.h": "85b725df782ea8d944d2aacc631f587363cca8c31241b6c41fbf7197fb57b34f",
     "source/src/HostAlignAudio.h": "7f49912b5301a85a0c151fb63425c3ce83793f5861537b8f94a6205711370a93",
     "source/src/HostStateLoader.h": "e30c4fe275e12c25220b8cd815d483bfe12f38c46ca2f2a0f3f72061cb27ebff",
@@ -126,7 +126,7 @@
     "source/src/ModulationPanel.h": "266a17cb0dae6d5b44c8f373a293f37a5ff32b743e34d5c0b1767770214b1f5c",
     "source/src/ModulationUI.h": "f5dd6902e0bb6b33f34c7017f182792a168016a6d7dabd0c0310f10f77727cdd",
     "source/src/Multiband.h": "83bc38ac56188bf8733d5f6150883274d0ee0e5f277272bb278ec03a6325a3d6",
-    "source/src/ParameterKnob.h": "e8ae3b64a588df45a98f7e897121a514332a0bd6ba395653d9ba40b99f48bc00",
+    "source/src/ParameterKnob.h": "47d4d871845424762272f046d36b457df5a1cc0c68f8eea43b34fca81d35b0ca",
     "source/src/PluginEditor.cpp": "ef5e88eda230a0621b575764194ff85fa81c7e46cf1bc2178aefa406118a854f",
     "source/src/PluginEditor.h": "af4c32fc95ba1a1c52ca7344acc1c1b45d54d56fa49733de43bdd5848bb08d85",
     "source/src/PluginProcessor.cpp": "e4552cc592f9168f4a9d6ed69f0ea9eeee3e0b54666d0d0ec8316d4c56513deb",
@@ -169,8 +169,7 @@
   },
   "source_mode": "uncommitted-working-tree",
   "validation": {
-    "external_ara_host": "pending installation; host loaded existing plugin",
-    "unrelated_suites": "not rerun per request"
+    "tests": "not run per user request"
   },
-  "version": "1.23.1"
+  "version": "1.23.2"
 }

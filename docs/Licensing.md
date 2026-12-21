@@ -47,7 +47,7 @@ The bundled AGPL text was downloaded verbatim from
 
 ## Current binaries and source provenance
 
-The 1.23.1 integrated ARA and Harmonics branch build records binary and source hashes in [Windows-x64/BUILD-PROVENANCE.json](../Windows-x64/BUILD-PROVENANCE.json). It links the pinned Celemony ARA API and Library under Apache-2.0. The dependency checkout, submodule pins, license and upstream notice are recorded in [ThirdParty/ARA-SDK.md](../ThirdParty/ARA-SDK.md). A corresponding source archive for an ARA-enabled distribution must include those pinned SDK sources. Public-release archive tooling has not yet been validated with the integrated ARA dependency.
+The 1.23.2 integrated ARA and Harmonics branch build records binary and source hashes in [Windows-x64/BUILD-PROVENANCE.json](../Windows-x64/BUILD-PROVENANCE.json). It links the pinned Celemony ARA API and Library under Apache-2.0. The dependency checkout, submodule pins, license and upstream notice are recorded in [ThirdParty/ARA-SDK.md](../ThirdParty/ARA-SDK.md). A corresponding source archive for an ARA-enabled distribution must include those pinned SDK sources. Public-release archive tooling has not yet been validated with the integrated ARA dependency.
 
 ### Historical v1.11.1 provenance
 

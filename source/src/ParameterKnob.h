@@ -102,6 +102,19 @@ inline juce::Label* createPassiveSliderTextBox(juce::Label* originalTextBox) {
     public:
         void paint(juce::Graphics& g) override {
             auto* slider = dynamic_cast<juce::Slider*>(getParentComponent());
+            if (slider && slider->isVertical() && bool(slider->getProperties()["vocalstackCompactFader"]) && !isBeingEdited()) {
+                // Fit the unrounded edit text into a narrow lane. The editor
+                // retains the full stored text and can accept fractional dB.
+                const auto area = getLocalBounds().reduced(1, 0);
+                auto text = getText();
+                const auto font = getLookAndFeel().getLabelFont(*this);
+                if (slider->getValue() > -96 && juce::GlyphArrangement::getStringWidth(font, text) > area.getWidth())
+                    text = juce::String(slider->getValue(), 0);
+                g.setFont(typography::fit(font, text, area));
+                g.setColour(findColour(juce::Label::textColourId));
+                g.drawText(text, area, juce::Justification::centred);
+                return;
+            }
             if (!slider || !bool(slider->getProperties()["vocalstackTexturedBar"]) || bool(slider->getProperties()["vocalstackSeparateBarValue"]) || isBeingEdited()) {
                 juce::Label::paint(g); return;
             }
@@ -172,8 +185,11 @@ public:
         return displayProportion(juce::Slider::valueToProportionOfLength(value));
     }
     double proportionOfLengthToValue(double proportion) override {
-        return juce::Slider::proportionOfLengthToValue(displayProportion(proportion));
+        proportion = reversedTravel ? 1.0 - proportion : proportion;
+        if (compactLevelTravel) proportion = std::sqrt(juce::jlimit(0.0, 1.0, proportion));
+        return juce::Slider::proportionOfLengthToValue(proportion);
     }
+    void useCompactLevelTravel() { compactLevelTravel = true; repaint(); }
     // displayedSource may be selected without being in assignment mode.
     void refreshModulation(const ModulationSnapshot& snapshot, const ModulationState& state, uint32_t displayedSource) {
         const auto oldAssignment = assignment;
@@ -276,10 +292,32 @@ public:
         }
         if (hasEffective && (!bool(getProperties()["vocalstackPointerOnlyBar"]) || std::abs(x(effective) - x(base)) >= 2.0f)) {
             g.setColour(componentTheme(*this) == Theme::spectral ? themePalette(*this).secondary : juce::Colour(0xff64f5e3));
-            juce::Path marker;
             const float markerY = bool(getProperties()["vocalstackTexturedBar"]) ? track.getY() - 7 : y - 11;
-                        marker.addTriangle(x(effective) - 3, markerY, x(effective) + 3, markerY, x(effective), markerY + 4);
-            g.fillPath(marker);
+            if (bool(getProperties()["vocalstackSharpPointers"])) {
+                g.fillRect(x(effective) - 2, markerY, 4.f, 4.f);
+            } else {
+                juce::Path marker;
+                marker.addTriangle(x(effective) - 3, markerY, x(effective) + 3, markerY, x(effective), markerY + 4);
+                g.fillPath(marker);
+            }
+        }
+    }
+    void drawVerticalModulation(juce::Graphics& g, juce::Rectangle<float> track) {
+        const auto y = [&](float value) { return track.getBottom() - juce::jlimit(0.f, 1.f, value) * track.getHeight(); };
+        const float base = float(juce::Slider::valueToProportionOfLength(getValue()));
+        if (assignment != 0 && depth != 0) {
+            const float travel = depth;
+            const float lo = bipolar ? base - std::abs(depth) : base + juce::jmin(0.f, travel);
+            const float hi = bipolar ? base + std::abs(depth) : base + juce::jmax(0.f, travel);
+            g.setColour(componentTheme(*this) == Theme::spectral
+                ? (depth < 0 ? themePalette(*this).secondary : themePalette(*this).accent)
+                : juce::Colour(depth < 0 ? 0xffff96c8 : 0xffb798ff));
+            g.drawLine(track.getCentreX(), y(float(displayProportion(lo))), track.getCentreX(), y(float(displayProportion(hi))), 2.5f);
+        }
+        if (hasEffective) {
+            g.setColour(componentTheme(*this) == Theme::spectral ? themePalette(*this).secondary : juce::Colour(0xff64f5e3));
+            const auto x = track.getRight() + 4, markerY = y(effective);
+            g.fillRect(x, markerY - 2, 4.f, 4.f);
         }
     }
     void drawModulation(juce::Graphics& g, juce::Point<float> centre, float radius, float start, float end) {
@@ -308,8 +346,14 @@ public:
         }
     }
 private:
-    double displayProportion(double proportion) const noexcept { return reversedTravel ? 1.0 - proportion : proportion; }
-    bool reversedTravel = false;
+    double displayProportion(double proportion) const noexcept {
+        if (compactLevelTravel) {
+            proportion = juce::jlimit(0.0, 1.0, proportion);
+            proportion *= proportion;
+        }
+        return reversedTravel ? 1.0 - proportion : proportion;
+    }
+    bool reversedTravel = false, compactLevelTravel = false;
     void restoreIdleFocusPolicy() {
         // JUCE Label::setEditable restores keyboard focusability. Keep the idle
         // label passive without touching the deliberate transient TextEditor.
@@ -348,6 +392,19 @@ public:
             return {area.getX(), area.getY() + 8 + (area.getHeight() - 8 - height) * .5f, area.getWidth(), height};
         }
         juce::Slider::SliderLayout getSliderLayout(juce::Slider& slider) override {
+            if (bool(slider.getProperties()["vocalstackCompactFader"])) {
+                juce::Slider::SliderLayout layout;
+                auto area = slider.getLocalBounds();
+                if (slider.isVertical()) {
+                    layout.textBoxBounds = area.removeFromBottom(19);
+                    layout.sliderBounds = area.reduced(0, 7);
+                } else {
+                    auto value = area.removeFromTop(19);
+                    layout.textBoxBounds = value.removeFromRight(juce::jmin(88, value.getWidth() / 2));
+                    layout.sliderBounds = area.reduced(7, 0);
+                }
+                return layout;
+            }
             if (bool(slider.getProperties()["vocalstackInspectorRotary"]) || bool(slider.getProperties()["vocalstackCellRotary"])) {
                 juce::Slider::SliderLayout layout;
                 auto area = slider.getLocalBounds();
@@ -383,6 +440,8 @@ public:
             auto* label = createPassiveSliderTextBox(juce::LookAndFeel_V4::createSliderTextBox(slider));
             label->setFont(juce::Font(pixelFontOptions(float(slider.getProperties().getWithDefault("vocalstackValueFontSize", controlFontSize)))));
             label->setMinimumHorizontalScale(1.f);
+            if (slider.isVertical() && bool(slider.getProperties()["vocalstackCompactFader"]))
+                label->setBorderSize(juce::BorderSize<int>(0));
             if (bool(slider.getProperties()["vocalstackTexturedBar"]) && !bool(slider.getProperties()["vocalstackSeparateBarValue"]))
                 label->setInterceptsMouseClicks(false, false);
             return label;
@@ -390,6 +449,33 @@ public:
         void drawLinearSlider(juce::Graphics& g, int x, int y, int w, int h,
                               float position, float, float, juce::Slider::SliderStyle,
                               juce::Slider& slider) override {
+            if (bool(slider.getProperties()["vocalstackCompactFader"])) {
+                const auto p = themePalette(slider);
+                const bool vertical = slider.isVertical();
+                constexpr float handle = 13.f;
+                const auto track = vertical ? juce::Rectangle<float>(float(x) + w * .5f - handle * .5f, float(y), handle, float(h))
+                                            : juce::Rectangle<float>(float(x), float(y) + h * .5f - 2, float(w), 4);
+                const auto center = vertical ? juce::Point<float>(track.getCentreX(), position)
+                                             : juce::Point<float>(position, track.getCentreY());
+                const auto colour = slider.findColour(juce::Slider::trackColourId);
+                g.setColour(p.border); g.fillRect(track);
+                g.setColour(colour);
+                if (vertical) {
+                    const float thumb = juce::jlimit(track.getY(), track.getBottom(), position);
+                    g.fillRect(track.withTop(thumb));
+                    if (auto* mod = dynamic_cast<ModulationSlider*>(&slider)) mod->drawVerticalModulation(g, track);
+                } else {
+                    const float thumb = juce::jlimit(track.getX(), track.getRight(), position);
+                    const float origin = slider.getMinimum() < 0 && slider.getMaximum() > 0
+                        ? track.getX() + float(slider.valueToProportionOfLength(0)) * track.getWidth() : track.getX();
+                    g.fillRect(track.withLeft(juce::jmin(origin, thumb)).withRight(juce::jmax(origin, thumb)));
+                    if (auto* mod = dynamic_cast<ModulationSlider*>(&slider)) mod->drawLinearModulation(g, track);
+                }
+                const juce::Rectangle<float> square = juce::Rectangle<float>(handle, handle).withCentre(center);
+                g.setColour(colour); g.fillRect(square);
+                g.setColour(p.text.withAlpha(.65f)); g.drawRect(square, 1.f);
+                return;
+            }
             if (bool(slider.getProperties()["vocalstackTexturedBar"])) {
                 drawTexturedBar(g, {float(x), float(y), float(juce::jmax(1, w)), float(h)}, slider);
                 return;
@@ -616,6 +702,17 @@ public:
         slider.setTextBoxStyle(juce::Slider::TextBoxAbove, false, 80, value ? 20 : 21);
         resized();
     }
+    void useCompactFader(bool vertical) {
+        slider.getProperties().set("vocalstackCompactFader", true);
+        slider.getProperties().set("vocalstackSharpPointers", true);
+        slider.getProperties().set("vocalstackTexturedBar", false);
+        slider.setSliderStyle(vertical ? juce::Slider::LinearVertical : juce::Slider::LinearHorizontal);
+        if (vertical) slider.useCompactLevelTravel();
+        slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 80, 19);
+        label.setJustificationType(vertical ? juce::Justification::centred : juce::Justification::centredLeft);
+        label.toFront(false);
+        resized();
+    }
     void usePointerOnlyBar() {
         slider.getProperties().set("vocalstackPointerOnlyBar", true);
         slider.getProperties().set("vocalstackSeparateBarValue", true);
@@ -639,6 +736,14 @@ public:
     }
     void resized() override {
         auto area = getLocalBounds();
+        if (bool(slider.getProperties()["vocalstackCompactFader"])) {
+            const bool vertical = slider.isVertical();
+            const auto caption = vertical ? area.removeFromTop(19) : area.withHeight(19).withWidth(area.getWidth() / 2).reduced(3, 0);
+            label.setBounds(caption);
+            label.setFont(typography::fit(themeFont(label, typography::caption), label.getText(), caption.withZeroOrigin()));
+            slider.setBounds(area);
+            return;
+        }
         const bool merged = bool(slider.getProperties()["vocalstackTexturedBar"]);
         const bool pointerOnly = merged && bool(slider.getProperties()["vocalstackPointerOnlyBar"]);
         label.setVisible(!merged || pointerOnly);
