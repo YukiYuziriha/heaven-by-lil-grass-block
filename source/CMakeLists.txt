@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(VocalStack VERSION 1.23.2 LANGUAGES C CXX)
+project(VocalStack VERSION 1.24.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
@@ -242,6 +242,11 @@ if(VOCALSTACK_BUILD_TESTS)
         target_compile_definitions(vocalstack_clap_smoke PRIVATE VOCALSTACK_EXPECTED_VERSION="${PROJECT_VERSION}" JUCE_USE_CURL=0)
         target_link_libraries(vocalstack_clap_smoke PRIVATE clap-core juce::juce_data_structures signalsmith-stretch ${CMAKE_DL_LIBS})
         add_test(NAME VocalStackCLAP COMMAND vocalstack_clap_smoke $<TARGET_FILE:VocalStack_CLAP>)
+
+        juce_add_console_app(VocalStackProcessorStartupBenchmark PRODUCT_NAME "Vocal Stack Processor Startup Benchmark")
+        target_sources(VocalStackProcessorStartupBenchmark PRIVATE tests/ProcessorStartupBenchmark.cpp)
+        target_link_libraries(VocalStackProcessorStartupBenchmark PRIVATE VocalStack vocalstack_dsp
+            juce::juce_audio_processors clap_juce_extensions juce::juce_recommended_config_flags)
 
         juce_add_console_app(VocalStackHarmonicsProcessorTests PRODUCT_NAME "HEAVEN Harmonics Processor Tests")
         target_sources(VocalStackHarmonicsProcessorTests PRIVATE tests/HarmonicsProcessorTests.cpp)

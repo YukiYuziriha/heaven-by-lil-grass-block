@@ -638,6 +638,8 @@ public:
 
     int getSkin() const noexcept { return skin.load(std::memory_order_relaxed); }
     void setSkin(int);
+    PitchEngineMode getPitchEngineMode() const noexcept { return pitchEngineMode.load(std::memory_order_relaxed); }
+    void setPitchEngineMode(PitchEngineMode);
     static constexpr double defaultMotionPercent = 100.0;
     double getMotionPercent() const noexcept { return motionPercent.load(std::memory_order_relaxed); }
     void setMotionPercent(double);
@@ -735,6 +737,7 @@ private:
     std::atomic<uint32_t> glitchRequests{0};
     std::atomic<double> hostTempo{120};
     std::atomic<int> skin{1};
+    std::atomic<PitchEngineMode> pitchEngineMode{PitchEngineMode::spectral};
     std::atomic<bool> advancedVisible{false}, advancedInitialized{false};
     struct MatchBridge {
         static_assert(std::atomic<uint64_t>::is_always_lock_free);

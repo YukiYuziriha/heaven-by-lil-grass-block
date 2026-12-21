@@ -56,6 +56,10 @@ shows the live cut or boost before the rack. At 0% correction is off. Gain Rider
 evens out phrases rather than setting a target RMS/LUFS; it is not a limiter.
 Whole-plugin bypass returns the latency-aligned original input, ignoring Output.
 
+### Select the pitch engine
+
+Open **Settings → Pitch Engine**. **Spectral** uses the original pitch-shifting engine; **Low Latency** uses variable-delay shifting for reduced CPU load. Both use the same pitch, detune and formant controls and retain the same host-reported vocal latency so switching during playback preserves routing alignment. The choice is saved with each instance. Fresh instances and older sessions default to Spectral.
+
 ### Add and edit voices
 
 Select a generated voice card to activate/edit custom voices. First activation

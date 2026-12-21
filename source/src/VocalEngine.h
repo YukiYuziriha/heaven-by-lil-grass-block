@@ -5,6 +5,7 @@
 #include "DoublerSettings.h"
 #include "Routing.h"
 #include "HarmonyShifter.h"
+#include "VariableDelayShifter.h"
 #include <signalsmith-stretch/signalsmith-stretch.h>
 #include <array>
 
@@ -14,6 +15,8 @@
 namespace vocalstack {
 
 class Vst3SpatialEqAutomation;
+
+enum class PitchEngineMode : uint8_t { spectral = 0, variableDelay = 1 };
 
 struct Settings {
     float level = 0.50f;
@@ -50,6 +53,7 @@ struct Settings {
     float sidechainBlend = 0.0f;
     bool sidechainBlendAutomation = false;
     VoiceSettings sidechainSettings{false, 0, 0, 0, 0, 0, 0, 0, 0, true};
+    PitchEngineMode pitchEngine = PitchEngineMode::spectral;
 };
 
 // Audio-thread value snapshot. The processor must publish copies via its own
@@ -141,12 +145,47 @@ private:
         float referenceEnergy = 0, renderedEnergy = 0, gain = 1;
     };
 
+    struct ModeBlend {
+        bool initialized = false, delayWanted = false;
+        bool startDelay = false, startSpectral = false;
+        float amount = 0;
+        int warmup = 0;
+        bool usesDelay() const noexcept { return delayWanted || amount > 0; }
+        bool usesSpectral() const noexcept { return !delayWanted || amount < 1; }
+        void begin(bool delay, int latency) noexcept {
+            startDelay = startSpectral = false;
+            if (!initialized) {
+                initialized = true;
+                delayWanted = delay;
+                amount = delay ? 1.f : 0.f;
+                startDelay = delay;
+                startSpectral = !delay;
+            } else if (delay != delayWanted) {
+                startDelay = delay && !usesDelay();
+                startSpectral = !delay && !usesSpectral();
+                if (startDelay || startSpectral) warmup = 2 * latency;
+                delayWanted = delay;
+            }
+        }
+        float advance(float step) noexcept {
+            const float target = delayWanted ? 1.f : 0.f;
+            if (warmup > 0) --warmup;
+            else {
+                amount += step * (target - amount);
+                if (std::abs(target - amount) < 0.0001f) amount = target;
+            }
+            return amount;
+        }
+    };
+
     struct Voice {
         explicit Voice(unsigned seed) : stretch(seed), random(seed), initialSeed(seed) {}
         void advance(float seconds, float human);
         float uniform();
         Stretch stretch;
         HarmonyShifter harmony;
+        VariableDelayShifter variable;
+        ModeBlend mode;
         DelayLine delay;
         LevelMatch levelMatch;
         Buffer rendered{};
@@ -165,6 +204,9 @@ private:
         explicit StereoSpectral(unsigned seed) : stretch(seed) {}
         Stretch stretch;
         std::array<HarmonyShifter, 2> harmony;
+        std::array<VariableDelayShifter, 2> variable;
+        std::array<VocalEnvelope, 2> envelopes;
+        ModeBlend mode;
         std::array<Buffer, 2> input{}, rendered{};
         LevelMatch match;
         float pitchBlend = 0, wakeBlend = 0;
@@ -243,6 +285,8 @@ private:
     std::array<DelayLine, 2> dryDelay, levelDelay, auxiliaryDelay;
 
     Buffer monoInput{}, articulationInput{};
+    VocalEnvelope monoEnvelope;
+    bool monoEnvelopeRunning = false;
     DelayLine articulationDelay;
     std::array<MeterDetector, 2> inputMeters{}, outputMeters{};
     // Bounded RMS normalization is not a limiter: individual peaks can change.

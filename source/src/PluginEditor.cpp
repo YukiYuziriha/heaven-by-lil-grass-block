@@ -403,12 +403,22 @@ void Editor::openRouting() {
 void Editor::showSettingsMenu() {
     const auto latency = owner.getLatencyReadout();
     juce::PopupMenu menu;
+    menu.addSectionHeader("Pitch Engine");
+    const auto mode = owner.getPitchEngineMode();
+    menu.addItem(3, "Spectral", true, mode == PitchEngineMode::spectral);
+    menu.addItem(4, "Low Latency", true, mode == PitchEngineMode::variableDelay);
+    menu.addSeparator();
     menu.addSectionHeader("Settings");
     menu.addItem(1, "Show plugin latency at bottom right", true, latency.showPluginReadout);
     menu.addItem(2, "Show latency on nodes and FX", true, latency.showNodeReadouts);
     juce::Component::SafePointer<Editor> safe(this);
     menu.showMenuAsync(juce::PopupMenu::Options{}.withTargetComponent(&settings), [safe](int id) {
-        if (!safe || (id != 1 && id != 2)) return;
+        if (!safe || id < 1 || id > 4) return;
+        if (id == 3 || id == 4) {
+            safe->owner.setPitchEngineMode(id == 3 ? PitchEngineMode::spectral : PitchEngineMode::variableDelay);
+            leaveKeyboardToHost(*safe);
+            return;
+        }
         auto layout = safe->owner.getRoutingLayout();
         const auto key = id == 1 ? Processor::showPluginLatencyOption : Processor::showNodeLatencyOption;
         layout.setProperty(key, !bool(layout.getProperty(key, true)), nullptr);

@@ -208,6 +208,43 @@ void activationNotification(Edit edit, bool prepared, bool latencyChange) {
     processor->releaseResources();
 }
 
+void pitchEngineStateRecall() {
+    auto source = std::make_unique<Processor>();
+    check(source->getPitchEngineMode() == PitchEngineMode::spectral, "Fresh pitch engine default changed");
+    parameter(*source, "formantOn", 1.f);
+    source->setPitchEngineMode(PitchEngineMode::variableDelay);
+    const auto textState = source->settingsText();
+    juce::MemoryBlock state;
+    source->getStateInformation(state);
+
+    auto processor = std::make_unique<Processor>();
+    processor->prepareToPlay(48000, 137);
+    ActivationListener listener(*processor);
+    processor->setStateInformation(state.getData(), int(state.getSize()));
+    check(processor->getPitchEngineMode() == PitchEngineMode::variableDelay
+        && processor->settings().pitchEngine == PitchEngineMode::variableDelay,
+        "Pitch engine binary state or settings bridge failed");
+    check(processor->routingRestartPending() && listener.requests == 1,
+        "First latency-changing restore did not request activation");
+    processor->setStateInformation(state.getData(), int(state.getSize()));
+    check(listener.requests == 1, "Repeated pending restore requested redundant activation");
+    processor->releaseResources();
+    processor->prepareToPlay(48000, 137);
+    const int latency = processor->getLatencySamples();
+    const int requests = listener.requests;
+    processor->setPitchEngineMode(PitchEngineMode::spectral);
+    check(latency > 0 && processor->getLatencySamples() == latency && listener.requests == requests,
+        "Live pitch engine selection changed latency");
+    check(processor->pasteSettings(textState) && processor->getPitchEngineMode() == PitchEngineMode::variableDelay,
+        "Pitch engine text state recall failed");
+    auto legacy = juce::XmlDocument::parse(textState);
+    check(bool(legacy), "Pitch engine fixture XML invalid");
+    legacy->removeAttribute("pitchEngine");
+    check(processor->pasteSettings(legacy->toString()) && processor->getPitchEngineMode() == PitchEngineMode::spectral,
+        "Legacy state failed to select Spectral engine");
+    processor->releaseResources();
+}
+
 void pocketLatency() {
     auto processor = std::make_unique<Processor>();
     Graph graph{{{1, NodeType::lead}, {100, NodeType::delay}, {101, NodeType::spectralMorph}, {13, NodeType::output}},
@@ -470,6 +507,8 @@ void filterMotionMidiResponse() {
     FilterMotionSettings motion;
     motion.keytrack = motion.track.enabled = motion.envelope.enabled = true;
     motion.envelope.amount = 6.f;
+    motion.envelope.attack = motion.envelope.hold = motion.envelope.decay = 0.f;
+    motion.envelope.sustain = 100.f;
     motion.envelope.release = 20.f;
     processor->setFilterMotion(slot, motion);
     check(std::abs(render()) < .001f, "Enabling Filter Motion without a note moved the cutoff");
@@ -526,6 +565,7 @@ int main() {
         granularSleep();
 #if JUCE_MODULE_AVAILABLE_juce_audio_processors
         hostActivationNotifications();
+        pitchEngineStateRecall();
         pocketLatency();
         multibandRecombinationLatency();
         multibandPhaseActivation();

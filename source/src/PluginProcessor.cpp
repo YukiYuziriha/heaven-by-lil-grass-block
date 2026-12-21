@@ -3,6 +3,7 @@
 #include "ProcessorRoutingState.h"
 #include "Vst3SpatialEqAutomation.h"
 #include <bit>
+#include <map>
 
 namespace vocalstack {
 namespace {
@@ -471,6 +472,7 @@ Settings Processor::settings() const {
 Settings Processor::settingsFromValues(const std::array<float, parameterIds.size()>& raw) const {
     const auto value = [&](size_t i) { return raw[i]; };
     Settings result;
+    result.pitchEngine = getPitchEngineMode();
     result.level = value(0) * 0.01f;
     result.doubles = value(1) * 0.01f;
     result.human = value(2) * 0.01f;
@@ -1291,6 +1293,7 @@ juce::ValueTree Processor::copyState() {
     const std::lock_guard<std::recursive_mutex> lock(controlMutex);
     auto state = parameters.copyState();
     state.setProperty("skin", getSkin(), nullptr);
+    state.setProperty("pitchEngine", int(getPitchEngineMode()), nullptr);
     state.setProperty("alignMix", align.getMix(), nullptr);
 #if JucePlugin_Enable_ARA
     state.setProperty("araMode", araMode.load(), nullptr);
@@ -1584,22 +1587,30 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake, De
     restored.removeChild(graphTree, nullptr);
     restored.removeChild(activeTree, nullptr);
     restored.removeChild(restored.getChildWithName("RoutingLayout"), nullptr);
+    // Index the saved children once. The first matching child wins, exactly
+    // as ValueTree::getChildWithProperty did before this lookup was indexed.
+    std::map<juce::String, juce::ValueTree> savedParameters;
+    for (const auto& child : restored)
+        if (child.hasProperty("id")) savedParameters.emplace(child.getProperty("id").toString(), child);
+    const auto hasSavedParameter = [&](const juce::String& id) {
+        return savedParameters.find(id) != savedParameters.end();
+    };
     bool hasLegacyVoices = false;
     for (size_t i = 11; i < 43; ++i)
-        hasLegacyVoices = hasLegacyVoices || restored.getChildWithProperty("id", parameterIds[i]).isValid();
+        hasLegacyVoices = hasLegacyVoices || hasSavedParameter(parameterIds[i]);
     bool hasPresenceState = false;
     for (size_t slot = 0; slot < 8; ++slot)
-        hasPresenceState = hasPresenceState || restored.getChildWithProperty("id", voicePresentParameterId(slot)).isValid();
+        hasPresenceState = hasPresenceState || hasSavedParameter(voicePresentParameterId(slot));
     const bool legacyVoices = hasLegacyVoices && !hasPresenceState;
     // Missing appended params must not inherit this instance's previous settings.
     bool hasAdvancedState = false;
     for (size_t i = 10; i < 94; ++i)
         if (i < 43 || i >= 46)
-            hasAdvancedState = hasAdvancedState || restored.getChildWithProperty("id", parameterIds[i]).isValid();
+            hasAdvancedState = hasAdvancedState || hasSavedParameter(parameterIds[i]);
     for (size_t i = 0; i < parameterIds.size(); ++i) {
         const auto* id = parameterIds[i];
-        if (!restored.getChildWithProperty("id", id).isValid()) {
-            const auto* parameter = parameters.getParameter(id);
+        if (!hasSavedParameter(id)) {
+            const auto* parameter = rangedParameters[i];
             juce::ValueTree missing("PARAM");
             missing.setProperty("id", id, nullptr);
             float initial = i >= 86 && i < 94 && legacyVoices
@@ -1769,6 +1780,7 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake, De
             initial = parameter->convertFrom0to1(parameter->convertTo0to1(initial));
             missing.setProperty("value", initial, nullptr);
             restored.addChild(missing, -1, nullptr);
+            savedParameters.emplace(id, missing);
         }
     }
     const bool initialized = legacyVoices
@@ -1802,7 +1814,7 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake, De
         if (alignReference.copyVoiceLanes(revision, lanes)) {
             for (size_t slot = 0; slot < lanes.size(); ++slot) {
                 if (lanes[slot].empty() || xml.getChildByAttribute("id", voiceRealModeParameterId(slot))) continue;
-                restored.getChildWithProperty("id", voiceRealModeParameterId(slot)).setProperty("value", 1, nullptr);
+                savedParameters.at(voiceRealModeParameterId(slot)).setProperty("value", 1, nullptr);
                 legacyRecorded |= uint8_t(1u << slot);
             }
         }
@@ -1854,6 +1866,8 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake, De
     parameters.replaceState(restored);
     for (size_t slot = 1; slot < savedMotion.size(); ++slot) writeFilterMotion(slot, savedMotion[slot]);
     advancedInitialized.store(initialized, std::memory_order_relaxed);
+    pitchEngineMode.store(int(restored.getProperty("pitchEngine", 0)) == int(PitchEngineMode::variableDelay)
+        ? PitchEngineMode::variableDelay : PitchEngineMode::spectral, std::memory_order_relaxed);
     // Pre-blend patches (including generated factory graphs) opt into a safe
     // insertion. A new save with the node deliberately removed stays as saved.
     if (migrateSidechainBlend) processorRouting::insertSidechainBlend(active);
@@ -1880,6 +1894,7 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake, De
     routingError = graphError;
     const auto runtimeGraph = processingGraph(active);
     const auto requirements = processingRequirements(runtimeGraph);
+    const bool wasPending = restartPending;
     restartPending = prepared && latencyDiffers(requirements);
     if (!restartPending) {
         if (prepared) {
@@ -1888,7 +1903,7 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake, De
         }
         routingActive = std::move(active);
     }
-    const bool requestActivation = restartPending;
+    const bool requestActivation = restartPending && !wasPending;
     lock.unlock();
     if (requestActivation)
         updateHostDisplay(ChangeDetails{}.withLatencyChanged(true));
@@ -1944,6 +1959,12 @@ bool Processor::pasteSettings(const juce::String& text) {
 void Processor::setSkin(int requested) {
     const int next = std::clamp(requested, 0, 3);
     if (skin.exchange(next, std::memory_order_relaxed) != next)
+        updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
+}
+
+void Processor::setPitchEngineMode(PitchEngineMode mode) {
+    if (mode != PitchEngineMode::variableDelay) mode = PitchEngineMode::spectral;
+    if (pitchEngineMode.exchange(mode, std::memory_order_relaxed) != mode)
         updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
 }
 

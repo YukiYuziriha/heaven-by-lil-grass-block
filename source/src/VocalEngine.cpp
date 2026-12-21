@@ -206,12 +206,20 @@ void VocalEngine::prepare(double sampleRate, int inputChannels, int outputChanne
             voice.stretch.configure(1, window, hop);
             voice.delay.prepare(maxDoubleDelay + 2);
             voice.harmony.prepare(rate, latencySamples);
+            voice.variable.prepare(rate, latencySamples);
         }
-        for (auto* spectral : {&leadSpectral, &sidechainSpectral})
-            for (auto& harmony : spectral->harmony) harmony.prepare(rate, latencySamples);
+        auto prepareShifters = [&](StereoSpectral& spectral) {
+            for (size_t channel = 0; channel < 2; ++channel) {
+                spectral.harmony[channel].prepare(rate, latencySamples);
+                spectral.variable[channel].prepare(rate, latencySamples);
+                spectral.envelopes[channel].prepare(rate);
+            }
+        };
+        for (auto* spectral : {&leadSpectral, &sidechainSpectral}) prepareShifters(*spectral);
+        monoEnvelope.prepare(rate);
         for (auto& voice : recordedVoices) {
             voice.spectral.stretch.configure(2, window, hop);
-            for (auto& harmony : voice.spectral.harmony) harmony.prepare(rate, latencySamples);
+            prepareShifters(voice.spectral);
         }
         articulationDelay.prepare(latencySamples + maxDoubleDelay + 2);
     }
@@ -267,6 +275,8 @@ void VocalEngine::reset(const Settings& requested) {
     leadSpectral.harmonyRunning = leadSpectral.running && settings.leadSettings.pitchSemitones != 0;
     leadSpectral.pitchBlend = leadSpectral.harmonyRunning ? 1.0f : 0.0f;
     leadSpectral.harmonyWarmup = 0;
+    leadSpectral.mode = {};
+    monoEnvelopeRunning = false;
     globalMix = settings.globalMix;
     for (size_t channel = 0; channel < 2; ++channel) {
         if (latencySamples != 0) leadSpectral.harmony[channel].reset();
@@ -285,6 +295,7 @@ void VocalEngine::reset(const Settings& requested) {
         voice.harmonyRunning = voice.running && voice.controls.pitchSemitones != 0;
         voice.harmonyBlend = voice.harmonyRunning ? 1.0f : 0.0f;
         voice.harmonyWarmup = voice.wakeRemaining = 0;
+        voice.mode = {};
         voice.measuredEnergy = 0;
         voice.appliedPitch = voice.appliedDetune = voice.appliedFormant = 0;
         voice.amplitude = voice.presence * dbToGain(voice.controls.gainDb);
@@ -460,45 +471,75 @@ void VocalEngine::renderStereoSpectral(StereoSpectral& state, const Voice& voice
     if (!wanted) {
         state.running = state.harmonyRunning = false;
         state.pitchBlend = 0;
+        state.mode = {};
         return;
     }
     const bool waking = !state.running;
     if (waking) {
-        state.stretch.reset();
-        state.stretch.setFormantBase(static_cast<float>(150.0 / rate));
+        state.mode = {};
         state.match = {};
         state.wakeRemaining = latencySamples;
         state.wakeBlend = 0;
     }
     state.running = true;
-    if (waking || update) {
-        state.stretch.setTransposeSemitones(voice.finePitch);
-        state.stretch.setFormantSemitones(voice.appliedFormant, independentFormant);
+    const bool delayWanted = targets.pitchEngine == PitchEngineMode::variableDelay;
+    state.mode.begin(delayWanted, latencySamples);
+    if (state.mode.startSpectral && (waking || state.mode.amount != 0)) {
+        state.stretch.reset();
+        state.stretch.setFormantBase(static_cast<float>(150.0 / rate));
+        state.harmonyRunning = false;
+        state.pitchBlend = 0;
     }
-    const float* in[] = {state.input[0].data(), state.input[1].data()};
-    float* out[] = {state.rendered[0].data(), state.rendered[1].data()};
-    state.stretch.process(in, count, out, count);
-
-    const bool musical = std::abs(voice.appliedPitch) > spectralEpsilon;
-    if (musical && !state.harmonyRunning) {
-        for (auto& harmony : state.harmony) harmony.reset();
-        state.harmonyRunning = true;
-        state.harmonyWarmup = latencySamples;
-    }
-    if (state.harmonyRunning) {
-        // Reset clears ratios as well as history. Restore controls before processing.
-        for (auto& harmony : state.harmony)
-            harmony.setSemitones(voice.appliedPitch + voice.appliedDetune * 0.01f, voice.appliedFormant);
-        const float target = musical ? 1.0f : 0.0f;
-        for (int i = 0; i < count; ++i) {
-            if (state.harmonyWarmup) --state.harmonyWarmup;
-            else state.pitchBlend = mix(state.pitchBlend, target, parameterStep);
-            if (std::abs(state.pitchBlend - target) < spectralEpsilon) state.pitchBlend = target;
-            for (int channel = 0; channel < channels; ++channel)
-                state.rendered[channel][i] = mix(state.rendered[channel][i],
-                    state.harmony[channel].process(state.input[channel][i]), state.pitchBlend);
+    if (state.mode.usesSpectral()) {
+        if (waking || update || state.mode.startSpectral) {
+            state.stretch.setTransposeSemitones(voice.finePitch);
+            state.stretch.setFormantSemitones(voice.appliedFormant, independentFormant);
         }
-        if (!musical && state.pitchBlend == 0) state.harmonyRunning = false;
+        const float* in[] = {state.input[0].data(), state.input[1].data()};
+        float* out[] = {state.rendered[0].data(), state.rendered[1].data()};
+        state.stretch.process(in, count, out, count);
+
+        const bool musical = std::abs(voice.appliedPitch) > spectralEpsilon;
+        if (musical && !state.harmonyRunning) {
+            for (auto& harmony : state.harmony) harmony.reset();
+            state.harmonyRunning = true;
+            state.harmonyWarmup = latencySamples;
+        }
+        if (state.harmonyRunning) {
+            // Reset clears ratios as well as history. Restore controls before processing.
+            for (auto& harmony : state.harmony)
+                harmony.setSemitones(voice.appliedPitch + voice.appliedDetune * 0.01f, voice.appliedFormant);
+            const float target = musical ? 1.0f : 0.0f;
+            for (int i = 0; i < count; ++i) {
+                if (state.harmonyWarmup) --state.harmonyWarmup;
+                else state.pitchBlend = mix(state.pitchBlend, target, parameterStep);
+                if (std::abs(state.pitchBlend - target) < spectralEpsilon) state.pitchBlend = target;
+                for (int channel = 0; channel < channels; ++channel)
+                    state.rendered[channel][i] = mix(state.rendered[channel][i],
+                        state.harmony[channel].process(state.input[channel][i]), state.pitchBlend);
+            }
+            if (!musical && state.pitchBlend == 0) state.harmonyRunning = false;
+        }
+    }
+    if (state.mode.usesDelay()) {
+        for (int channel = 0; channel < channels; ++channel) {
+            if (state.mode.startDelay) {
+                state.variable[channel].reset();
+                state.envelopes[channel].reset();
+            }
+            if (state.mode.startDelay || update)
+                state.variable[channel].setSemitones(voice.appliedPitch + voice.appliedDetune * .01f,
+                                                    voice.appliedFormant);
+        }
+        for (int i = 0; i < count; ++i) {
+            const float blend = state.mode.advance(parameterStep);
+            for (int channel = 0; channel < channels; ++channel) {
+                const float source = state.input[channel][i];
+                state.envelopes[channel].process(source);
+                const float shifted = state.variable[channel].process(source, state.envelopes[channel]);
+                state.rendered[channel][i] = blend == 1 ? shifted : mix(state.rendered[channel][i], shifted, blend);
+            }
+        }
     }
 }
 
@@ -738,10 +779,21 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
             voice.levelMatch = {};
             voice.harmonyRunning = false;
             voice.harmonyBlend = 0;
+            voice.mode = {};
             voice.wakeRemaining = latencySamples + maxDoubleDelay;
             voice.running = true;
         }
-        if (waking || updateSpectral) {
+        voice.mode.begin(targets.pitchEngine == PitchEngineMode::variableDelay, latencySamples);
+        if (voice.mode.startSpectral && !waking && voice.mode.amount != 0) {
+            voice.stretch.reset();
+            voice.stretch.setFormantBase(static_cast<float>(150.0 / rate));
+            voice.harmonyRunning = false;
+            voice.harmonyBlend = 0;
+        }
+        if (voice.mode.startDelay) voice.variable.reset();
+        if (voice.mode.usesDelay() && (waking || updateSpectral || voice.mode.startDelay))
+            voice.variable.setSemitones(voice.appliedPitch + voice.appliedDetune * .01f, voice.appliedFormant);
+        if (voice.mode.usesSpectral() && (waking || updateSpectral || voice.mode.startSpectral)) {
             voice.stretch.setTransposeSemitones(voice.finePitch);
             voice.stretch.setFormantSemitones(voice.appliedFormant, true);
         }
@@ -813,7 +865,7 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
     prepareRecordedSpan(offset, count, updateSpectral);
     const float* voiceIn[] = {monoInput.data()};
     for (auto& voice : voices) {
-        if (!voice.running) continue;
+        if (!voice.running || !voice.mode.usesSpectral()) continue;
         float* voiceOut[] = {voice.rendered.data()};
         voice.stretch.process(voiceIn, count, voiceOut, count);
         const bool musical = std::abs(voice.controls.pitchSemitones) > 0.00001f;
@@ -836,6 +888,23 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
             if (!musical && voice.harmonyBlend == 0) voice.harmonyRunning = false;
         }
     }
+
+    const bool delayVoices = std::any_of(voices.begin(), voices.end(), [](const auto& voice) {
+        return voice.running && voice.mode.usesDelay();
+    });
+    if (delayVoices) {
+        if (!monoEnvelopeRunning) monoEnvelope.reset();
+        for (int i = 0; i < count; ++i) {
+            monoEnvelope.process(monoInput[i]);
+            for (auto& voice : voices) {
+                if (!voice.running || !voice.mode.usesDelay()) continue;
+                const float blend = voice.mode.advance(parameterStep);
+                const float shifted = voice.variable.process(monoInput[i], monoEnvelope);
+                voice.rendered[i] = blend == 1 ? shifted : mix(voice.rendered[i], shifted, blend);
+            }
+        }
+    }
+    monoEnvelopeRunning = delayVoices;
 
     RoutingControls routingControls;
     routingControls.choraleOn = targets.choraleOn;
@@ -907,7 +976,7 @@ void VocalEngine::processChunk(const float* const* input, float* const* output, 
             + sources.lead.right * sources.lead.right);
         leadMotion.measuredEnergy = mix(leadMotion.measuredEnergy, leadPower, activityStep);
         leadState = {true, lt.enabled, lv.pan,
-            formantBlend > 0 && leadSpectral.pitchBlend > 0 ? leadMotion.appliedPitch : 0,
+            formantBlend > 0 && (leadSpectral.pitchBlend > 0 || leadSpectral.mode.amount > 0) ? leadMotion.appliedPitch : 0,
             formantBlend > 0 ? leadMotion.appliedDetune : 0,
             leadMotion.delaySamples * static_cast<float>(1000.0 / rate),
             formantBlend > 0 ? leadMotion.appliedFormant : 0, lv.gainDb,

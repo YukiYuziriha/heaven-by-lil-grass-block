@@ -190,9 +190,65 @@ void allSlotsAndEffects() {
     for (int i = 0; i < 511; ++i) check(left[i] == 0 && right[i] == 0, "reset left a tail on silence");
     check(allocations == 0 && destructions == 0, "eight-voice automation allocated/destroyed on audio");
 }
+void variableDelayBackend() {
+    // Neutral DSP is a true fixed delay, including the first sample after reset.
+    VocalEnvelope envelope;
+    VariableDelayShifter shifter;
+    envelope.prepare(48000);
+    shifter.prepare(48000, 1344);
+    shifter.setSemitones(0, 0);
+    for (int i = 0; i < 4096; ++i) {
+        const float sample = i == 0 ? 1.f : 0.f;
+        envelope.process(sample);
+        check(shifter.process(sample, envelope) == (i == 1344 ? 1.f : 0.f), "variable-delay aligned neutral tap");
+    }
+    for (int rate : {44100, 48000, 88200, 96000, 192000}) {
+        auto s = solo(7);
+        s.pitchEngine = PitchEngineMode::variableDelay;
+        s.voiceSettings[7].pitchSemitones = 12;
+        s.voiceSettings[7].formantSemitones = 12;
+        VocalEngine engine;
+        engine.prepare(rate, 2, 1, s);
+        check(bool(engine.requestGraph(voiceGraph(7))), "variable-delay slot eight graph");
+        auto result = render(engine, s, rate, 2, 1, 2, true);
+        const double target = amplitude(result, rate, 440);
+        std::cout << "Variable-delay +12 st at " << rate << " Hz: " << target << '\n';
+        check(target > 0.001 && target > amplitude(result, rate, 220), "variable-delay upward interval");
+        s.formantOn = false;
+        s.voiceSettings[7].formantSemitones = -24;
+        s.voiceSettings[7].pitchSemitones = -24;
+        render(engine, s, rate, 2, 1, 1, true);
+        near(engine.voiceSnapshots()[7].formantSemitones, -24, "variable-delay independent formant");
+        s.pitchEngine = PitchEngineMode::spectral;
+        render(engine, s, rate, 2, 1, 1, true);
+        s.pitchEngine = PitchEngineMode::variableDelay;
+        render(engine, s, rate, 2, 1, 1, true);
+        check(engine.voiceSnapshots()[7].activity > 0, "live backend switch silent");
+        engine.reset(s);
+        float silence[511]{}, left[511]{}, right[511]{};
+        const float* in[] = {silence, silence}; float* out[] = {left, right};
+        audio = true; engine.process(in, out, 511, s); audio = false;
+        for (float value : left) check(value == 0, "variable-delay reset left a tail");
+    }
+    for (auto mode : {PitchEngineMode::spectral, PitchEngineMode::variableDelay}) {
+        auto s = solo(); s.pitchEngine = mode;
+        for (int i = 0; i < 8; ++i)
+            s.voiceSettings[i] = {true, -12, 0, 0, 0, i % 2 ? 3.f : -3.f, 0, 1,
+                float(i - 4) * 3, true};
+        VocalEngine engine; engine.prepare(48000, 2, 2, s);
+        render(engine, s, 48000, 2, 2, 1, true);
+        const auto start = std::chrono::steady_clock::now();
+        render(engine, s, 48000, 2, 2, 2, true);
+        std::cout << (mode == PitchEngineMode::spectral ? "Spectral" : "Variable Delay")
+                  << " eight-voice 2 s wall time: "
+                  << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() << " s\n";
+        for (const auto& voice : engine.voiceSnapshots()) check(voice.activity > 0, "benchmark voice inactive");
+    }
+    check(allocations == 0 && destructions == 0, "variable-delay processing allocated or destroyed storage");
+}
 int main() {
     try {
-        pitchAndDefaults(); formantExtremes(); removalReactivationAndBypass(); allSlotsAndEffects();
+        pitchAndDefaults(); formantExtremes(); removalReactivationAndBypass(); allSlotsAndEffects(); variableDelayBackend();
         std::cout << "Voice backend: pitch spectrum, stacked formant requests, rates, irregular blocks, snapshots, slot lifecycle, bypass and RT ownership passed\n";
     } catch (const std::exception& e) { audio = false; std::cerr << e.what() << '\n'; return 1; }
 }

@@ -8,6 +8,10 @@ HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn
 
 [Download the latest release](https://github.com/YukiYuziriha/heaven-by-lil-grass-block/releases/latest) · [Included FX](#included-fx) · [Routing](#routing-in-neon) · [Install](#download--install) · [First patch](#first-patch)
 
+## Pitch engine
+
+In **Settings → Pitch Engine**, select **Spectral** for the original spectral shifting or **Low Latency** for the more CPU-efficient variable-delay engine. The mode applies to pitch processing on the Lead, generated voices, independently shaped Sidechain and recorded voices. Both modes use the same host-reported vocal latency to keep parallel paths and bypass aligned when switching live. The selection is saved per instance, and older sessions open in Spectral.
+
 ## Align and separate vocal outputs
 
 Drop recordings onto up to eight voice lanes, choose a **REF** lane and align the other takes to it. Compare **Original / Aligned**, then drag a WAV back to your DAW or route voices to separate outputs.
