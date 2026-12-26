@@ -357,6 +357,78 @@ struct UtilityPanelTests {
             }
         }
     }
+    static void combControls() {
+        using P = UtilityParameter;
+        Gestures gestures;
+        auto owner = std::make_unique<Processor>();
+        UtilityEffectPanel panel(*owner, 1, UtilityKind::synthFilter);
+        panel.setSize(500, 380);
+        auto& visual = panel.visual;
+        const auto row = [&](P field) -> UtilityEffectPanel::Row& {
+            const auto found = std::find_if(panel.rows.begin(), panel.rows.end(),
+                [field](const auto& candidate) { return candidate->field == size_t(field); });
+            require(found != panel.rows.end(), "Synth Filter control missing");
+            return **found;
+        };
+        const auto parameter = [&](P field) -> juce::RangedAudioParameter& {
+            return *owner->parameters.getParameter(utilityParameterId(1, size_t(field)));
+        };
+        const auto set = [&](P field, float value) {
+            auto& target = parameter(field);
+            target.setValueNotifyingHost(target.convertTo0to1(value));
+        };
+        const auto value = [&](P field) {
+            auto& target = parameter(field);
+            return target.convertFrom0to1(target.getValue());
+        };
+        set(P::synthMode, float(UtilityEffectPanel::Visual::combMode));
+        panel.timerCallback();
+        require(row(P::synthFeedback).label.getText() == "Feedback" && row(P::synthFeedback).isEnabled(),
+                "Comb feedback is not presented as the active signed control");
+        require(!row(P::synthResonance).isEnabled() && !row(P::synthDrive).isEnabled(),
+                "Inactive Synth controls remain enabled in Comb");
+        const auto beforeAutomation = visual.curveRequest();
+        set(P::synthResonance, 31);
+        set(P::synthDrive, 5);
+        panel.timerCallback();
+        require(visual.curveRequest() == beforeAutomation, "Inactive Comb controls invalidated the response curve");
+
+        const auto plot = visual.plotBounds();
+        const auto centre = plot.getCentre();
+        const auto eventAt = [&](float y) {
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent{juce::Desktop::getInstance().getMainMouseSource(), centre.withY(y),
+                juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), 1, 0, 0, 0, 0,
+                &visual, &visual, now, centre, now, 1, false};
+        };
+        parameter(P::synthCutoff).addListener(&gestures);
+        parameter(P::synthFeedback).addListener(&gestures);
+        visual.mouseDown(eventAt(centre.y));
+        require(std::abs(value(P::synthFeedback)) < .001f, "Comb graph centre does not set zero feedback");
+        visual.mouseDrag(eventAt(plot.getBottom() + 1));
+        require(value(P::synthFeedback) == -95, "Comb graph bottom does not set negative feedback");
+        wait([&] { panel.timerCallback(); return panel.responseReady(); });
+        const auto negativeCurve = visual.synthCurve.bins;
+        visual.mouseDrag(eventAt(plot.getY() - 1));
+        require(value(P::synthFeedback) == 95, "Comb graph top does not set positive feedback");
+        wait([&] { panel.timerCallback(); return panel.responseReady(); });
+        require(!std::equal(negativeCurve.begin(), negativeCurve.end(), visual.synthCurve.bins.begin(),
+                    [](const auto& a, const auto& b) { return std::abs(a.magnitude - b.magnitude) < 1.e-6; }),
+                "Changing the sign of Comb feedback did not change the rendered response");
+
+        set(P::synthMode, 0);
+        visual.mouseDrag(eventAt(centre.y));
+        visual.mouseUp(eventAt(centre.y));
+        parameter(P::synthCutoff).removeListener(&gestures);
+        parameter(P::synthFeedback).removeListener(&gestures);
+        require(!visual.dragging && !panel.editing && gestures.starts == 2 && gestures.ends == 2,
+                "Automating the Synth model during a graph drag left an open gesture");
+        require(value(P::synthFeedback) == 95 && std::abs(value(P::synthResonance) - 31) < .001f
+                    && std::abs(value(P::synthDrive) - 5) < .001f,
+                "Changing the Synth model during a graph drag overwrote a saved setting");
+        require(row(P::synthResonance).isEnabled() && row(P::synthDrive).isEnabled(),
+                "Leaving Comb did not restore the other Synth controls");
+    }
     static void profile() {
         using Clock = std::chrono::steady_clock;
         auto owner = std::make_unique<Processor>();
@@ -392,6 +464,6 @@ struct UtilityPanelTests {
             measure(name.c_str(), 5, [&](int) { const auto curve = UtilityEffect::synthResponseCurve(48000, settings, 32768); require(curve.size() == 16385, "Invalid profile curve"); });
         }
     }
-    static void run() { scheduling(); layouts(); autoLevelMixLayout(); controls(); profile(); }
+    static void run() { scheduling(); layouts(); autoLevelMixLayout(); controls(); combControls(); profile(); }
 };
 } // namespace vocalstack

@@ -199,6 +199,7 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
     };
     class Visual final : public toneui::FxMonitorView, public juce::SettableTooltipClient {
         friend struct UtilityPanelTests;
+        friend class UtilityEffectPanel;
         struct Target {
             juce::RangedAudioParameter* parameter = nullptr;
             size_t index = 0;
@@ -230,20 +231,20 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
                 ? "Input and final post-Mix output are measured stereo RMS in dBFS. Correction is the signed controller gain before Mix and Output Trim. The 4-second graph shows measured output/input RMS change including Mix and trim; gaps have no valid ratio. The graph clips at +/-24 dB, not in audio."
                 : panel.kind == UtilityKind::gain
                 ? "Measured stereo input and final output RMS. Utility Gain spans exact mute to +24 dB; global Output range is unchanged."
-                : "Filter: drag horizontally for cutoff, vertically for resonance. The coloured curve is the untracked response; the bright solid curve and diamond show the live Filter Motion response and cutoff. Neither shows per-sample DSP smoothing. PRE/POST FFT is stereo power, Hann-normalized peak dBFS; it is not the response curve. Synth curves are cached, finite-impulse small-signal estimates, not exact nonlinear transfer functions. Comb delay is frozen.");
+                : "Filter: drag horizontally for cutoff and vertically for resonance. In Synth Filter Comb, vertical drag controls signed feedback from -95% to +95%; Resonance and Drive are inactive. The coloured curve is the untracked response; the bright solid curve and diamond show the live Filter Motion response and cutoff. Neither shows per-sample DSP smoothing. PRE/POST FFT is stereo power, Hann-normalized peak dBFS; it is not the response curve. Synth curves are cached, finite-impulse small-signal estimates, not exact nonlinear transfer functions. Comb delay is frozen.");
         }
         ~Visual() override {
             if (curveScheduler) {
                 curveScheduler->cancel(curveTicket);
                 curveScheduler->cancel(motionTicket);
             }
-            finishDrag();
         }
         bool responseReady() const {
             return panel.kind != UtilityKind::synthFilter
                 || (!synthCurve.bins.empty() && synthCurve.request == curveRequest());
         }
         float effectiveMixForDisplay() const noexcept { return ready ? mix : 100.f; }
+        bool isComb() const { return synthMode() == combMode; }
         void refresh() {
             const auto next = monitorOwner.getModulationSnapshot();
             if (next.consistent) {
@@ -275,6 +276,7 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
                     }
                 }
             }
+            if (dragging && modeChangedDuringDrag()) finishDrag();
             repaint();
         }
         void paint(juce::Graphics& g) override {
@@ -368,12 +370,18 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
                 }
                 const float cutoff = settings.values[panel.cutoffField()];
                 const float x = plot.getX() + plot.getWidth() * float(std::log(cutoff / 20) / std::log(1000.0));
-                const float y = plot.getBottom() - settings.values[panel.resonanceField()] * .01f * plot.getHeight();
+                const auto field = verticalField();
+                const auto& range = utilityParameters[field];
+                const float position = (settings.values[field] - range.min) / (range.max - range.min);
+                const float y = plot.getBottom() - position * plot.getHeight();
                 g.setColour(c.accent); g.drawRect(x - 4, y - 4, 8.f, 8.f, 1.5f);
             }
             g.setColour(c.muted);
             g.drawText("L: response dB | R: FFT dBFS | Mix " + juce::String(mix, 0) + "%", 7, getHeight() - 30, getWidth() - 14, 13, juce::Justification::centredLeft);
-            g.drawText(hasLiveFrame() ? (isStreamStalled() ? "PRE / POST FFT (stalled / fading)" : "PRE dim / POST teal FFT | drag cutoff / resonance") : "No live FFT | drag cutoff / resonance", 7, getHeight() - 16, getWidth() - 14, 13, juce::Justification::centredLeft);
+            const auto dragHint = isComb() ? " | drag cutoff / feedback" : " | drag cutoff / resonance";
+            g.drawText(hasLiveFrame() && isStreamStalled() ? "PRE / POST FFT (stalled / fading)"
+                : juce::String(hasLiveFrame() ? "PRE dim / POST teal FFT" : "No live FFT") + dragHint,
+                7, getHeight() - 16, getWidth() - 14, 13, juce::Justification::centredLeft);
         }
         void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
             forwardPassiveWheel(*this, e, wheel);
@@ -381,26 +389,44 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
         void mouseDown(const juce::MouseEvent& e) override {
             if (!panel.isFilter() || !plotBounds().contains(e.position) || !e.mods.isLeftButtonDown()
                 || e.mods.isPopupMenu() || monitorOwner.modulationAssignmentId() != 0) return;
-            cutoff = monitorOwner.parameters.getParameter(utilityParameterId(monitorSlot, panel.cutoffField()));
-            resonance = monitorOwner.parameters.getParameter(utilityParameterId(monitorSlot, panel.resonanceField()));
-            if (!cutoff || !resonance) { cutoff = resonance = nullptr; return; }
-            panel.begin(utilityParameterId(monitorSlot, panel.cutoffField()));
-            if (panel.onBeginEdit) panel.onBeginEdit(utilityParameterId(monitorSlot, panel.resonanceField()));
-            cutoff->beginChangeGesture(); resonance->beginChangeGesture(); dragging = true;
+            if (panel.kind == UtilityKind::synthFilter) refresh();
+            const auto cutoffId = utilityParameterId(monitorSlot, panel.cutoffField());
+            const auto verticalId = utilityParameterId(monitorSlot, verticalField());
+            cutoff = monitorOwner.parameters.getParameter(cutoffId);
+            vertical = monitorOwner.parameters.getParameter(verticalId);
+            if (!cutoff || !vertical) { cutoff = vertical = nullptr; return; }
+            dragMode = synthMode();
+            dragHostMode = hostSynthMode();
+            panel.begin(cutoffId);
+            if (panel.onBeginEdit) panel.onBeginEdit(verticalId);
+            cutoff->beginChangeGesture(); vertical->beginChangeGesture(); dragging = true;
             mouseDrag(e);
         }
         void mouseDrag(const juce::MouseEvent& e) override {
             if (!dragging) return;
-            if (monitorOwner.modulationAssignmentId() != 0) { finishDrag(); return; }
+            if (monitorOwner.modulationAssignmentId() != 0 || modeChangedDuringDrag()) { finishDrag(); return; }
             const auto b = plotBounds();
             const double x = juce::jlimit(0., 1., double((e.position.x - b.getX()) / b.getWidth()));
-            const float r = 100 * juce::jlimit(0.f, 1.f, (b.getBottom() - e.position.y) / b.getHeight());
+            const float y = juce::jlimit(0.f, 1.f, (b.getBottom() - e.position.y) / b.getHeight());
+            const auto& range = utilityParameters[verticalField()];
             cutoff->setValueNotifyingHost(cutoff->convertTo0to1(float(20 * std::pow(1000., x))));
-            resonance->setValueNotifyingHost(resonance->convertTo0to1(r));
+            vertical->setValueNotifyingHost(vertical->convertTo0to1(range.min + y * (range.max - range.min)));
             panel.changed();
         }
         void mouseUp(const juce::MouseEvent&) override { finishDrag(); }
     private:
+        static constexpr int combMode = 5; // Vital model index
+        int synthMode() const {
+            return panel.kind == UtilityKind::synthFilter ? int(settings[UtilityParameter::synthMode]) : -1;
+        }
+        int hostSynthMode() const {
+            const auto* mode = targets[size_t(UtilityParameter::synthMode)].parameter;
+            return mode ? int(mode->convertFrom0to1(mode->getValue())) : -1;
+        }
+        bool modeChangedDuringDrag() const { return dragMode != synthMode() || dragHostMode != hostSynthMode(); }
+        size_t verticalField() const {
+            return isComb() ? size_t(UtilityParameter::synthFeedback) : panel.resonanceField();
+        }
         struct CurveRequest {
             UtilitySettings targets;
             double rate = 48000;
@@ -545,11 +571,13 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
             CurveRequest request;
             request.rate = responseSampleRate();
             // Only curve inputs invalidate the cache: Mix, bypass and other utilities do not.
-            for (auto id : {UtilityParameter::synthMode, UtilityParameter::synthCutoff,
-                            UtilityParameter::synthResonance, UtilityParameter::synthDrive,
-                            UtilityParameter::synthFeedback})
-                request.targets[id] = settings[id];
-            request.targets[UtilityParameter::synthMode] = std::floor(request.targets[UtilityParameter::synthMode]);
+            request.targets[UtilityParameter::synthMode] = float(synthMode());
+            request.targets[UtilityParameter::synthCutoff] = settings[UtilityParameter::synthCutoff];
+            request.targets[UtilityParameter::synthFeedback] = settings[UtilityParameter::synthFeedback];
+            if (!isComb()) {
+                request.targets[UtilityParameter::synthResonance] = settings[UtilityParameter::synthResonance];
+                request.targets[UtilityParameter::synthDrive] = settings[UtilityParameter::synthDrive];
+            }
             return request;
         }
         void updateSynthCurve() {
@@ -623,8 +651,8 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
         }
         void finishDrag() {
             if (!dragging) return;
-            cutoff->endChangeGesture(); resonance->endChangeGesture(); dragging = false;
-            cutoff = resonance = nullptr; panel.end();
+            cutoff->endChangeGesture(); vertical->endChangeGesture(); dragging = false;
+            cutoff = vertical = nullptr; panel.end();
         }
         void paintGateHistory(juce::Graphics& g, juce::Rectangle<int> bounds, const ThemePalette& c) {
             const auto* history = utility_visual_detail::history(frame);
@@ -838,8 +866,9 @@ class UtilityEffectPanel final : public juce::Component, private juce::Timer {
         float motionOffset = 0;
         bool enabled = true, ready = false, dragging = false;
         float mix = 100;
+        int dragMode = -1, dragHostMode = -1;
         juce::RangedAudioParameter* cutoff = nullptr;
-        juce::RangedAudioParameter* resonance = nullptr;
+        juce::RangedAudioParameter* vertical = nullptr;
     };
 public:
     UtilityEffectPanel(Processor& processor, size_t fxSlot, UtilityKind effectKind)
@@ -895,7 +924,11 @@ public:
         viewport.setViewedComponent(&content, false); viewport.setScrollBarsShown(true, false); addAndMakeVisible(viewport);
         detail::passiveControl(*this); setNeon(false); timerCallback(); startTimerHz(60);
     }
-    ~UtilityEffectPanel() override { stopTimer(); viewport.setViewedComponent(nullptr, false); }
+    ~UtilityEffectPanel() override {
+        stopTimer();
+        visual.finishDrag();
+        viewport.setViewedComponent(nullptr, false);
+    }
     bool responseReady() const { return visual.responseReady(); }
     // Coordinator supplies an appended host parameter; no unpersisted UI latch.
     bool bindMonoAuditionParameter(const juce::String& parameterId) {
@@ -1127,6 +1160,25 @@ private:
         }
         if (layoutChanged) resized();
     }
+    void updateSynthRows() {
+        if (kind != UtilityKind::synthFilter || editing) return;
+        const bool comb = visual.isComb();
+        using P = UtilityParameter;
+        for (const auto& row : rows) {
+            if (row->field == size_t(P::synthResonance) || row->field == size_t(P::synthDrive)) {
+                row->setEnabled(!comb);
+                row->setAlpha(comb ? .45f : 1.f);
+            } else if (row->field == size_t(P::synthFeedback)) {
+                const juce::String name = comb ? "Feedback" : utilityParameters[row->field].label;
+                if (row->label.getText() != name) {
+                    row->label.setText(name, juce::dontSendNotification);
+                    row->slider.setName(name);
+                    row->slider.setTooltip(comb ? "Signed Comb feedback, from -95% to +95%. The graph handle follows this control vertically." : "");
+                    row->resized();
+                }
+            }
+        }
+    }
     bool isFilter() const { return kind == UtilityKind::xpFilter || kind == UtilityKind::synthFilter; }
     size_t cutoffField() const { return size_t(kind == UtilityKind::xpFilter ? UtilityParameter::xpCutoff : UtilityParameter::synthCutoff); }
     size_t resonanceField() const { return size_t(kind == UtilityKind::xpFilter ? UtilityParameter::xpResonance : UtilityParameter::synthResonance); }
@@ -1141,12 +1193,14 @@ private:
         if (!editing) return;
         editing = false; if (onEndEdit) onEndEdit(); visual.refresh();
         updateAutoLevelRows();
+        updateSynthRows();
     }
     void changed() {
         // SliderAttachment has delivered the host value before this callback.
         // Use one coherent target snapshot, just as graph drags do, without waiting
         // for the automation timer or replacing modulation with an unmodulated preview.
         visual.refresh();
+        updateSynthRows();
         if (onValueChanged) onValueChanged();
     }
     void editValue(const juce::String& id, float value) {
@@ -1159,6 +1213,7 @@ private:
         for (auto& row : rows) row->refresh();
         visual.refresh();
         updateAutoLevelRows();
+        updateSynthRows();
     }
     Processor& owner;
     size_t slot;

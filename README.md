@@ -42,6 +42,8 @@ Tune adds **10 ms of processing delay** per serial stage at standard sample rate
 | Space & time | Delay, Reverb, Convolution, [Granular](#granular), Vocal Glitch |
 | Spectral & multiband | Spectral Morph, [Multiband](#multiband) |
 
+In **Synth Filter → Comb**, drag the graph horizontally to set the fundamental and vertically to set signed **Feedback** from −95% to +95%. Resonance and Drive are inactive in Comb.
+
 ### Harmonics
 
 **Add controlled second- through fifth-order harmonics to the part of a sound that needs more color.** Add Harmonics from **+ FX** or place it on an individual branch in Routing. H1 Dry controls the original audio inside the effect, while H2–H5 set the added harmonic levels. Use the individual Solo switches to hear selected harmonic orders in isolation. Dynamics and Drive shape level-dependent harmonic generation, Spread distributes harmonic orders in stereo, and Strength adjusts their combined level up to 200%.
