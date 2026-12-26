@@ -1,13 +1,13 @@
 {
-  "base_commit_not_producing_revision": "7d1b561d7135f80de3cd9daef87d97a393945434",
+  "base_commit_not_producing_revision": "21d7d5d250cb998b576270827e0d15798826f162",
   "build_directory": "source/build-release",
   "build_exit_code": 0,
   "build_log": "source/build-release/final-build.log",
-  "build_log_sha256": "93fdcb14eb958e31b9c61d25bb1f9dea821224852ba9abb8f079f666616477ca",
-  "observed_utc": "2026-12-21T11:27:29.590140+00:00",
+  "build_log_sha256": "578031b1ed4c977e3cb579ac93af6d4ec9159fbde4f1ef3a57a6bf9e282cf2e5",
+  "observed_utc": "2026-12-26T22:34:40.588393+00:00",
   "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "7fe17c3c44c72dffc6a38f85ff5a3b8bcce8f949ffb312f5607b585682402674",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "8154e80c26b581acad6321dbf11ac22a1102e8b417b075fe63030e5fdb9026d9"
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "8889ee37a8b8106859712549b21702c0ba08c392c8133d6db7d6eadda6d4e0d1",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "fc6f95bf3377e5ad615a65cbec9d3f0ee8d9916639d19fcd337995157b478c4b"
   },
   "source_inputs_sha256": {
     "ThirdParty/ARA-SDK-LICENSE.txt": "1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6",
@@ -54,7 +54,7 @@
     "ThirdParty/Vital/src/synthesis/framework/utils.h": "03ab20657db95414fe8f4710413921cd0af6bf9cc06dc081d9ec054c4c5ebd74",
     "ThirdParty/Vital/src/synthesis/lookups/lookup_table.h": "f9a517b8a4443722f3b48557ac2178a204cec1f4f910525e7e313d956e882de4",
     "ThirdParty/Vital/src/synthesis/lookups/memory.h": "a74ac243b4b1a6c2b114c203ef247eb018b9bef61eec7d30d28eaf4343935b97",
-    "source/CMakeLists.txt": "f83ac11ae7f553b64924e5a54dd5cd5adb42989114cc83f14818196215eeb3df",
+    "source/CMakeLists.txt": "f4443fb139f922a49cce3cc9138456f07bd8406f724c76b2fbbfb1c6db46d261",
     "source/assets/OxaniumMedium.ttf": "d0676de4894cd22591b4bb538dae5b8e06c44e0fb943300a7cff3945fe643689",
     "source/assets/OxaniumSemiBold.ttf": "e2d77ec4ee67b0152166adf5d6393360550a012c2066e0d4589053e14a733cdc",
     "source/assets/PixelifySans.ttf": "9ba86cd010a4de309d263ceff8e8044092c9db7efda869620cb9ff1c4389e8a5",
@@ -145,7 +145,7 @@
     "source/src/Tune.h": "39250d5a7928f9b2f46dcad273c830de78a7ac38438525ae1694c994920c7ccc",
     "source/src/TuneDisplay.h": "d76954c8e9b9ecc1d6dc2345547ad1bcad1769d823c125bfe0507ccf573b277f",
     "source/src/TuneEffect.h": "c0636f69e9b3136e1bbb4244307c622668fd1d8bc0b4495d657e351db41473b8",
-    "source/src/UtilityEffectPanel.h": "f2a138d77e97e0bd36bba9619f2745928a14aa4902fa1a1a7e1ce8f5c8b2cfdc",
+    "source/src/UtilityEffectPanel.h": "73eb8a856d3deec858351693dea177d44660fad2fdf14ff67a6553dd54dec375",
     "source/src/UtilityFilters.h": "ad3c5abc71d39789c6b49f014f9de23a738843d5e6c672424dac777081b790f9",
     "source/src/UtilityTelemetry.h": "4921e2baf1df831186bc97124fe029a25e16bbe240912bb3773f556cd9f70108",
     "source/src/VariableDelayShifter.h": "abecfa2b783bb96a9fa3ddfbbebc606e32f62494b398365f4b6511d12aa8b6ba",
@@ -163,5 +163,5 @@
     "source/src/WetPinConnections.h": "3bec2e7ba70a73d3ac3da1d5b32e72c7bc2229f0956a05b38042e5c6b035cfe4"
   },
   "source_mode": "uncommitted-working-tree",
-  "version": "1.24.0"
+  "version": "1.24.1"
 }
