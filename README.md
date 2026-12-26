@@ -10,7 +10,7 @@ HEAVEN is an open-source audio effect for **Windows x64 · CLAP and VST3**. Turn
 
 ## Pitch engine
 
-In **Settings → Pitch Engine**, select **Spectral** for the original spectral shifting or **Low Latency** for the more CPU-efficient variable-delay engine. The mode applies to pitch processing on the Lead, generated voices, independently shaped Sidechain and recorded voices. Both modes use the same host-reported vocal latency to keep parallel paths and bypass aligned when switching live. The selection is saved per instance, and older sessions open in Spectral.
+Open **Settings → Pitch Engine** and choose **Spectral** for the original pitch shifter or **Low Latency** for variable-delay shifting with lower CPU load. Both modes report the same latency to the host, so parallel paths and bypass stay aligned when you switch. The setting applies to the Lead, generated voices, processed Sidechain and recorded voices. It’s saved per instance, with Spectral as the default for new and older sessions.
 
 ## Align and separate vocal outputs
 
@@ -20,7 +20,7 @@ Drop recordings onto up to eight voice lanes, choose a **REF** lane and align th
 
 [Align workflow and shortcuts](docs/Getting-Started.md#align-recorded-voices)
 
-The ARA-capable VST3 build exposes the same Align workspace in a compatible host. Assigned host regions appear automatically across the shared ARA document. Select REF and use the existing Align tools, with Manual mode available separately. [ARA workflow and supported scope](docs/ARA-Align.md)
+**ARA (VST3).** Insert HEAVEN as an ARA effect in a compatible host and open **Align**. Assigned clips from the same ARA document appear automatically. Set **REF** on the guide lane, then align a dub lane or selected clip. Switch to **Manual** to work with a separate arrangement of imported or captured takes. [ARA workflow and supported scope](docs/ARA-Align.md)
 
 ## Included FX
 
@@ -46,11 +46,11 @@ In **Synth Filter → Comb**, drag the graph horizontally to set the fundamental
 
 ### Harmonics
 
-**Add controlled second- through fifth-order harmonics to the part of a sound that needs more color.** Add Harmonics from **+ FX** or place it on an individual branch in Routing. H1 Dry controls the original audio inside the effect, while H2–H5 set the added harmonic levels. Use the individual Solo switches to hear selected harmonic orders in isolation. Dynamics and Drive shape level-dependent harmonic generation, Spread distributes harmonic orders in stereo, and Strength adjusts their combined level up to 200%.
+**Add second- through fifth-order harmonics where a sound needs more color.** Add Harmonics from **+ FX** or place it on a branch in Routing. Set the original level with **H1 Dry** and blend in **H2–H5**. Solo individual orders as you shape them with **Dynamics**, **Drive**, **Spread** and **Strength**. Use **Mix** to blend the effect with the original signal.
 
-Four parallel input filters select what generates harmonics. Band 1 starts enabled and uses low-pass when its lower edge reaches 20 Hz or Pitch Track is enabled. It passes the full range when both edges reach the frequency limits. Bands 2–4 are band-pass filters and start off. Each has Frequency, Bandwidth and Gain. The frequency graph edits source nodes directly and displays estimated added H2-H5 power in colored strips above the neutral input silhouette. Use the numbered switches to enable sources, drag their nodes to set frequency and gain, and drag the selected source edges or use Alt-wheel for bandwidth. Enable **Track fundamental** and drag the two vertical search boundaries to constrain pitch detection between 50 and 1200 Hz. The manual frequency remains the fallback when the search yields no qualified pitch. Mix crossfades between the latency-aligned original signal and the effect output. Five vertical harmonic level faders sit alongside four horizontal shaping sliders. Compact windows offer Levels and Shaping pages while keeping the graph visible.
+Drag the graph’s four source bands to choose which frequencies generate harmonics. The colored strips estimate the power added by H2–H5. Enable **Track fundamental** to let Band 1 follow the detected pitch, and drag the search boundaries to focus on its range.
 
-Harmonics adds five samples of routing latency in its default mode. Enable **Match** for phase-aligned processing with **40 ms** of total latency per serial stage. HEAVEN requests a latency update when switching modes and the host applies it. [Harmonics control guide](docs/Getting-Started.md#harmonics).
+Harmonics adds **five samples** of routing latency by default. Enable **Match** for phase-aligned processing with **40 ms** per serial stage. Changing Match can request a host latency update. [Harmonics control guide](docs/Getting-Started.md#harmonics).
 
 ### Multiband
 
