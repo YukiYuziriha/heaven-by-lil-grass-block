@@ -118,7 +118,8 @@ private:
         void paintButton(juce::Graphics&, bool hover, bool down) override;
     };
     SettingsButton settings;
-    juce::TextButton theme, reset, copy, paste, stackTab, routingTab, fxOnlyTab, alignTab;
+    juce::ComboBox theme;
+    juce::TextButton reset, copy, paste, stackTab, routingTab, fxOnlyTab, alignTab;
     // PROTOTYPE: HEAVEN_ALIGN_PROTO = A|B|C|D selects the Align placement (empty = off).
     juce::String alignProto;
     std::unique_ptr<AlignPanel> alignPanel;

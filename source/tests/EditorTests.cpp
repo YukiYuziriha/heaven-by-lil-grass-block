@@ -635,6 +635,42 @@ void saveSnapshot(juce::Component& editor, const juce::String& filename) {
     std::cout << "Snapshot: " << destination.getFullPathName().toStdString() << '\n';
 }
 
+void skinDropdownAndRecall() {
+    using namespace vocalstack;
+    auto owner = std::make_unique<Processor>();
+    auto editor = std::unique_ptr<juce::AudioProcessorEditor>(owner->createEditor());
+    editor->setVisible(true);
+    auto* selector = toneUiTests::find<juce::ComboBox>(*editor, [](auto& box) {
+        return box.getComponentID() == "skinSelector";
+    });
+    // This fixture renders without a native peer, which is required by isShowing().
+    expect(selector && selector->isVisible(), "Skin dropdown is missing");
+    expect(owner->getSkin() == int(Theme::neon), "Fresh instances must start in Neon");
+    expect(selector->getNumItems() == int(themeDescriptors.size()), "Skin dropdown entries are incomplete");
+    const auto advanced = owner->settings().advanced;
+    const auto graph = owner->getRoutingGraph();
+    for (const auto& descriptor : themeDescriptors) {
+        const auto id = int(descriptor.id);
+        selector->setSelectedId(id + 1, juce::sendNotificationSync);
+        expect(owner->getSkin() == id && componentTheme(*selector) == descriptor.id,
+               "Skin dropdown did not apply the requested skin");
+        expect(selector->getText() == descriptor.name, "Skin dropdown label is incorrect");
+        expectPassiveControls(*editor);
+    }
+    expect(owner->settings().advanced == advanced, "Switching skin changed Stack activation");
+    expect(owner->getRoutingGraph().nodes.size() == graph.nodes.size() &&
+           owner->getRoutingGraph().links.size() == graph.links.size(), "Switching skin changed graph topology");
+    auto restored = std::make_unique<Processor>();
+    expect(restored->pasteSettings(owner->settingsText()) && restored->getSkin() == int(Theme::meadow),
+           "Meadow did not survive state recall");
+    saveSnapshot(*editor, "editor-meadow-stack.png");
+    auto* routing = findButton(*editor, "Routing");
+    expect(routing != nullptr, "Routing tab is missing");
+    routing->onClick();
+    expect(selector->isVisible() && selector->getText() == "Meadow", "Routing lost the skin dropdown or selection");
+    saveSnapshot(*editor, "editor-meadow-routing.png");
+}
+
 void editorSkin(int theme) {
     std::unique_ptr<Processor> ownerStorage = std::make_unique<Processor>();
     Processor& owner = *ownerStorage;
@@ -647,8 +683,8 @@ void editorSkin(int theme) {
     editor->setVisible(true);
     expectPassiveControls(*editor);
 
-    constexpr std::array<const char*, 7> names{"Sidechain", "Lead / Stack", "Human", "Width", "Formant", "Output", "Mix"};
-    std::array<juce::Slider*, names.size()> knobs{};
+    constexpr std::array<const char*, 7> parameterIds{"sidechainBlend", "double", "human", "width", "formant", "outputGain", "globalMix"};
+    std::array<juce::Slider*, parameterIds.size()> knobs{};
     std::vector<juce::Component*> controls;
     MeterPanel* meters = nullptr;
     int sliderCount = 0;
@@ -660,7 +696,8 @@ void editorSkin(int theme) {
         expect(!child->getBounds().isEmpty(), description + " has empty bounds");
         expect(canvas.getLocalBounds().contains(child->getBounds()), description + " lies outside the design canvas");
         auto* slider = vocalstack::toneUiTests::find<juce::Slider>(*child, [](auto& candidate) {
-            return candidate.getComponentID() == "globalMix";
+            const auto& id = candidate.getComponentID();
+            return id == "globalMix" || id == "sidechainBlend";
         });
         if (!slider) slider = dynamic_cast<juce::Slider*>(child);
         if (slider) {
@@ -672,16 +709,16 @@ void editorSkin(int theme) {
             }
             ++sliderCount;
             bool recognised = false;
-            for (size_t index = 0; index < names.size(); ++index) {
-                if (slider->getName() == names[index]) {
+            for (size_t index = 0; index < parameterIds.size(); ++index) {
+                if (slider->getComponentID() == parameterIds[index]) {
                     expect(knobs[index] == nullptr, description + " is duplicated");
                     knobs[index] = slider;
                     recognised = true;
                 }
             }
-            expect(recognised, description + " is an unexpected direct slider");
+            expect(recognised, description + " has an unexpected slider: " + slider->getComponentID());
             controls.push_back(child);
-        } else if (dynamic_cast<juce::Button*>(child) != nullptr) {
+        } else if (dynamic_cast<juce::Button*>(child) != nullptr || child->getComponentID() == "skinSelector") {
             controls.push_back(child);
         } else if (auto* panel = dynamic_cast<MeterPanel*>(child)) {
             expect(meters == nullptr, skin + " has multiple meter panels");
@@ -692,12 +729,11 @@ void editorSkin(int theme) {
     expect(sliderCount == 7, skin + " must have six main rotaries and one nested global Mix");
     expect(meters != nullptr, skin + " is missing its MeterPanel child");
     for (size_t i = 0; i < knobs.size(); ++i) {
-        expect(knobs[i] != nullptr, skin + " is missing knob " + names[i]);
-        expect(knobs[i]->isDoubleClickReturnEnabled(), skin + " knob does not reset on double-click: " + names[i]);
-        const auto& target = parameter(owner, i == 0 ? "sidechainBlend" :
-            i < vocalstack::knobParameterIds.size() ? vocalstack::knobParameterIds[i] : "globalMix");
+        expect(knobs[i] != nullptr, skin + " is missing knob " + parameterIds[i]);
+        expect(knobs[i]->isDoubleClickReturnEnabled(), skin + " knob does not reset on double-click: " + parameterIds[i]);
+        const auto& target = parameter(owner, parameterIds[i]);
         const auto expected = i == 4 || i == 5 ? 0.0f : target.convertFrom0to1(target.getDefaultValue());
-        expectNear(knobs[i]->getDoubleClickReturnValue(), expected, skin + " knob double-click default: " + names[i]);
+        expectNear(knobs[i]->getDoubleClickReturnValue(), expected, skin + " knob double-click default: " + parameterIds[i]);
     }
     // Compare sibling control bounds, including the global Mix wrapper, not its nested slider.
     for (size_t i = 0; i < controls.size(); ++i)
@@ -715,18 +751,21 @@ void editorSkin(int theme) {
     expectNear(output.getValue(), 3.0, skin + " Output attachment did not follow the parameter");
     output.setValue(0.0, juce::sendNotificationSync);
 
-    for (auto* control : controls)
-        if (auto* button = dynamic_cast<juce::Button*>(control);
-            button != nullptr && button->getButtonText().startsWith("SKIN")) {
-            constexpr int themeCount = int(vocalstack::Theme::grass) + 1;
-            for (int step = 1; step <= themeCount; ++step) {
-                button->onClick();
-                expect(owner.getSkin() == (theme + step) % themeCount, "Skin button must cycle all four themes");
-                expect(int(editor->getProperties()[vocalstack::vocalstackThemeProperty]) == owner.getSkin(),
-                       "Editor root theme did not follow skin button");
-                expectPassiveControls(*editor);
-            }
+    auto* selector = vocalstack::toneUiTests::find<juce::ComboBox>(canvas, [](auto& box) {
+        return box.getComponentID() == "skinSelector";
+    });
+    expect(selector != nullptr, "Skin dropdown is missing");
+    if (selector != nullptr) {
+        expect(selector->getNumItems() == int(vocalstack::themeDescriptors.size()), "Skin dropdown entries are incomplete");
+        for (const auto& descriptor : vocalstack::themeDescriptors) {
+            selector->setSelectedId(int(descriptor.id) + 1, juce::sendNotificationSync);
+            expect(owner.getSkin() == int(descriptor.id), "Skin dropdown must select the requested theme");
+            expect(int(editor->getProperties()[vocalstack::vocalstackThemeProperty]) == owner.getSkin(),
+                   "Editor root theme did not follow skin dropdown");
+            expectPassiveControls(*editor);
         }
+        selector->setSelectedId(theme + 1, juce::sendNotificationSync);
+    }
 
     // Keep injection and capture synchronous so the editor's timer cannot replace the synthetic snapshot.
     meters->setMeters(syntheticMeters());
@@ -1197,7 +1236,7 @@ int main(int argc, char** argv) {
             expect(vocalstack::utilityIntegrationTests::run(), "Utility integration group failed; see named failures above");
         }},
         {"Factory convolution and saturator state, processor, layout and focus", vocalstack::factoryFxUiTests::run},
-        {"Three-theme state, legacy migration and preset isolation", vocalstack::updateUiTests::themeState},
+        {"Skin state, legacy migration and preset isolation", vocalstack::updateUiTests::themeState},
         {"All utility inspectors in all three themes", vocalstack::updateUiTests::utilityInspectors},
         {"Square chrome and zero Lead badges in all themes", vocalstack::updateUiTests::squareChromeAndBadges},
                 {"Responsive Creative controls, compact switches and scroll anchors", vocalstack::creativePanelLayoutTests::run},
@@ -1249,6 +1288,7 @@ int main(int argc, char** argv) {
         {"Visible multi-synth scheduler coalescing, cancellation and UI responsiveness", routingExpansion::multiSynthScheduler},
         {"Interrupted expanded drags close host gestures before unmount", routingExpansion::interruptedDrags},
         {"Unfinished expanded numeric entry cancels and releases edit scope", routingExpansion::unfinishedTextEntry},
+        {"Skin dropdown and Meadow recall", skinDropdownAndRecall},
         {"Device editor and PNG", deviceEditor},
         {"Neon editor and PNG", neonEditor},
         {"Spectral editor and PNG", spectralEditor}

@@ -214,7 +214,8 @@ inline void routingWaveformPreviews() {
 }
 
 inline void themeState() {
-    for (int theme = 0; theme < 3; ++theme) {
+    for (const auto& descriptor : themeDescriptors) {
+        const int theme = int(descriptor.id);
         auto owner = std::make_unique<Processor>();
         owner->setSkin(theme);
         write(*owner, utilityParameterId(15, size_t(UtilityParameter::synthFeedback)), -37);
@@ -223,7 +224,7 @@ inline void themeState() {
         juce::MemoryBlock binary; owner->getStateInformation(binary);
         auto restored = std::make_unique<Processor>();
         restored->setStateInformation(binary.getData(), int(binary.getSize()));
-        ui::require(restored->getSkin() == theme, "Binary state lost theme " + themeName(theme));
+        ui::require(restored->getSkin() == theme, "Binary state lost theme " + juce::String(descriptor.name));
         ui::require(restored->pasteSettings(text) && restored->getSkin() == theme, "Text state lost theme");
         ui::near(ui::read(*restored, utilityParameterId(15, size_t(UtilityParameter::synthFeedback))), -37, "Last utility slot recall");
         ui::near(ui::read(*restored, creativeParameterId(15, size_t(CreativeParameter::reverbSwell))), 730, "Expanded creative slot recall");
@@ -247,8 +248,8 @@ inline void themeState() {
         }
     }
     auto owner = std::make_unique<Processor>();
-    owner->setSkin(-1); ui::require(owner->getSkin() == 0, "Skin lower clamp");
-    owner->setSkin(3); ui::require(owner->getSkin() == 2, "Skin upper clamp");
+    owner->setSkin(-1); ui::require(owner->getSkin() == int(Theme::device), "Negative skin fallback");
+    owner->setSkin(99); ui::require(owner->getSkin() == int(Theme::device), "Unknown skin fallback");
     for (const bool flash : {false, true}) {
         auto legacy = presetTests::document(owner->settingsText());
         legacy.removeProperty("skin", nullptr); legacy.setProperty("flash", flash, nullptr);

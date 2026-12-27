@@ -10,6 +10,7 @@ Colour rgb(uint32_t hex) { return Colour(0xff000000u | hex); }
 Colour sidechainAccent(Theme theme) {
     const auto p = themePalette(theme);
     if (theme == Theme::neon) return rgb(0x63dfff);
+    if (theme == Theme::meadow) return rgb(0xa4bfce);
     return theme == Theme::device ? p.secondary : p.accent;
 }
 
@@ -279,10 +280,20 @@ Editor::Editor(Processor& processor)
             owner.parameters, switchParameterIds[i], button);
     }
 
-    for (auto* button : {&theme, &reset, &copy, &paste})
+    for (auto* button : {&reset, &copy, &paste})
         layoutCanvas.addAndMakeVisible(*button);
-    theme.setTooltip("Cycle skins: Device / Neon / Spectral / Grass");
-    theme.onClick = [this] { owner.setSkin((owner.getSkin() + 1) % (int(Theme::grass) + 1)); applyTheme(); };
+    layoutCanvas.addAndMakeVisible(theme);
+    theme.setComponentID("skinSelector");
+    theme.setTitle("Skin");
+    theme.setTooltip("Choose the plugin skin");
+    theme.setTextWhenNothingSelected("Skin");
+    for (const auto& descriptor : themeDescriptors)
+        theme.addItem(descriptor.name, int(descriptor.id) + 1);
+    theme.onChange = [this] {
+        const auto id = theme.getSelectedId();
+        if (id > 0) owner.setSkin(id - 1);
+        applyTheme();
+    };
     reset.setButtonText("Reset");
     reset.setTooltip("Restore the default effect parameters");
     reset.onClick = [this] { owner.resetParameters(); };
@@ -452,7 +463,7 @@ void Editor::applyTheme() {
     motion.setColour(Slider::textBoxTextColourId, palette.text);
     motion.setColour(Slider::textBoxBackgroundColourId, Colours::transparentBlack);
     motion.setColour(Slider::textBoxOutlineColourId, Colours::transparentBlack);
-    const bool usePalette = selectedTheme == Theme::spectral || selectedTheme == Theme::grass;
+    const bool usePalette = selectedTheme == Theme::spectral || selectedTheme == Theme::grass || selectedTheme == Theme::meadow;
     assignmentBanner.setFont(themeFont(*this, 12.f, Font::bold));
     assignmentBanner.setColour(Label::textColourId, usePalette ? palette.accent : rgb(0xb798ff));
     meterPanel.setNeon(style.flash);
@@ -466,9 +477,12 @@ void Editor::applyTheme() {
     latencyLabel.setColour(Label::textColourId, palette.text);
     const auto foreground = palette.text;
     const auto muted = palette.muted;
-    theme.setButtonText(selectedTheme == Theme::grass ? "SKIN / GRASS"
-                     : selectedTheme == Theme::spectral ? "SKIN / SPECTRAL"
-                     : style.flash ? "SKIN  /  NEON" : "SKIN  /  DEVICE");
+    theme.setColour(ComboBox::backgroundColourId, palette.panel);
+    theme.setColour(ComboBox::textColourId, foreground);
+    theme.setColour(ComboBox::outlineColourId, palette.border);
+    theme.setColour(ComboBox::arrowColourId, palette.accent);
+    theme.setSelectedId(int(selectedTheme) + 1, dontSendNotification);
+    theme.sendLookAndFeelChange();
     for (auto& label : labels) {
         label.setColour(Label::textColourId, foreground);
         label.setFont(themeFont(*this, typography::control));
@@ -492,7 +506,7 @@ void Editor::applyTheme() {
     updateSidechainAppearance(sidechainBlend.isEnabled());
     gainRiderReadout.setFont(themeFont(*this, 11.5f, Font::bold));
     updateGainRiderReadout(owner.getMeters().correctionDb);
-    for (auto* button : {&theme, &reset, &copy, &paste, &stackTab, &routingTab, &fxOnlyTab, &alignTab}) {
+    for (auto* button : {&reset, &copy, &paste, &stackTab, &routingTab, &fxOnlyTab, &alignTab}) {
         button->setColour(TextButton::textColourOffId, foreground);
         button->setColour(TextButton::textColourOnId, rgb(0x17171c));
         button->repaint();
@@ -649,7 +663,7 @@ void Editor::syncDrawer() {
     }
     for (size_t i = 1; i < switches.size() - 1; ++i)
         switches[i].setVisible(stack || align);
-    for (auto* button : {&theme, &reset, &copy, &paste}) button->setVisible(stack);
+    for (auto* button : {&reset, &copy, &paste}) button->setVisible(stack);
     presets.setVisible(view != View::fxOnly);
     alignTab.setToggleState(align, dontSendNotification);
 
@@ -862,6 +876,10 @@ void Editor::restoreViewWindow() {
         int(routing ? layout.getProperty("routingEditorHeight", layout.getProperty("editorHeight", defaultWindowHeight))
                     : layout.getProperty("fxOnlyEditorHeight", layout.getProperty("editorHeight", minWindowHeight))));
     setResizeLimits(editorWidth, minHeight, maxWidth, maxWindowHeight);
+    // AudioProcessorEditor recreates its resize grip when the limits change.
+    for (auto* child : getChildren())
+        if (auto* grip = dynamic_cast<ResizableCornerComponent*>(child))
+            leaveKeyboardToHost(*grip);
     setSize(width, height);
     // A size clamped on entry (for example by Stack's height) isn't a user preference.
     lastWindowSize = {getWidth(), getHeight()};
@@ -917,8 +935,13 @@ bool Editor::keyPressed(const KeyPress& key) {
 }
 
 void Editor::paint(Graphics& g) {
-    const auto palette = themePalette(*this);
-    const auto tint = componentTheme(*this) == Theme::grass ? palette.secondary : palette.accent;
+    const auto skin = componentTheme(*this);
+    if (themeDescriptor(skin).material == CanvasMaterial::pixelDirt) {
+        paintPixelDirt(g, getLocalBounds());
+        return;
+    }
+    const auto palette = themePalette(skin);
+    const auto tint = skin == Theme::grass ? palette.secondary : palette.accent;
     rootBackground.paint(g, getLocalBounds(), palette.background, tint, fluidAnimationSeconds(*this));
 }
 
@@ -927,7 +950,10 @@ void Editor::drawCanvas(Graphics& g) {
     const auto p = themePalette(skin);
     const bool grass = skin == Theme::grass;
     const double phase = fluidAnimationSeconds(*this);
-    canvasBackground.paint(g, layoutCanvas.getLocalBounds(), p.background, grass ? p.secondary : p.accent, phase);
+    if (themeDescriptor(skin).material == CanvasMaterial::pixelDirt)
+        paintPixelDirt(g, layoutCanvas.getLocalBounds());
+    else
+        canvasBackground.paint(g, layoutCanvas.getLocalBounds(), p.background, grass ? p.secondary : p.accent, phase);
     const int headerWidth = view == View::routing ? layoutCanvas.getWidth() : fixedStackWidth(stackViewport);
     const Graphics::ScopedSaveState save(g);
     g.setOrigin((layoutCanvas.getWidth() - headerWidth) / 2, 0);
@@ -990,7 +1016,7 @@ void Editor::Style::drawRotarySlider(Graphics& g, int x, int y, int w, int h, fl
     const auto name = slider.getName();
     const auto skin = componentTheme(slider);
     const auto p = themePalette(skin);
-    const bool usePalette = skin == Theme::spectral || skin == Theme::grass;
+    const bool usePalette = skin == Theme::spectral || skin == Theme::grass || skin == Theme::meadow;
     const auto accent = slider.getComponentID() == sidechainParameterId ? slider.findColour(Slider::trackColourId)
         : usePalette ? (name == "Formant" ? p.secondary : p.accent)
         : rgb(!flash ? 0xf5a24b : name == "Formant" ? signCyan

@@ -1785,8 +1785,9 @@ bool Processor::restoreState(const juce::XmlElement& xml, bool withAlignTake, De
     }
     const bool initialized = legacyVoices
         || static_cast<bool>(restored.getProperty("advancedInitialized", hasAdvancedState));
-    skin.store(std::clamp(int(restored.getProperty("skin",
-        static_cast<bool>(restored.getProperty(themeProperty, false)) ? 1 : 0)), 0, 3), std::memory_order_relaxed);
+    const int restoredSkin = int(restored.getProperty("skin",
+        static_cast<bool>(restored.getProperty(themeProperty, false)) ? 1 : 0));
+    skin.store(int(themeFromInt(restoredSkin)), std::memory_order_relaxed);
 #if JucePlugin_Enable_ARA
     araMode.store(bool(restored.getProperty("araMode", false)));
     araDiscoverySignature.clear(); araDiscoveryStatus.clear(); araDiscoverySynced = false;
@@ -1957,7 +1958,7 @@ bool Processor::pasteSettings(const juce::String& text) {
 }
 
 void Processor::setSkin(int requested) {
-    const int next = std::clamp(requested, 0, 3);
+    const int next = int(themeFromInt(requested));
     if (skin.exchange(next, std::memory_order_relaxed) != next)
         updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
 }

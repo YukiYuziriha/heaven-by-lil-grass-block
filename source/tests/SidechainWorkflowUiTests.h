@@ -343,27 +343,28 @@ inline void sidechainBlendControls() {
     awaitUi([&] { return visibleMix(true); }, "Sidechain Mix did not reactivate when its donor was restored");
     sidechainTab->onClick();
 
-    auto* skin = findMatching<juce::TextButton>(*editor, [](auto& button) { return button.getButtonText().startsWith("SKIN"); });
-    require(skin && skin->isShowing(), "Skin switch is missing");
-    for (int index = 0; index <= int(Theme::grass); ++index) {
-        const auto theme = static_cast<Theme>(index);
+    auto* skin = findMatching<juce::ComboBox>(*editor, [](auto& box) { return box.getComponentID() == "skinSelector"; });
+    require(skin && skin->isShowing(), "Skin dropdown is missing");
+    for (const auto& descriptor : themeDescriptors) {
+        const auto theme = descriptor.id;
+        const int index = int(theme);
+        skin->setSelectedId(index + 1, juce::sendNotificationSync);
         require(owner->getSkin() == index && componentTheme(*label) == theme, "Skin switch did not update Sidechain controls");
         const auto font = label->getFont();
         const juce::Font expected(themeFontOptions(theme, typography::control));
         require(font.getTypefaceName() == expected.getTypefaceName() && font.getTypefaceStyle() == expected.getTypefaceStyle(),
             "Sidechain label did not use the selected theme font");
         if (theme == Theme::neon) require(font.getTypefaceName().startsWith("Oxanium"), "Neon label did not use Oxanium");
-        if (theme == Theme::grass) {
-            require(font.getTypefaceName() == "Pixelify Sans" && skin->getButtonText() == "SKIN / GRASS",
-                "Grass label or font missing");
+        if (theme == Theme::grass || theme == Theme::meadow) {
+            require(font.getTypefaceName() == "Pixelify Sans" && skin->getText() == descriptor.name,
+                "Pixel skin label or font missing");
             auto copy = std::make_unique<Processor>();
-            require(copy->pasteSettings(owner->settingsText()) && copy->getSkin() == int(Theme::grass), "Grass skin did not round-trip");
+            require(copy->pasteSettings(owner->settingsText()) && copy->getSkin() == index, "Pixel skin did not round-trip");
         }
         if (theme == Theme::grass) capture("grass-block-stack");
         else if (theme == Theme::neon) capture("oxanium-neon-stack");
-        skin->onClick();
     }
-    require(owner->getSkin() == int(Theme::device), "Grass did not cycle back to Device");
+    skin->setSelectedId(int(Theme::device) + 1, juce::sendNotificationSync);
 
     auto* routing = findMatching<juce::TextButton>(*editor, [](auto& button) { return button.getButtonText() == "Routing"; });
     require(routing && routing->isShowing(), "Routing tab missing");

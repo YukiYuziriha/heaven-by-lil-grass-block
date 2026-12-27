@@ -294,10 +294,11 @@ Stack is unchanged.
 Use **+ Mod** in Routing for LFO and Random sources. Assign supported continuous
 controls using the modulation UI; discrete Morph Mode, FFT and Freeze are host
 automation controls, not continuous LFO targets. The footer preset browser saves
-full patches. Copy settings/Paste transfers settings between instances. Skin
-cycles **Device → Neon → Spectral → Grass Block** without changing the audio
-engine. Fresh instances start in **Neon** (Oxanium); **Grass Block** uses
-Pixelify Sans. Saved patches keep their selected skin.
+full patches. Copy settings/Paste transfers settings between instances. Open
+the skin dropdown in the header to choose **Device**, **Neon**, **Spectral**,
+**Grass Block**, or **Meadow**. Fresh instances start in Neon. Meadow uses
+Pixelify Sans and a muted pixel-dirt background. Skin selection changes the
+appearance only and is saved with the patch.
 
 Input/output meters show **RMS and sample peak**, not LUFS or true peak.
 Compressor/Gate histories show measured attenuation; Morph spectra show analysis

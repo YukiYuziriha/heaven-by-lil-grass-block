@@ -104,11 +104,11 @@ Try routing **Granular Wet Out → Delay → Reverb → Granular Wet Return** to
 
 Build per-voice or main-bus chains, branch into parallel FX, or patch effects into a **wet pocket** without sending the dry signal through them. Drag a disconnected node over a cable: an accent outline means it can splice in; red means the drop won’t change the wiring. One Undo restores the cable and node position. Resize expanded cards from their bottom-right grip, and use **Fit** to bring the whole patch into view. [Patch your first wet path](docs/Getting-Started.md#shape-only-the-wet-signal).
 
-## Grass Block theme
+## Skins
 
 ![Grass Block Stack at 100% Motion, with pixel-style controls, voice cards and moving meters](docs/showcase/grass-block-stack.gif)
 
-Grass Block gives Stack pixel lettering and blocky textures without changing how the patch sounds. Use **Skin** to cycle between Device, Neon, Spectral and Grass Block. New instances start in Neon; saved patches retain their skin.
+Open the skin dropdown in the header to choose **Device**, **Neon**, **Spectral**, **Grass Block**, or **Meadow**. Meadow pairs muted green accents with an original pixel-dirt background. Skins share the same controls and audio engine. New instances start in Neon. Saved patches retain their skin.
 
 [Browse earlier effect demos and capture notes](docs/showcase/README.md).
 

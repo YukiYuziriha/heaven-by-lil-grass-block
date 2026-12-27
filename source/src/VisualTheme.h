@@ -36,12 +36,41 @@ template <typename... Args> inline juce::FontOptions pixelFontOptions(Args&&... 
         .withName({}).withStyle({}).withTypeface(pixelTypeface());
 }
 
-enum class Theme { device = 0, neon = 1, spectral = 2, grass = 3 };
+enum class Theme { device = 0, neon = 1, spectral = 2, grass = 3, meadow = 4 };
+enum class CanvasMaterial { fluid, pixelDirt };
+
+struct ThemeDescriptor {
+    Theme id;
+    const char* name;
+    Theme typeface;
+    CanvasMaterial material;
+    struct Colours {
+        juce::uint32 background, panel, inset, border, text, muted, accent, secondary;
+    } colours;
+};
+
+inline constexpr std::array themeDescriptors{
+    ThemeDescriptor{Theme::device, "Device", Theme::device, CanvasMaterial::fluid,
+        {0xff292b2a, 0xff252826, 0xff171b18, 0xff50564f, 0xffe4e4df, 0xffaeb1a9, 0xfff5a24b, 0xff9ac37d}},
+    ThemeDescriptor{Theme::neon, "Neon", Theme::neon, CanvasMaterial::fluid,
+        {0xff090d17, 0xff111827, 0xff0c1220, 0xff2b3a53, 0xfff1f5ff, 0xff9eafc8, 0xffff4ca0, 0xff64f5e3}},
+    ThemeDescriptor{Theme::spectral, "Spectral", Theme::spectral, CanvasMaterial::fluid,
+        {0xff191a1e, 0xff24252b, 0xff1e1f24, 0xff383a43, 0xffe3e4ec, 0xff9b9daa, 0xffa390ed, 0xff63caba}},
+    ThemeDescriptor{Theme::grass, "Grass Block", Theme::grass, CanvasMaterial::fluid,
+        {0xff3f2c20, 0xff26351f, 0xff1a2416, 0xff597447, 0xfff0efdf, 0xffb9c4a5, 0xff7ebe54, 0xffb9855c}},
+    ThemeDescriptor{Theme::meadow, "Meadow", Theme::grass, CanvasMaterial::pixelDirt,
+        {0xff222b20, 0xff2e3829, 0xff161d15, 0xff59654e, 0xfff4f4e5, 0xffbdc6b0, 0xffa9c27d, 0xffd5a77d}}
+};
+
 inline const juce::Identifier vocalstackThemeProperty{"vocalstackTheme"};
 
-inline Theme themeFromInt(int value) noexcept {
-    return static_cast<Theme>(juce::jlimit(0, int(Theme::grass), value));
+inline constexpr const ThemeDescriptor& themeDescriptor(int value) noexcept {
+    for (const auto& descriptor : themeDescriptors)
+        if (int(descriptor.id) == value) return descriptor;
+    return themeDescriptors.front();
 }
+inline constexpr const ThemeDescriptor& themeDescriptor(Theme theme) noexcept { return themeDescriptor(int(theme)); }
+inline constexpr Theme themeFromInt(int value) noexcept { return themeDescriptor(value).id; }
 
 // The editor publishes before calling legacy setNeon/setFlash setters. Descendants
 // (including controls with a private LookAndFeel) inherit without copying state.
@@ -64,6 +93,7 @@ inline juce::Typeface::Ptr oxaniumTypeface(bool semibold) {
 }
 
 inline juce::FontOptions unscaledOptions(Theme theme, float height, int flags) {
+    theme = themeDescriptor(theme).typeface;
     juce::Typeface::Ptr face;
     if (theme == Theme::grass)
         face = pixelTypeface();
@@ -102,7 +132,7 @@ inline float opticalScale(Theme theme, int flags) {
     // Match visible cap/numeral and lowercase heights, not just line boxes.
     // Measure the actual resolved faces, including system-font fallbacks.
     static const auto scales = [] {
-        std::array<std::array<float, 4>, 2> result{};
+        std::array<std::array<float, themeDescriptors.size()>, 2> result{};
         for (size_t weight = 0; weight < result.size(); ++weight) {
             const auto style = weight ? juce::Font::bold : juce::Font::plain;
             const juce::Font reference(unscaledOptions(Theme::neon, 100.f, style));
@@ -111,15 +141,15 @@ inline float opticalScale(Theme theme, int flags) {
             };
             const float target = opticalHeight(reference);
             for (size_t i = 0; i < result[weight].size(); ++i) {
-                const juce::Font face(unscaledOptions(static_cast<Theme>(i), 100.f, style));
+                const juce::Font face(unscaledOptions(themeDescriptors[i].id, 100.f, style));
                 const float actual = opticalHeight(face);
                 result[weight][i] = actual > 0.f && target > 0.f ? target / actual : 1.f;
             }
-            result[weight][size_t(Theme::neon)] = 1.f;
+            result[weight][size_t(&themeDescriptor(Theme::neon) - themeDescriptors.data())] = 1.f;
         }
         return result;
     }();
-    return scales[(flags & juce::Font::bold) != 0][size_t(theme)];
+    return scales[(flags & juce::Font::bold) != 0][size_t(&themeDescriptor(theme) - themeDescriptors.data())];
 }
 
 inline juce::FontOptions optionsAtHeight(Theme theme, float height, int flags) {
@@ -212,7 +242,7 @@ public:
     }
     juce::Font getLabelFont(juce::Label& label) override {
         const auto font = label.getFont();
-        const auto theme = componentTheme(label);
+        const auto theme = themeDescriptor(componentTheme(label)).typeface;
         const auto storedTheme = typography::fontTheme(font);
         if (storedTheme == theme) {
             // Legacy Pixelify labels have not yet been optically normalized.
@@ -374,25 +404,57 @@ struct ThemePalette {
 };
 
 inline ThemePalette themePalette(Theme theme) {
-    if (theme == Theme::grass)
-        return {juce::Colour(0xff3f2c20), juce::Colour(0xff26351f), juce::Colour(0xff1a2416),
-                juce::Colour(0xff597447), juce::Colour(0xfff0efdf), juce::Colour(0xffb9c4a5),
-                juce::Colour(0xff7ebe54), juce::Colour(0xffb9855c)};
-    if (theme == Theme::spectral)
-        return {juce::Colour(0xff191a1e), juce::Colour(0xff24252b), juce::Colour(0xff1e1f24),
-                juce::Colour(0xff383a43), juce::Colour(0xffe3e4ec), juce::Colour(0xff9b9daa),
-                juce::Colour(0xffa390ed), juce::Colour(0xff63caba)};
-    if (theme == Theme::neon)
-        return {juce::Colour(0xff090d17), juce::Colour(0xff111827), juce::Colour(0xff0c1220),
-                juce::Colour(0xff2b3a53), juce::Colour(0xfff1f5ff), juce::Colour(0xff9eafc8),
-                juce::Colour(0xffff4ca0), juce::Colour(0xff64f5e3)};
-    return {juce::Colour(0xff292b2a), juce::Colour(0xff252826), juce::Colour(0xff171b18),
-            juce::Colour(0xff50564f), juce::Colour(0xffe4e4df), juce::Colour(0xffaeb1a9),
-            juce::Colour(0xfff5a24b), juce::Colour(0xff9ac37d)};
+    const auto& c = themeDescriptor(theme).colours;
+    return {juce::Colour(c.background), juce::Colour(c.panel), juce::Colour(c.inset),
+            juce::Colour(c.border), juce::Colour(c.text), juce::Colour(c.muted),
+            juce::Colour(c.accent), juce::Colour(c.secondary)};
 }
 
 inline ThemePalette themePalette(const juce::Component& component, bool legacyNeon = false) {
     return themePalette(componentTheme(component, legacyNeon));
+}
+
+inline void paintPixelDirt(juce::Graphics& g, juce::Rectangle<int> bounds) {
+    // Generate the original texture once at its display pixel size.
+    constexpr int cell = 4;
+    constexpr int size = 36;
+    struct Tiles { juce::Image dirt, fringe; };
+    static const auto tiles = [] {
+        Tiles result{juce::Image(juce::Image::RGB, size * cell, size * cell, false),
+                     juce::Image(juce::Image::ARGB, size * cell, 8 * cell, true)};
+        juce::Graphics dirt(result.dirt), fringe(result.fringe);
+        constexpr std::array<juce::uint32, 6> soil{0xff2b251e, 0xff30271f, 0xff352a21,
+                                                  0xff3b2e23, 0xff423126, 0xff382c23};
+        constexpr std::array<juce::uint32, 5> green{0xff36422b, 0xff465236, 0xff4e5939, 0xff56603c, 0xff3e4b31};
+        const auto sample = [](int x, int y, juce::uint32 seed) {
+            auto value = juce::uint32(x + 41) * 374761393u ^ juce::uint32(y + 71) * 668265263u ^ seed;
+            value = (value ^ (value >> 13)) * 1274126177u;
+            return value ^ (value >> 16);
+        };
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                const auto detail = sample(x, y, 67);
+                const auto colour = (detail % 5 == 0 ? detail : sample(x / 3, y / 3, 31)) % soil.size();
+                dirt.setColour(juce::Colour(soil[colour]));
+                dirt.fillRect(x * cell, y * cell, cell, cell);
+            }
+        }
+        for (int x = 0; x < size; ++x) {
+            const int depth = 2 + int(sample(x / 2, 1, 47) % 5);
+            for (int y = 0; y < depth; ++y) {
+                const auto colour = y == depth - 1 ? 0xff2d3525u : green[sample(x, y, 103) % green.size()];
+                fringe.setColour(juce::Colour(colour));
+                fringe.fillRect(x * cell, y * cell, cell, cell);
+            }
+        }
+        return result;
+    }();
+    const juce::Graphics::ScopedSaveState save(g);
+    g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
+    g.setTiledImageFill(tiles.dirt, bounds.getX(), bounds.getY(), 1.f);
+    g.fillRect(bounds);
+    g.setTiledImageFill(tiles.fringe, bounds.getX(), bounds.getY(), 1.f);
+    g.fillRect(bounds.withHeight(juce::jmin(bounds.getHeight(), tiles.fringe.getHeight())));
 }
 
 // Preset footer actions use the editor's inset, clipped button face rather

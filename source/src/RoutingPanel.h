@@ -819,6 +819,7 @@ private:
         case Theme::neon: return juce::Colour(0xff63ceff);
         case Theme::spectral: return juce::Colour(0xffb8a8f3);
         case Theme::grass: return juce::Colour(0xff9bd974);
+        case Theme::meadow: return juce::Colour(0xffa4bfce);
         case Theme::device: return juce::Colour(0xffafc5a1);
         }
         return juce::Colours::grey;
@@ -1388,8 +1389,11 @@ private:
         const bool grass = theme == Theme::grass;
         const bool hasSidechain = sidechainAvailable();
         const auto sidechainAccent = sidechainColour();
-        canvasBackground.paint(g, canvas.getLocalBounds(), grass ? palette.background : palette.inset,
-                               grass ? palette.secondary : palette.accent, fluidAnimationSeconds(canvas));
+        if (themeDescriptor(theme).material == CanvasMaterial::pixelDirt)
+            paintPixelDirt(g, canvas.getLocalBounds());
+        else
+            canvasBackground.paint(g, canvas.getLocalBounds(), grass ? palette.background : palette.inset,
+                                   grass ? palette.secondary : palette.accent, fluidAnimationSeconds(canvas));
         const auto accent = palette.accent;
         g.setColour((grass ? palette.secondary : palette.border).withAlpha(.55f));
         const float step = 32 * zoom;
