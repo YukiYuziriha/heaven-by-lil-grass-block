@@ -38,6 +38,7 @@ template <typename... Args> inline juce::FontOptions pixelFontOptions(Args&&... 
 
 enum class Theme { device = 0, neon = 1, spectral = 2, grass = 3, meadow = 4 };
 enum class CanvasMaterial { fluid, pixelDirt };
+enum class RoutingLayoutStyle { classic, relay };
 
 struct ThemeDescriptor {
     Theme id;
@@ -47,6 +48,7 @@ struct ThemeDescriptor {
     struct Colours {
         juce::uint32 background, panel, inset, border, text, muted, accent, secondary;
     } colours;
+    RoutingLayoutStyle routingLayout = RoutingLayoutStyle::classic;
 };
 
 inline constexpr std::array themeDescriptors{
@@ -59,7 +61,8 @@ inline constexpr std::array themeDescriptors{
     ThemeDescriptor{Theme::grass, "Grass Block", Theme::grass, CanvasMaterial::fluid,
         {0xff3f2c20, 0xff26351f, 0xff1a2416, 0xff597447, 0xfff0efdf, 0xffb9c4a5, 0xff7ebe54, 0xffb9855c}},
     ThemeDescriptor{Theme::meadow, "Meadow", Theme::grass, CanvasMaterial::pixelDirt,
-        {0xff222b20, 0xff2e3829, 0xff161d15, 0xff59654e, 0xfff4f4e5, 0xffbdc6b0, 0xffa9c27d, 0xffd5a77d}}
+        {0xff222b20, 0xff2e3829, 0xff161d15, 0xff59654e, 0xfff4f4e5, 0xffbdc6b0, 0xffa9c27d, 0xffd5a77d},
+        RoutingLayoutStyle::relay}
 };
 
 inline const juce::Identifier vocalstackThemeProperty{"vocalstackTheme"};

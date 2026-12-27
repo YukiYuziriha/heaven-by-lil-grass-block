@@ -370,7 +370,22 @@ public:
         setName("Audio routing canvas and inspector");
         addAndMakeVisible(canvas);
         addAndMakeVisible(inspector);
+        inspector.setComponentID("routingInspector");
         addAndMakeVisible(inspectorDivider);
+        addChildComponent(deviceFilter);
+        addChildComponent(deviceCatalog.list);
+        deviceFilter.setComponentID("relayDeviceFilter");
+        deviceFilter.setTitle("Find a routing device");
+        deviceFilter.setTextToShowWhenEmpty("Find device", themePalette(*this).muted);
+        deviceFilter.setPopupMenuEnabled(false);
+        deviceFilter.onTextChange = [this] { refreshDeviceCatalog(); };
+        deviceFilter.onEscapeKey = [this] { deviceFilter.setText({}); deviceFilter.giveAwayKeyboardFocus(); };
+        deviceFilter.onReturnKey = [this] { deviceFilter.giveAwayKeyboardFocus(); };
+        deviceCatalog.list.setComponentID("relayDeviceCatalog");
+        deviceCatalog.list.setWantsKeyboardFocus(false);
+        deviceCatalog.list.setMouseClickGrabsKeyboardFocus(false);
+        deviceCatalog.list.setRowHeight(26);
+        deviceCatalog.list.getViewport()->setScrollBarThickness(scrollbarMetrics::standard);
         addChildComponent(modulationPanel);
         addChildComponent(modulationDivider);
         addAndMakeVisible(modulationToggle);
@@ -431,6 +446,7 @@ public:
         zoomOut.onClick = [this] { zoomAt(canvas.getLocalBounds().getCentre().toFloat(), 1.0f / 1.2f); };
         zoomIn.onClick = [this] { zoomAt(canvas.getLocalBounds().getCentre().toFloat(), 1.2f); };
         canvas.setName("Routing node canvas");
+        canvas.setComponentID("routingCanvas");
         add.setTooltip("Add an effect, mixer, splitter, sidechain blend, or missing source");
         remove.setTooltip("Delete the selected node, its cables, and any FX on its wet path. Output is retained.");
         bypass.setTooltip("Bypass the selected FX through its host parameter. Bypassed Multiband passes full-band audio on port 0 only.");
@@ -517,6 +533,14 @@ public:
         neon = value;
         const auto theme = componentTheme(*this, neon);
         const auto palette = themePalette(theme);
+        deviceFilter.setColour(juce::TextEditor::backgroundColourId, palette.inset);
+        deviceFilter.setColour(juce::TextEditor::textColourId, palette.text);
+        deviceFilter.setColour(juce::TextEditor::outlineColourId, palette.border);
+        deviceFilter.setColour(juce::TextEditor::focusedOutlineColourId, palette.accent);
+        deviceFilter.setFont(themeFont(theme, 12.0f));
+        deviceFilter.setTextToShowWhenEmpty("Find device", palette.muted);
+        deviceCatalog.list.setColour(juce::ListBox::backgroundColourId, palette.inset);
+        deviceCatalog.list.repaint();
         if (volumeMatch) volumeMatch->refreshTheme();
         status.setFont(themeFont(theme, 12.0f));
         inspectorTitle.setFont(themeFont(theme, 14.0f, juce::Font::bold));
@@ -557,7 +581,10 @@ public:
         const auto palette = themePalette(theme);
         const bool grass = theme == Theme::grass;
         const auto time = fluidAnimationSeconds(*this);
-        background.paint(g, getLocalBounds(), palette.background, grass ? palette.secondary : palette.accent, time);
+        if (usesRelayLayout())
+            paintRelayChrome(g, palette);
+        else
+            background.paint(g, getLocalBounds(), palette.background, grass ? palette.secondary : palette.accent, time);
         if (grass && inspectorVisible && !inspector.getBounds().isEmpty())
             inspectorBackground.paint(g, inspector.getBounds(), palette.panel, palette.accent, time, .65f);
         g.setColour(palette.border);
@@ -567,8 +594,12 @@ public:
             g.drawHorizontalLine(modulationDivider.getBounds().getCentreY(), float(canvas.getX()), float(canvas.getRight()));
         g.setColour(palette.muted);
         g.setFont(themeFont(theme, 11.5f));
-        g.drawText("Output drag: move / empty drop disconnects  |  Ctrl/Cmd+drag output: source  |  Wheel: zoom  |  Alt/middle drag: pan",
-                   12, hintTop, getWidth() - 24, 22, juce::Justification::centredLeft);
+        if (usesRelayLayout())
+            g.drawFittedText("Drag jacks to patch   |   Wheel zooms   |   Alt-drag pans", relayGraphHeading.withTrimmedLeft(96),
+                             juce::Justification::centredLeft, 1, .8f);
+        else
+            g.drawText("Output drag: move / empty drop disconnects  |  Ctrl/Cmd+drag output: source  |  Wheel: zoom  |  Alt/middle drag: pan",
+                       12, hintTop, getWidth() - 24, 22, juce::Justification::centredLeft);
     }
     void resized() override {
         constexpr int inset = 12, gap = actionButtonStyle::gap, rowHeight = FooterActionButton::rowHeight;
@@ -577,6 +608,12 @@ public:
         inspectorToggle.setTooltip(inspectorVisible ? "Hide inspector (sticky)" : "Show inspector");
         const int toggleWidth = juce::jmax(32, inspectorToggle.widthToFit());
         inspectorToggle.setBounds(right - toggleWidth, inset, toggleWidth, rowHeight);
+        if (usesRelayLayout()) {
+            layoutRelay();
+            return;
+        }
+        deviceFilter.setVisible(false);
+        deviceCatalog.list.setVisible(false);
 
         const int bypassWidth = juce::jmax(bypass.widthToFit("Bypass FX"), bypass.widthToFit("Enable FX"));
         int buttonX = inset, rowY = inset, rowRight = inspectorToggle.getX() - gap;
@@ -659,7 +696,109 @@ public:
     std::function<void(const juce::String&)> onRevealParameter;
 private:
     int hintTop = 43;
+    bool usesRelayLayout() const {
+        return themeDescriptor(componentTheme(*this, neon)).routingLayout == RoutingLayoutStyle::relay;
+    }
+    int relayRailWidth() const {
+        if (getWidth() < 740) return 66;
+        return getWidth() < 1040 ? 154 : 178;
+    }
+    void layoutRelay() {
+        constexpr int margin = 10, gap = 8, headHeight = 24, rowHeight = FooterActionButton::rowHeight;
+        const int right = getWidth() - margin;
+        int x = margin;
+        int y = margin + headHeight;
+        const int bypassWidth = juce::jmax(bypass.widthToFit("Bypass FX"), bypass.widthToFit("Enable FX"));
+        for (auto* button : {&add, &undo, &redo, &fit, &zoomOut, &zoomIn, &expandAll, &collapseAll, &remove, &bypass}) {
+            const int width = juce::jmax(rowHeight, button == &bypass ? bypassWidth : button->widthToFit());
+            if (x != margin && x + width > right) { x = margin; y += rowHeight + 4; }
+            button->setBounds(x, y, width, rowHeight);
+            x += width + 5;
+        }
+        relayToolbar = {margin, margin, right - margin, y + rowHeight + 6 - margin};
+        const int top = relayToolbar.getBottom() + gap;
+        const int bottom = getHeight() - 40;
+        const int railWidth = relayRailWidth();
+        const bool showDevices = railWidth > 66;
+        const int inspectorWidth = inspectorVisible ? constrainedInspectorWidth(desiredInspectorWidth) : 0;
+        const int inspectorX = right - inspectorWidth;
+        const int graphX = margin + railWidth + gap;
+        const int graphRight = inspectorVisible ? inspectorX - 2 * gap : right;
+        const int graphWidth = juce::jmax(1, graphRight - graphX);
+        const int graphTop = top + headHeight;
+        const bool showModulation = modulationVisible && selectedModulator != 0;
+        const int modulationHeight = constrainedModulationHeight(desiredModulationHeight, graphTop);
+        const int stripTop = showModulation ? bottom - modulationHeight : bottom;
+
+        relayRail = {margin, top, railWidth, juce::jmax(0, bottom - top)};
+        relayGraphHeading = {graphX, top, graphWidth, headHeight};
+        relayInspector = {inspectorX, top, inspectorWidth, juce::jmax(0, bottom - top)};
+        canvas.setBounds(graphX, graphTop, graphWidth, juce::jmax(0, stripTop - graphTop - 8));
+        inspector.setVisible(inspectorVisible);
+        inspectorDivider.setVisible(inspectorVisible);
+        inspector.setBounds(relayInspector.withTrimmedTop(headHeight).reduced(4, 0));
+        inspectorDivider.setBounds(inspectorX - 13, top, 10, juce::jmax(0, bottom - top));
+        if (inspectorVisible)
+            inspectorToggle.setBounds(right - 33, top, 32, headHeight);
+        else
+            inspectorToggle.setBounds(right - 34, margin, 32, headHeight);
+        assignmentBanner.setBounds(graphRight - juce::jmin(graphWidth, 300), top,
+                                   juce::jmin(graphWidth, 300), headHeight);
+        assignmentBanner.toFront(false);
+
+        deviceFilter.setVisible(showDevices);
+        deviceCatalog.list.setVisible(showDevices);
+        const int separator = showDevices ? juce::jmax(graphTop + 112, bottom - juce::jlimit(110, 178, (bottom - top) / 4))
+                                          : top;
+        const auto sidebar = relayRail.reduced(5, 0);
+        if (showDevices) {
+            deviceFilter.setBounds(sidebar.withY(graphTop).withHeight(27));
+            deviceCatalog.list.setBounds(sidebar.withY(graphTop + 32).withHeight(juce::jmax(0, separator - graphTop - 36)));
+            refreshDeviceCatalog();
+        }
+        addModulator.setBounds(sidebar.withY(separator + 3).withHeight(26));
+        modulatorViewport.setBounds(sidebar.withY(separator + 32).withHeight(juce::jmax(0, bottom - separator - 35)));
+        modulatorStrip.setSize(juce::jmax(1, sidebar.getWidth() - modulatorViewport.getScrollBarThickness()), int(modulatorButtons.size()) * 44);
+        for (size_t i = 0; i < modulatorButtons.size(); ++i)
+            modulatorButtons[i]->setBounds(0, int(i) * 44, modulatorStrip.getWidth(), 41);
+        modulationToggle.setButtonText(modulationVisible ? "v" : "^");
+        modulationToggle.setTooltip(modulationVisible ? "Hide modulation editor (sticky)" : "Show modulation editor");
+        modulationToggle.setBounds(graphRight - 32, bottom + 3, 30, 26);
+        modulationDivider.setVisible(showModulation);
+        modulationPanel.setVisible(showModulation);
+        modulationDivider.setBounds(graphX, stripTop - 8, graphWidth, 8);
+        modulationPanel.setBounds(graphX, stripTop, graphWidth, modulationHeight);
+        status.setBounds(margin, bottom + 3, juce::jmax(0, graphRight - margin - 36), 27);
+        layoutInspector();
+        syncNodeCards();
+    }
+    void paintRelayChrome(juce::Graphics& g, const ThemePalette& p) const {
+        g.fillAll(p.background);
+        const auto plate = [&](juce::Rectangle<int> r) {
+            if (r.isEmpty()) return;
+            g.setColour(p.panel); g.fillRect(r);
+            g.setColour(p.border); g.drawRect(r);
+        };
+        plate(relayToolbar);
+        plate(relayRail);
+        plate(relayGraphHeading);
+        plate(relayInspector);
+        const auto label = [&](const char* title, juce::Rectangle<int> r) {
+            g.setColour(p.accent);
+            g.setFont(themeFont(*this, 12.f, juce::Font::bold));
+            g.drawText(title, r.withHeight(24).withTrimmedLeft(8), juce::Justification::centredLeft);
+        };
+        label("ROUTING PATCH", relayToolbar);
+        if (relayRailWidth() > 66) label("DEVICES", relayRail);
+        label("SIGNAL FLOW", relayGraphHeading);
+        if (inspectorVisible) label("NODE INSPECTOR", relayInspector);
+    }
     int constrainedInspectorWidth(int desired) const {
+        if (usesRelayLayout()) {
+            const int available = getWidth() - relayRailWidth() - 44;
+            const int graphSpace = juce::jlimit(100, 340, available - 320);
+            return juce::jmax(0, juce::jmin(juce::jlimit(320, 480, desired), available - graphSpace));
+        }
         // Match resized(): rail 66 + margins/gap 56 + canvas minimum 100.
         const int available = juce::jmax(0, getWidth() - 222);
         return juce::jmin(juce::jlimit(320, 480, desired), available);
@@ -1309,8 +1448,18 @@ private:
     juce::Point<float> toWorld(juce::Point<float> p) const { return (p - pan) / zoom; }
     juce::Path cable(juce::Point<float> a, juce::Point<float> b) const {
         a = toScreen(a); b = toScreen(b);
+        juce::Path p;
+        p.startNewSubPath(a);
+        if (usesRelayLayout() && b.x - a.x > 24.f) {
+            const float middle = (a.x + b.x) * .5f;
+            p.lineTo(middle, a.y);
+            p.lineTo(middle, b.y);
+            p.lineTo(b);
+            return p.createPathWithRoundedCorners(5.f);
+        }
         const float bend = juce::jmax(35.0f, std::abs(b.x - a.x) * 0.45f);
-        juce::Path p; p.startNewSubPath(a); p.cubicTo(a.x + bend, a.y, b.x - bend, b.y, b.x, b.y); return p;
+        p.cubicTo(a.x + bend, a.y, b.x - bend, b.y, b.x, b.y);
+        return p;
     }
     juce::Path displayedCablePath(const DisplayLink& item) const {
         const auto& l = item.link;
@@ -1387,6 +1536,7 @@ private:
         const auto theme = componentTheme(*this, neon);
         const auto palette = themePalette(theme);
         const bool grass = theme == Theme::grass;
+        const bool relay = usesRelayLayout();
         const bool hasSidechain = sidechainAvailable();
         const auto sidechainAccent = sidechainColour();
         if (themeDescriptor(theme).material == CanvasMaterial::pixelDirt)
@@ -1400,8 +1550,16 @@ private:
         const float originX = std::fmod(pan.x, step), originY = std::fmod(pan.y, step);
         const float firstX = originX + std::floor((clip.getX() - originX) / step) * step;
         const float firstY = originY + std::floor((clip.getY() - originY) / step) * step;
-        for (float x = firstX; x < clip.getRight(); x += step)
-            for (float y = firstY; y < clip.getBottom(); y += step) g.fillRect(x, y, 1.0f, 1.0f);
+        if (relay) {
+            g.setColour(palette.accent.withAlpha(.18f));
+            const float band = 52.0f * zoom;
+            const float laneOrigin = std::fmod(pan.y, band);
+            for (float y = laneOrigin + std::floor((clip.getY() - laneOrigin) / band) * band; y < clip.getBottom(); y += band)
+                g.fillRect(float(clip.getX()), y, float(clip.getWidth()), 1.f);
+        } else {
+            for (float x = firstX; x < clip.getRight(); x += step)
+                for (float y = firstY; y < clip.getBottom(); y += step) g.fillRect(x, y, 1.0f, 1.0f);
+        }
         for (const auto& item : paintedLinks) {
             const int i = item.index;
             if (i == rewiringLink) continue;
@@ -1460,6 +1618,10 @@ private:
             g.fillRect(face.withHeight(30));
             g.setColour(n.id == selectedNode ? nodeAccent : palette.border);
             g.drawRect(face, n.id == selectedNode ? 3.0f : 2.0f);
+            if (relay) {
+                g.setColour(n.type == NodeType::output ? palette.secondary : nodeAccent);
+                g.fillRect(1.f, 1.f, 4.f, 28.f);
+            }
             g.setColour(nodeAccent.withAlpha(.55f));
             g.fillRect(0.0f, 29.0f, face.getWidth(), 1.0f);
             g.setFont(themeFont(theme, 14.0f, juce::Font::bold));
@@ -2184,6 +2346,7 @@ private:
         return accepted;
     }
     void updateButtons() {
+        refreshDeviceCatalog();
         undo.setEnabled(!undoStates.empty()); redo.setEnabled(!redoStates.empty());
 
         DisplayLink item;
@@ -2285,13 +2448,6 @@ private:
     int effectCount() const {
         return int(std::count_if(graph.nodes.begin(), graph.nodes.end(), [](const auto& n) { return isEffect(n.type); }));
     }
-    void appendFxChoices(juce::PopupMenu& menu, bool enabled) const {
-        for (const auto& choice : fxChoices) {
-            if (choice.type == NodeType::delay || choice.type == NodeType::gain) menu.addSeparator();
-            if (choice.type == NodeType::gain) menu.addSectionHeader("Utilities / filters");
-            menu.addItem(choice.id, choice.label, enabled);
-        }
-    }
     void showNodeMenu() {
         juce::PopupMenu menu; menu.setLookAndFeel(&getLookAndFeel());
         const auto* n = node(selectedNode);
@@ -2308,31 +2464,117 @@ private:
             else if (result == 3) safe->duplicateDryWet();
         });
     }
-    juce::PopupMenu makeAddMenu() {
-        juce::PopupMenu menu; menu.setLookAndFeel(&getLookAndFeel());
+    struct CatalogEntry {
+        int id = 0;
+        juce::String label;
+        bool enabled = false;
+        bool operator==(const CatalogEntry&) const = default;
+    };
+    std::vector<CatalogEntry> addCatalog() const {
         const int effects = effectCount();
         const bool room = graph.nodes.size() < size_t(RoutingExecutor::maxNodes);
         const bool freeFxSlot = nextFxNodeId() != 0;
-        menu.addSectionHeader(freeFxSlot ? "Independent FX | 15 automation slots"
-                                        : "No unused FX slots | deleted slots cannot be reused");
-        appendFxChoices(menu, room && effects < 16 && freeFxSlot);
-        menu.addSeparator();
-        menu.addItem(3, "Dry / Wet Mix", room);
-        menu.addItem(300, "Splitter | full-level A / B duplicates", room);
-        menu.addSeparator();
-        menu.addItem(10, "Restore Lead source", room && !hasSource(-1));
-        menu.addItem(41, "Sidechain | external host input (unwired)", room && !node(sidechainNodeId));
+        std::vector<CatalogEntry> entries{{0, freeFxSlot ? "Independent FX | 15 automation slots"
+                                                        : "No unused FX slots | deleted slots cannot be reused"}};
+        for (const auto& choice : fxChoices) {
+            if (choice.type == NodeType::delay || choice.type == NodeType::gain) entries.emplace_back();
+            if (choice.type == NodeType::gain) entries.push_back({0, "Utilities / filters"});
+            entries.push_back({choice.id, choice.label, room && effects < 16 && freeFxSlot});
+        }
+        entries.push_back({0, "Routing"});
+        entries.push_back({3, "Dry / Wet Mix", room});
+        entries.push_back({300, "Splitter | full-level A / B duplicates", room});
+        entries.push_back({0, "Sources and main path"});
+        entries.push_back({10, "Restore Lead source", room && !hasSource(-1)});
+        entries.push_back({41, "Sidechain | external host input (unwired)", room && !node(sidechainNodeId)});
         const auto* blend = node(sidechainBlendNodeId);
         if (blend && blend->type == NodeType::sidechainBlend) {
-            menu.addItem(42, "Show Sidechain Blend");
+            entries.push_back({42, "Show Sidechain Blend", true});
         } else {
-            menu.addItem(42, "Insert Sidechain Blend on main Lead path", room && !blend);
-            menu.addItem(43, "Add Sidechain Blend (unwired)", room && !blend);
+            entries.push_back({42, "Insert Sidechain Blend on main Lead path", room && !blend});
+            entries.push_back({43, "Add Sidechain Blend (unwired)", room && !blend});
         }
         for (int i = 0; i < 8; ++i) if (voicePresent(i))
-            menu.addItem(20 + i, "Restore Voice " + juce::String(i + 1) + " source", room && !hasSource(i));
-        menu.addItem(40, "Restore main Chorale", room && !node(12) && effects < 16);
+            entries.push_back({20 + i, "Restore Voice " + juce::String(i + 1) + " source", room && !hasSource(i)});
+        entries.push_back({40, "Restore main Chorale", room && !node(12) && effects < 16});
+        return entries;
+    }
+    juce::PopupMenu makeAddMenu() {
+        juce::PopupMenu menu; menu.setLookAndFeel(&getLookAndFeel());
+        for (const auto& item : addCatalog()) {
+            if (item.id != 0) menu.addItem(item.id, item.label, item.enabled);
+            else if (item.label.isEmpty() || item.label == "Routing" || item.label == "Sources and main path")
+                menu.addSeparator();
+            else menu.addSectionHeader(item.label);
+        }
         return menu;
+    }
+    class DeviceCatalog final : public juce::ListBoxModel {
+    public:
+        explicit DeviceCatalog(RoutingPanel& panel) : panel(panel), list("Device library", this) {}
+        ~DeviceCatalog() override { list.setModel(nullptr); }
+
+        void refresh(const juce::String& filter) {
+            std::vector<CatalogEntry> next;
+            CatalogEntry heading;
+            for (const auto& entry : panel.addCatalog()) {
+                if (entry.id == 0) {
+                    if (entry.label.isNotEmpty()) heading = entry;
+                    continue;
+                }
+                if (!entry.label.containsIgnoreCase(filter)) continue;
+                if (heading.label.isNotEmpty()) {
+                    next.push_back(heading);
+                    heading = {};
+                }
+                next.push_back(entry);
+            }
+            if (next == rows) return;
+            rows = std::move(next);
+            list.updateContent();
+            detail::passiveControl(list);
+            list.repaint();
+        }
+        int getNumRows() override { return int(rows.size()); }
+        void paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected) override {
+            if (!juce::isPositiveAndBelow(row, getNumRows())) return;
+            const auto& item = rows[size_t(row)];
+            const auto p = themePalette(panel);
+            const auto area = juce::Rectangle<int>(0, 0, width, height).reduced(6, 0);
+            const bool heading = item.id == 0;
+            if (heading || (selected && item.enabled)) {
+                g.setColour(heading ? p.panel : p.accent.withAlpha(.18f));
+                g.fillRect(0, 0, width, height);
+            }
+            g.setColour(heading ? p.accent : item.enabled ? p.text : p.muted.withAlpha(.6f));
+            const auto name = item.label.upToFirstOccurrenceOf(" | ", false, false);
+            g.setFont(typography::fit(themeFont(panel, 12.f, heading ? juce::Font::bold : juce::Font::plain), name, area));
+            g.drawText(name, area, juce::Justification::centredLeft);
+        }
+        juce::String getTooltipForRow(int row) override {
+            return juce::isPositiveAndBelow(row, getNumRows()) ? rows[size_t(row)].label : juce::String{};
+        }
+        void listBoxItemClicked(int row, const juce::MouseEvent& event) override {
+            if (event.mods.isPopupMenu() || event.getNumberOfClicks() > 1 || !juce::isPositiveAndBelow(row, getNumRows())) return;
+            const auto entry = rows[size_t(row)];
+            if (entry.id == 0 || !entry.enabled) return;
+            panel.deviceFilter.giveAwayKeyboardFocus();
+            panel.refreshGraphFromOwner();
+            // Validate again against the live graph before handing off to the existing add action.
+            for (const auto& current : panel.addCatalog()) {
+                if (current.id != entry.id || !current.enabled) continue;
+                panel.addNode(entry.id, panel.toWorld(panel.canvas.getLocalBounds().getCentre().toFloat()));
+                break;
+            }
+        }
+    private:
+        RoutingPanel& panel;
+        std::vector<CatalogEntry> rows;
+    public:
+        juce::ListBox list;
+    };
+    void refreshDeviceCatalog() {
+        if (deviceCatalog.list.isVisible()) deviceCatalog.refresh(deviceFilter.getText().trim());
     }
     void showAddMenu(bool atCursor) {
         refreshGraphFromOwner();
@@ -2886,6 +3128,9 @@ private:
     std::vector<EditState> undoStates, redoStates;
     EditState dragBefore;
     FooterActionButton add, undo, redo, remove, bypass, fit, zoomOut, zoomIn, expandAll, collapseAll, inspectorToggle;
+    juce::TextEditor deviceFilter;
+    DeviceCatalog deviceCatalog{*this};
+    juce::Rectangle<int> relayToolbar, relayRail, relayGraphHeading, relayInspector;
     juce::TextButton disconnect;
         modulationui::Button fxOn;
         std::unique_ptr<VolumeMatchControls> volumeMatch;

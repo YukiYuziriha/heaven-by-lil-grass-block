@@ -566,6 +566,7 @@ void Editor::resized() {
     // The textured slider has an 8 px top lane, even without a value field.
     globalMix.setBounds(right - 185, headerButtonY - 8, 90, headerButtonHeight + 8);
     const bool alignTabs = alignProto == "A" || alignProto == "D";
+    const bool relayShell = themeDescriptor(componentTheme(*this)).routingLayout == RoutingLayoutStyle::relay;
     theme.setBounds(alignTabs ? right - 326 : right - 332, headerButtonY, alignTabs ? 132 : 138, headerButtonHeight);
     versionLabel.setBounds(right - 332, 53, 138, 13);
 
@@ -583,16 +584,21 @@ void Editor::resized() {
             button.setBounds(views.removeFromLeft(width));
             views.removeFromLeft(gap);
         };
-        placeView(stackTab, 52);
-        placeView(routingTab, 64);
+        if (relayShell) {
+            placeView(routingTab, 64);
+            placeView(stackTab, 52);
+        } else {
+            placeView(stackTab, 52);
+            placeView(routingTab, 64);
+        }
         placeView(fxOnlyTab, 62);
         alignTab.setBounds(views.removeFromLeft(54));
     } else {
-        stackTab.setBounds(left + 324, headerButtonY, 66, headerButtonHeight);
-        routingTab.setBounds(left + 396, headerButtonY, 80, headerButtonHeight);
+        stackTab.setBounds(left + (relayShell ? 410 : 324), headerButtonY, 66, headerButtonHeight);
+        routingTab.setBounds(left + (relayShell ? 324 : 396), headerButtonY, 80, headerButtonHeight);
         fxOnlyTab.setBounds(left + 482, headerButtonY, 76, headerButtonHeight);
     }
-    settings.setBounds(left + 35, 22, 32, 32);
+    settings.setBounds(left + (relayShell ? 186 : 35), 22, 32, 32);
     const bool routingStrip = alignPanel && alignProto == "C" && routing;
     const int routingTop = routingStrip ? 100 + AlignPanel::stripHeight(AlignPanel::Layout::routingStrip) + 8 : 100;
     routingPanel.setBounds(18, routingTop, jmax(0, getWidth() - 36), jmax(0, contentHeight - routingTop - 18));
@@ -965,8 +971,10 @@ void Editor::drawCanvas(Graphics& g) {
     g.setColour(p.accent);
     g.fillRect(18, 14, 4, 50);
 
-    text(*this, g, "HEAVEN", {78, 16, 142, 27}, p.text, 23.0f, true);
-    text(*this, g, "by lil grass block", {78, 42, 142, 18}, p.text, 12.0f);
+    const bool relayShell = themeDescriptor(skin).routingLayout == RoutingLayoutStyle::relay;
+    const int mastheadX = relayShell ? 31 : 78;
+    text(*this, g, "HEAVEN", {mastheadX, 16, 142, 27}, p.text, 23.0f, true);
+    text(*this, g, "by lil grass block", {mastheadX, 42, 142, 18}, relayShell ? p.muted : p.text, 12.0f);
 
     if (view == View::align) {
         g.addTransform(AffineTransform::translation(float(headerWidth / 2 - 398), 0.f));

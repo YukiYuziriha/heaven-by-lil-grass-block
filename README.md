@@ -108,7 +108,7 @@ Build per-voice or main-bus chains, branch into parallel FX, or patch effects in
 
 ![Grass Block Stack at 100% Motion, with pixel-style controls, voice cards and moving meters](docs/showcase/grass-block-stack.gif)
 
-Open the skin dropdown in the header to choose **Device**, **Neon**, **Spectral**, **Grass Block**, or **Meadow**. Meadow pairs muted green accents with an original pixel-dirt background. Skins share the same controls and audio engine. New instances start in Neon. Saved patches retain their skin.
+Open the skin dropdown in the header to choose **Device**, **Neon**, **Spectral**, **Grass Block**, or **Meadow**. Meadow pairs muted green accents and an original pixel-dirt background with the Relay Routing layout. Relay puts a searchable device library on the left, the editable graph in the center, and the live inspector on the right. Skins share the same audio engine. New instances start in Neon. Saved patches retain their skin.
 
 [Browse earlier effect demos and capture notes](docs/showcase/README.md).
 

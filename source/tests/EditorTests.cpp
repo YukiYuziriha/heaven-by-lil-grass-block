@@ -671,6 +671,67 @@ void skinDropdownAndRecall() {
     saveSnapshot(*editor, "editor-meadow-routing.png");
 }
 
+void relayRoutingLayout() {
+    using namespace vocalstack;
+    auto owner = std::make_unique<Processor>();
+    auto editor = std::unique_ptr<juce::AudioProcessorEditor>(owner->createEditor());
+    editor->setVisible(true);
+    auto* routingTab = findButton(*editor, "Routing");
+    expect(routingTab != nullptr, "Routing tab missing");
+    routingTab->onClick();
+    auto* routing = toneUiTests::find<RoutingPanel>(*editor, [](auto&) { return true; });
+    auto* selector = toneUiTests::find<juce::ComboBox>(*editor, [](auto& box) {
+        return box.getComponentID() == "skinSelector";
+    });
+    expect(routing && selector, "Routing panel or skin dropdown missing");
+    auto* canvas = toneUiTests::find<juce::Component>(*routing, [](auto& c) { return c.getComponentID() == "routingCanvas"; });
+    auto* inspector = toneUiTests::find<juce::Component>(*routing, [](auto& c) { return c.getComponentID() == "routingInspector"; });
+    auto* devices = toneUiTests::find<juce::ListBox>(*routing, [](auto& c) { return c.getComponentID() == "relayDeviceCatalog"; });
+    auto* filter = toneUiTests::find<juce::TextEditor>(*routing, [](auto& c) { return c.getComponentID() == "relayDeviceFilter"; });
+    expect(canvas && inspector && devices && filter, "Routing layout test components missing");
+    const auto classicBounds = canvas->getBounds();
+    expect(!devices->isVisible(), "Classic skins must retain their original layout");
+    if (auto* fit = findButton(*routing, "Fit")) fit->onClick();
+    saveSnapshot(*editor, "routing-classic-layout.png");
+
+    selector->setSelectedId(int(Theme::meadow) + 1, juce::sendNotificationSync);
+    expect(devices->isVisible() && filter->isVisible() && inspector->isVisible(), "Relay is missing a workspace pane");
+    expect(devices->getRight() < canvas->getX() && canvas->getRight() < inspector->getX(),
+           "Relay panes are not in device, graph, inspector order");
+    expect(canvas->getX() > classicBounds.getX() && canvas->getWidth() >= 300,
+           "Relay graph was not reflowed or lost useful width");
+    if (auto* fit = findButton(*routing, "Fit")) fit->onClick();
+    saveSnapshot(*editor, "routing-meadow-relay-layout.png");
+
+    auto* catalog = devices->getModel();
+    expect(catalog && catalog->getNumRows() >= 22, "Relay catalog does not expose the real FX list");
+    filter->setText("full-level A / B", false);
+    filter->onTextChange();
+    expect(catalog->getNumRows() == 2 && catalog->getTooltipForRow(1).startsWith("Splitter"),
+           "Filter did not find the full Splitter description");
+    const auto before = owner->getRoutingGraph().nodes.size();
+    const auto now = juce::Time::getCurrentTime();
+    const juce::MouseEvent click{juce::Desktop::getInstance().getMainMouseSource(), {8, 8},
+        juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), 1, 0, 0, 0, 0,
+        devices, devices, now, {8, 8}, now, 1, false};
+    catalog->listBoxItemClicked(1, click);
+    expect(owner->getRoutingGraph().nodes.size() == before + 1, "Device browser did not add a real routing node");
+    auto* undo = findButton(*routing, "Undo");
+    expect(undo != nullptr && undo->isEnabled(), "Device browser did not use graph undo history");
+    undo->onClick();
+    expect(owner->getRoutingGraph().nodes.size() == before, "Undo failed to remove the added node");
+
+    const auto frame = routing->getBounds();
+    routing->setSize(680, frame.getHeight());
+    auto* addMenu = findButton(*routing, "+ Node");
+    expect(!devices->isVisible() && addMenu && addMenu->isVisible(),
+           "Compact Relay must retain the full node menu");
+    expect(canvas->getWidth() >= 100 && canvas->getRight() < inspector->getX(), "Compact Relay panes overlap");
+    routing->setBounds(frame);
+    selector->setSelectedId(int(Theme::neon) + 1, juce::sendNotificationSync);
+    expect(!devices->isVisible() && canvas->getBounds() == classicBounds, "Switching back did not restore classic geometry");
+}
+
 void editorSkin(int theme) {
     std::unique_ptr<Processor> ownerStorage = std::make_unique<Processor>();
     Processor& owner = *ownerStorage;
@@ -1289,6 +1350,7 @@ int main(int argc, char** argv) {
         {"Interrupted expanded drags close host gestures before unmount", routingExpansion::interruptedDrags},
         {"Unfinished expanded numeric entry cancels and releases edit scope", routingExpansion::unfinishedTextEntry},
         {"Skin dropdown and Meadow recall", skinDropdownAndRecall},
+        {"Meadow Relay routing layout and device browser", relayRoutingLayout},
         {"Device editor and PNG", deviceEditor},
         {"Neon editor and PNG", neonEditor},
         {"Spectral editor and PNG", spectralEditor}

@@ -297,8 +297,11 @@ automation controls, not continuous LFO targets. The footer preset browser saves
 full patches. Copy settings/Paste transfers settings between instances. Open
 the skin dropdown in the header to choose **Device**, **Neon**, **Spectral**,
 **Grass Block**, or **Meadow**. Fresh instances start in Neon. Meadow uses
-Pixelify Sans and a muted pixel-dirt background. Skin selection changes the
-appearance only and is saved with the patch.
+Pixelify Sans and a muted pixel-dirt background. Its Relay Routing layout
+places a searchable device library beside the signal graph and the node
+inspector. Click a device to add it. The **+ Node** menu has the same catalog
+and stays available in compact windows. Skin selection is saved with the patch
+and leaves its audio routing and processing intact.
 
 Input/output meters show **RMS and sample peak**, not LUFS or true peak.
 Compressor/Gate histories show measured attenuation; Morph spectra show analysis
