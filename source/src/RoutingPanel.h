@@ -539,13 +539,21 @@ public:
         deviceFilter.setColour(juce::TextEditor::focusedOutlineColourId, palette.accent);
         deviceFilter.setFont(themeFont(theme, 12.0f));
         deviceFilter.setTextToShowWhenEmpty("Find device", palette.muted);
-        deviceCatalog.list.setColour(juce::ListBox::backgroundColourId, palette.inset);
+        deviceCatalog.list.setColour(juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
         deviceCatalog.list.repaint();
         if (volumeMatch) volumeMatch->refreshTheme();
         status.setFont(themeFont(theme, 12.0f));
         inspectorTitle.setFont(themeFont(theme, 14.0f, juce::Font::bold));
         inspectorInfo.setFont(themeFont(theme, (tonePanel || spectralPanel || harmonicsPanel || creativePanel || utilityPanel) ? 11.0f : 12.0f));
         const auto* selected = node(selectedNode);
+        if (!selected && selectedLink < 0 && inspectorVisible) {
+            const bool relay = usesRelayChrome(theme);
+            inspectorTitle.setText(relay ? "No node selected" : "ROUTING INSPECTOR", juce::dontSendNotification);
+            inspectorInfo.setText(relay ? "Select a node or cable to edit it." : routingInspectorHelp(), juce::dontSendNotification);
+            inspectorInfo.setTooltip(relay ? routingInspectorHelp() : juce::String{});
+        } else {
+            inspectorInfo.setTooltip({});
+        }
         inspectorTitle.setColour(juce::Label::textColourId,
             selected && selected->type == NodeType::sidechain ? sidechainColour() : palette.text);
         inspectorInfo.setColour(juce::Label::textColourId, palette.muted);
@@ -594,10 +602,15 @@ public:
             g.drawHorizontalLine(modulationDivider.getBounds().getCentreY(), float(canvas.getX()), float(canvas.getRight()));
         g.setColour(palette.muted);
         g.setFont(themeFont(theme, 11.5f));
-        if (usesRelayLayout())
-            g.drawFittedText("Drag jacks to patch   |   Wheel zooms   |   Alt-drag pans", relayGraphHeading.withTrimmedLeft(96),
-                             juce::Justification::centredLeft, 1, .8f);
-        else
+        if (usesRelayLayout()) {
+            const auto info = "Drag jacks to patch   |   Wheel zooms   |   Alt-drag pans";
+            const auto labelFont = themeFont(*this, 12.f, juce::Font::bold);
+            const int labelRight = 8 + juce::GlyphArrangement::getStringWidthInt(labelFont, "SIGNAL FLOW");
+            const auto area = relayGraphHeading.withTrimmedLeft(labelRight + 14).withTrimmedRight(8);
+            const auto hintWidth = juce::GlyphArrangement::getStringWidthInt(g.getCurrentFont(), info);
+            if (area.getWidth() >= hintWidth)
+                g.drawText(info, area, juce::Justification::centredRight);
+        } else
             g.drawText("Output drag: move / empty drop disconnects  |  Ctrl/Cmd+drag output: source  |  Wheel: zoom  |  Alt/middle drag: pan",
                        12, hintTop, getWidth() - 24, 22, juce::Justification::centredLeft);
     }
@@ -701,7 +714,7 @@ private:
     }
     int relayRailWidth() const {
         if (getWidth() < 740) return 66;
-        return getWidth() < 1040 ? 154 : 178;
+        return getWidth() < 1040 ? 144 : 168;
     }
     void layoutRelay() {
         constexpr int margin = 10, gap = 8, headHeight = 24, rowHeight = FooterActionButton::rowHeight;
@@ -720,7 +733,10 @@ private:
         const int bottom = getHeight() - 40;
         const int railWidth = relayRailWidth();
         const bool showDevices = railWidth > 66;
-        const int inspectorWidth = inspectorVisible ? constrainedInspectorWidth(desiredInspectorWidth) : 0;
+        const bool inspectorHasSelection = selectedNode != 0 || selectedLink >= 0;
+        const int fullInspectorWidth = constrainedInspectorWidth(desiredInspectorWidth);
+        const int inspectorWidth = !inspectorVisible ? 0
+            : inspectorHasSelection ? fullInspectorWidth : juce::jmin(216, fullInspectorWidth);
         const int inspectorX = right - inspectorWidth;
         const int graphX = margin + railWidth + gap;
         const int graphRight = inspectorVisible ? inspectorX - 2 * gap : right;
@@ -735,7 +751,7 @@ private:
         relayInspector = {inspectorX, top, inspectorWidth, juce::jmax(0, bottom - top)};
         canvas.setBounds(graphX, graphTop, graphWidth, juce::jmax(0, stripTop - graphTop - 8));
         inspector.setVisible(inspectorVisible);
-        inspectorDivider.setVisible(inspectorVisible);
+        inspectorDivider.setVisible(inspectorVisible && inspectorHasSelection);
         inspector.setBounds(relayInspector.withTrimmedTop(headHeight).reduced(4, 0));
         inspectorDivider.setBounds(inspectorX - 13, top, 10, juce::jmax(0, bottom - top));
         if (inspectorVisible)
@@ -775,14 +791,12 @@ private:
     void paintRelayChrome(juce::Graphics& g, const ThemePalette& p) const {
         g.fillAll(p.background);
         const auto plate = [&](juce::Rectangle<int> r) {
-            if (r.isEmpty()) return;
-            g.setColour(p.panel); g.fillRect(r);
-            g.setColour(p.border); g.drawRect(r);
+            paintRelaySurface(g, r.toFloat(), p.panel, p.border.withAlpha(.8f), 7.f);
         };
         plate(relayToolbar);
         plate(relayRail);
         plate(relayGraphHeading);
-        plate(relayInspector);
+        plate(selectedNode == 0 && selectedLink < 0 && inspectorVisible ? relayInspector.withHeight(116) : relayInspector);
         const auto label = [&](const char* title, juce::Rectangle<int> r) {
             g.setColour(p.accent);
             g.setFont(themeFont(*this, 12.f, juce::Font::bold));
@@ -1539,6 +1553,12 @@ private:
         const bool relay = usesRelayLayout();
         const bool hasSidechain = sidechainAvailable();
         const auto sidechainAccent = sidechainColour();
+        const juce::Graphics::ScopedSaveState canvasState(g);
+        if (relay) {
+            juce::Path corners;
+            corners.addRoundedRectangle(canvas.getLocalBounds().toFloat(), 7.f);
+            g.reduceClipRegion(corners);
+        }
         if (themeDescriptor(theme).material == CanvasMaterial::pixelDirt)
             paintPixelDirt(g, canvas.getLocalBounds());
         else
@@ -1551,7 +1571,7 @@ private:
         const float firstX = originX + std::floor((clip.getX() - originX) / step) * step;
         const float firstY = originY + std::floor((clip.getY() - originY) / step) * step;
         if (relay) {
-            g.setColour(palette.accent.withAlpha(.18f));
+            g.setColour(palette.accent.withAlpha(.10f));
             const float band = 52.0f * zoom;
             const float laneOrigin = std::fmod(pan.y, band);
             for (float y = laneOrigin + std::floor((clip.getY() - laneOrigin) / band) * band; y < clip.getBottom(); y += band)
@@ -1610,23 +1630,28 @@ private:
                 g.reduceClipRegion(screen.getSmallestIntegerContainer().expanded(int(std::ceil(6 * zoom))));
                 g.beginTransparencyLayer(inactiveVoiceAlpha);
             }
-            nodeMaterials[n.id].paint(g, screen.toNearestInt(), palette.panel, sidechain || blend ? nodeAccent : accent,
-                                      fluidAnimationSeconds(canvas), .65f, 24);
+            if (!relay)
+                nodeMaterials[n.id].paint(g, screen.toNearestInt(), palette.panel, sidechain || blend ? nodeAccent : accent,
+                                          fluidAnimationSeconds(canvas), .65f, 24);
             g.addTransform(juce::AffineTransform::scale(zoom).translated(screen.getX(), screen.getY()));
             const auto face = juce::Rectangle<float>(0, 0, b.getWidth(), b.getHeight());
-            g.setColour(nodeAccent.withAlpha(0.14f));
-            g.fillRect(face.withHeight(30));
-            g.setColour(n.id == selectedNode ? nodeAccent : palette.border);
-            g.drawRect(face, n.id == selectedNode ? 3.0f : 2.0f);
             if (relay) {
-                g.setColour(n.type == NodeType::output ? palette.secondary : nodeAccent);
-                g.fillRect(1.f, 1.f, 4.f, 28.f);
+                const bool selected = n.id == selectedNode;
+                paintRelaySurface(g, face, palette.panel, selected ? nodeAccent : palette.border, 7.f, selected ? 2.f : 1.f);
+                g.setColour((n.type == NodeType::output ? palette.secondary : nodeAccent).withAlpha(.7f));
+                g.fillRoundedRectangle(4.f, 8.f, 3.f, 14.f, 1.5f);
+            } else {
+                g.setColour(nodeAccent.withAlpha(0.14f));
+                g.fillRect(face.withHeight(30));
+                g.setColour(n.id == selectedNode ? nodeAccent : palette.border);
+                g.drawRect(face, n.id == selectedNode ? 3.0f : 2.0f);
             }
-            g.setColour(nodeAccent.withAlpha(.55f));
-            g.fillRect(0.0f, 29.0f, face.getWidth(), 1.0f);
+            g.setColour((relay ? palette.border : nodeAccent).withAlpha(.55f));
+            const float headerInset = relay ? 4.f : 0.f;
+            g.fillRect(headerInset, 29.0f, face.getWidth() - 2.f * headerInset, 1.0f);
             g.setFont(themeFont(theme, 14.0f, juce::Font::bold));
             g.setColour(palette.text);
-            auto heading = face.toNearestInt().reduced(6, 0).withHeight(30);
+            auto heading = face.toNearestInt().reduced(relay ? 11 : 6, 0).withHeight(30);
             if (expandable(n)) {
                 const auto button = expansionButton(n);
                 const auto r = button.translated(-b.getX(), -b.getY());
@@ -1656,7 +1681,8 @@ private:
                 const bool externalPin = blend && pin == 1;
                 g.setColour(externalPin ? sidechainAccent.withAlpha(count > 0 || !hasSidechain ? 1.f : .65f)
                                          : count > 0 ? accent : palette.muted);
-                g.fillRect(p.x - 5, p.y - 5, 10.0f, 10.0f);
+                if (relay) g.fillEllipse(p.x - 4.5f, p.y - 4.5f, 9.0f, 9.0f);
+                else g.fillRect(p.x - 5, p.y - 5, 10.0f, 10.0f);
                 g.setColour(externalPin ? sidechainAccent : palette.muted);
                 const juce::String name = blend ? (externalPin ? sidechainLabel() : "Lead") : routingInput(n.type, pin).name;
                 g.drawText(name + (count > 1 && !(externalPin && !hasSidechain) ? " x" + juce::String(count) : juce::String()), int(p.x + 9), int(p.y - 9), blend ? 102 : 76, 18, juce::Justification::centredLeft);
@@ -1665,7 +1691,8 @@ private:
                 const auto p = pinPoint(n, pin, true) - b.getTopLeft();
                 const bool silent = n.type == NodeType::crossover && !effectEnabled(n) && pin > 0;
                 g.setColour(silent ? palette.muted : nodeAccent);
-                g.fillRect(p.x - 5, p.y - 5, 10.0f, 10.0f);
+                if (relay) g.fillEllipse(p.x - 4.5f, p.y - 4.5f, 9.0f, 9.0f);
+                else g.fillRect(p.x - 5, p.y - 5, 10.0f, 10.0f);
                 g.setColour(palette.muted);
                 g.drawText(outputName(n, pin), int(p.x - 112), int(p.y - 8), 103, 16, juce::Justification::centredRight);
             }
@@ -2542,10 +2569,10 @@ private:
             const auto p = themePalette(panel);
             const auto area = juce::Rectangle<int>(0, 0, width, height).reduced(6, 0);
             const bool heading = item.id == 0;
-            if (heading || (selected && item.enabled)) {
-                g.setColour(heading ? p.panel : p.accent.withAlpha(.18f));
-                g.fillRect(0, 0, width, height);
-            }
+            if (!heading)
+                paintRelaySurface(g, juce::Rectangle<int>(0, 0, width, height).reduced(2, 2).toFloat(),
+                                  selected && item.enabled ? p.panel.interpolatedWith(p.accent, .14f) : p.inset,
+                                  selected && item.enabled ? p.accent : p.border.withAlpha(.65f), 5.f);
             g.setColour(heading ? p.accent : item.enabled ? p.text : p.muted.withAlpha(.6f));
             const auto name = item.label.upToFirstOccurrenceOf(" | ", false, false);
             g.setFont(typography::fit(themeFont(panel, 12.f, heading ? juce::Font::bold : juce::Font::plain), name, area));
@@ -2704,6 +2731,9 @@ private:
         }
         rebuildInspector();
     }
+    static juce::String routingInspectorHelp() {
+        return "Select a machine to edit its controls.\n\nInputs accept multiple voices with automatic merge compensation. Each output (each Multiband band) has one outgoing cable. Dragging it to another input replaces its existing links; dropping on empty space disconnects them. Saved fanout remains until that output is edited. A click without dragging leaves wiring unchanged. Drop a disconnected node on a highlighted cable to splice it in. A red highlight rejects the drop.\n\nDrag an occupied input end to reconnect; drop it on empty space to disconnect that cable. Ctrl/Command-drag an output to move a cable's source. Wheel zooms at the cursor; Alt/middle-drag pans.\n\nWet Out and Wet Return patch the owner's wet signal before its Mix. Connect a disconnected FX chain to either pin to put it on that wet path. Main and wet routing may not be joined. Absent voices are hidden; muted voices stay visible. Unconnected inputs receive silence; rejected edits retain accepted routing.";
+    }
     void rebuildInspector() {
         validateSelection();
         updateModulationPanel();
@@ -2730,7 +2760,7 @@ private:
             updateButtons(); return;
         }
         inspectorTitle.setText(n ? nodeLabel(*n) : selectedLink >= 0 ? "AUDIO CONNECTION" : "ROUTING INSPECTOR", juce::dontSendNotification);
-        juce::String info = "Select a machine to edit its controls.\n\nInputs accept multiple voices with automatic merge compensation. Each output (each Multiband band) has one outgoing cable. Dragging it to another input replaces its existing links; dropping on empty space disconnects them. Saved fanout remains until that output is edited. A click without dragging leaves wiring unchanged. Drop a disconnected node on a highlighted cable to splice it in. A red highlight rejects the drop.\n\nDrag an occupied input end to reconnect; drop it on empty space to disconnect that cable. Ctrl/Command-drag an output to move a cable's source. Wheel zooms at the cursor; Alt/middle-drag pans.\n\nWet Out and Wet Return patch the owner's wet signal before its Mix. Connect a disconnected FX chain to either pin to put it on that wet path. Main and wet routing may not be joined. Absent voices are hidden; muted voices stay visible. Unconnected inputs receive silence; rejected edits retain accepted routing.";
+        auto info = routingInspectorHelp();
         if (n) {
             info = "Node ID " + juce::String(n->id);
 
@@ -2915,6 +2945,11 @@ private:
     }
     void layoutInspector() {
         inspectorTitle.setBounds(0, 0, inspector.getWidth(), 30);
+        if (usesRelayLayout() && selectedNode == 0 && selectedLink < 0) {
+            inspectorTitle.setBounds(4, 4, inspector.getWidth() - 8, 24);
+            inspectorInfo.setBounds(4, 30, inspector.getWidth() - 8, 43);
+            return;
+        }
                 if (voiceControls) {
                     const int top = 36;
                     toneViewport.setBounds(0, top, inspector.getWidth(), juce::jmax(0, inspector.getHeight() - top));

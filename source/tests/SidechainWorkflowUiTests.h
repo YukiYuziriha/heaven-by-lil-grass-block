@@ -356,10 +356,10 @@ inline void sidechainBlendControls() {
             "Sidechain label did not use the selected theme font");
         if (theme == Theme::neon) require(font.getTypefaceName().startsWith("Oxanium"), "Neon label did not use Oxanium");
         if (theme == Theme::grass || theme == Theme::meadow) {
-            require(font.getTypefaceName() == "Pixelify Sans" && skin->getText() == descriptor.name,
-                "Pixel skin label or font missing");
+            require((font.getTypefaceName() == "Pixelify Sans") == (theme == Theme::grass)
+                    && skin->getText() == descriptor.name, "Skin label or font is incorrect");
             auto copy = std::make_unique<Processor>();
-            require(copy->pasteSettings(owner->settingsText()) && copy->getSkin() == index, "Pixel skin did not round-trip");
+            require(copy->pasteSettings(owner->settingsText()) && copy->getSkin() == index, "Skin did not round-trip");
         }
         if (theme == Theme::grass) capture("grass-block-stack");
         else if (theme == Theme::neon) capture("oxanium-neon-stack");

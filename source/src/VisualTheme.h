@@ -60,8 +60,8 @@ inline constexpr std::array themeDescriptors{
         {0xff191a1e, 0xff24252b, 0xff1e1f24, 0xff383a43, 0xffe3e4ec, 0xff9b9daa, 0xffa390ed, 0xff63caba}},
     ThemeDescriptor{Theme::grass, "Grass Block", Theme::grass, CanvasMaterial::fluid,
         {0xff3f2c20, 0xff26351f, 0xff1a2416, 0xff597447, 0xfff0efdf, 0xffb9c4a5, 0xff7ebe54, 0xffb9855c}},
-    ThemeDescriptor{Theme::meadow, "Meadow", Theme::grass, CanvasMaterial::pixelDirt,
-        {0xff222b20, 0xff2e3829, 0xff161d15, 0xff59654e, 0xfff4f4e5, 0xffbdc6b0, 0xffa9c27d, 0xffd5a77d},
+    ThemeDescriptor{Theme::meadow, "Meadow", Theme::meadow, CanvasMaterial::pixelDirt,
+        {0xff222920, 0xff2b3428, 0xff181f17, 0xff50604a, 0xfff4f4e9, 0xffbcc7b5, 0xffa9c27d, 0xffd5aa86},
         RoutingLayoutStyle::relay}
 };
 
@@ -74,6 +74,19 @@ inline constexpr const ThemeDescriptor& themeDescriptor(int value) noexcept {
 }
 inline constexpr const ThemeDescriptor& themeDescriptor(Theme theme) noexcept { return themeDescriptor(int(theme)); }
 inline constexpr Theme themeFromInt(int value) noexcept { return themeDescriptor(value).id; }
+
+inline bool usesRelayChrome(Theme theme) noexcept {
+    return themeDescriptor(theme).routingLayout == RoutingLayoutStyle::relay;
+}
+
+inline void paintRelaySurface(juce::Graphics& g, juce::Rectangle<float> area, juce::Colour fill,
+                              juce::Colour border, float radius = 7.f, float stroke = 1.f) {
+    if (area.isEmpty()) return;
+    g.setColour(fill);
+    g.fillRoundedRectangle(area, radius);
+    g.setColour(border);
+    g.drawRoundedRectangle(area.reduced(stroke * .5f), radius, stroke);
+}
 
 // The editor publishes before calling legacy setNeon/setFlash setters. Descendants
 // (including controls with a private LookAndFeel) inherit without copying state.
@@ -294,6 +307,10 @@ public:
                                 .withMultipliedAlpha(button.isEnabled() ? 1.f : 0.5f);
         if (hover || down) colour = colour.contrasting(down ? 0.2f : 0.05f);
         const auto bounds = button.getLocalBounds().toFloat().reduced(0.5f);
+        if (usesRelayChrome(componentTheme(button))) {
+            paintRelaySurface(g, bounds, colour, button.findColour(juce::ComboBox::outlineColourId), 5.f);
+            return;
+        }
         { juce::Graphics::ScopedSaveState state(g);
                   g.setOpacity(colour.getFloatAlpha());
                   controlMaterials.paint(g, button, bounds.toNearestInt(), colour.withAlpha(1.f),
@@ -321,10 +338,15 @@ public:
     void drawComboBox(juce::Graphics& g, int width, int height, bool,
                       int, int, int, int, juce::ComboBox& box) override {
         const juce::Rectangle<float> bounds(0.f, 0.f, float(width), float(height));
-        if (bool(box.getProperties()["vocalstackPresetSelector"])) drawPresetSelector(g, bounds.toNearestInt(), box);
-        else controlMaterials.paint(g, box, bounds.toNearestInt(),
+        if (usesRelayChrome(componentTheme(box))) {
+            paintRelaySurface(g, bounds, box.findColour(juce::ComboBox::backgroundColourId),
+                              box.findColour(juce::ComboBox::outlineColourId), 5.f);
+        } else {
+            if (bool(box.getProperties()["vocalstackPresetSelector"])) drawPresetSelector(g, bounds.toNearestInt(), box);
+            else controlMaterials.paint(g, box, bounds.toNearestInt(),
                     box.findColour(juce::ComboBox::backgroundColourId), box.findColour(juce::ComboBox::arrowColourId));
-        g.setColour(box.findColour(juce::ComboBox::outlineColourId)); g.drawRect(bounds.reduced(0.5f), 1.f);
+            g.setColour(box.findColour(juce::ComboBox::outlineColourId)); g.drawRect(bounds.reduced(0.5f), 1.f);
+        }
         juce::Path arrow;
         arrow.startNewSubPath(float(width - 27), float(height) * 0.5f - 2.f);
         arrow.lineTo(float(width - 20), float(height) * 0.5f + 3.f);
@@ -332,10 +354,26 @@ public:
         g.setColour(box.findColour(juce::ComboBox::arrowColourId).withAlpha(box.isEnabled() ? 0.9f : 0.2f));
         g.strokePath(arrow, juce::PathStrokeType(2.f));
     }
+    void drawTextEditorOutline(juce::Graphics& g, int width, int height, juce::TextEditor& editor) override {
+        if (!usesRelayChrome(componentTheme(editor))) {
+            juce::LookAndFeel_V4::drawTextEditorOutline(g, width, height, editor);
+            return;
+        }
+        g.setColour(editor.findColour(editor.hasKeyboardFocus(true) ? juce::TextEditor::focusedOutlineColourId
+                                                                    : juce::TextEditor::outlineColourId));
+        g.drawRoundedRectangle(juce::Rectangle<float>(0.f, 0.f, float(width), float(height)).reduced(.5f), 5.f, 1.f);
+    }
     void drawScrollbar(juce::Graphics& g, juce::ScrollBar& bar, int x, int y, int width, int height,
                        bool vertical, int start, int size, bool hover, bool) override {
         const juce::Rectangle<int> thumb = vertical ? juce::Rectangle<int>(x, start, width, size)
                                                    : juce::Rectangle<int>(start, y, size, height);
+        if (usesRelayChrome(componentTheme(bar))) {
+            g.setColour(juce::Colour(0xff181f17));
+            g.fillRoundedRectangle(float(x), float(y), float(width), float(height), 4.f);
+            g.setColour(juce::Colour(hover ? 0xff92a684 : 0xff64765c));
+            g.fillRoundedRectangle(thumb.toFloat().reduced(2.f), 4.f);
+            return;
+        }
         auto colour = bar.findColour(juce::ScrollBar::thumbColourId);
         const auto trough = bar.findColour(juce::ScrollBar::backgroundColourId);
         if (!trough.isTransparent()) {
@@ -379,6 +417,11 @@ public:
     }
     void fillTextEditorBackground(juce::Graphics& g, int width, int height, juce::TextEditor& editor) override {
         if (editor.findColour(juce::TextEditor::backgroundColourId).isTransparent()) return;
+        if (usesRelayChrome(componentTheme(editor))) {
+            g.setColour(editor.findColour(juce::TextEditor::backgroundColourId));
+            g.fillRoundedRectangle(0.f, 0.f, float(width), float(height), 5.f);
+            return;
+        }
                 juce::Graphics::ScopedSaveState state(g);
                 g.setOpacity(editor.findColour(juce::TextEditor::backgroundColourId).getFloatAlpha());
                 controlMaterials.paint(g, editor, {0, 0, width, height},
@@ -418,17 +461,14 @@ inline ThemePalette themePalette(const juce::Component& component, bool legacyNe
 }
 
 inline void paintPixelDirt(juce::Graphics& g, juce::Rectangle<int> bounds) {
-    // Generate the original texture once at its display pixel size.
-    constexpr int cell = 4;
+    // The muted soil tile is confined to the graph underneath the patch cables.
+    constexpr int cell = 3;
     constexpr int size = 36;
-    struct Tiles { juce::Image dirt, fringe; };
-    static const auto tiles = [] {
-        Tiles result{juce::Image(juce::Image::RGB, size * cell, size * cell, false),
-                     juce::Image(juce::Image::ARGB, size * cell, 8 * cell, true)};
-        juce::Graphics dirt(result.dirt), fringe(result.fringe);
-        constexpr std::array<juce::uint32, 6> soil{0xff2b251e, 0xff30271f, 0xff352a21,
-                                                  0xff3b2e23, 0xff423126, 0xff382c23};
-        constexpr std::array<juce::uint32, 5> green{0xff36422b, 0xff465236, 0xff4e5939, 0xff56603c, 0xff3e4b31};
+    static const auto tile = [] {
+        juce::Image result(juce::Image::RGB, size * cell, size * cell, false);
+        juce::Graphics dirt(result);
+        constexpr std::array<juce::uint32, 6> soil{0xff23241d, 0xff24251e, 0xff25261e,
+                                                  0xff27271f, 0xff29281f, 0xff26251e};
         const auto sample = [](int x, int y, juce::uint32 seed) {
             auto value = juce::uint32(x + 41) * 374761393u ^ juce::uint32(y + 71) * 668265263u ^ seed;
             value = (value ^ (value >> 13)) * 1274126177u;
@@ -442,22 +482,12 @@ inline void paintPixelDirt(juce::Graphics& g, juce::Rectangle<int> bounds) {
                 dirt.fillRect(x * cell, y * cell, cell, cell);
             }
         }
-        for (int x = 0; x < size; ++x) {
-            const int depth = 2 + int(sample(x / 2, 1, 47) % 5);
-            for (int y = 0; y < depth; ++y) {
-                const auto colour = y == depth - 1 ? 0xff2d3525u : green[sample(x, y, 103) % green.size()];
-                fringe.setColour(juce::Colour(colour));
-                fringe.fillRect(x * cell, y * cell, cell, cell);
-            }
-        }
         return result;
     }();
     const juce::Graphics::ScopedSaveState save(g);
     g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
-    g.setTiledImageFill(tiles.dirt, bounds.getX(), bounds.getY(), 1.f);
+    g.setTiledImageFill(tile, bounds.getX(), bounds.getY(), 1.f);
     g.fillRect(bounds);
-    g.setTiledImageFill(tiles.fringe, bounds.getX(), bounds.getY(), 1.f);
-    g.fillRect(bounds.withHeight(juce::jmin(bounds.getHeight(), tiles.fringe.getHeight())));
 }
 
 // Preset footer actions use the editor's inset, clipped button face rather
@@ -480,6 +510,12 @@ private:
         auto fill = lit ? accent : device ? juce::Colour(0xff333733) : palette.panel;
         if (hover) fill = fill.brighter(0.12f);
         if (down) fill = fill.darker(0.12f);
+        if (usesRelayChrome(theme)) {
+            paintRelaySurface(g, area, fill, lit || focused || hover ? accent : palette.border, 5.f);
+            const auto font = typography::fit(actionFont(), getButtonText(), bounds.reduced(actionButtonStyle::textInset, 0));
+            actionButtonStyle::drawText(g, *this, font, lit ? palette.inset : palette.text);
+            return;
+        }
         {
             juce::Graphics::ScopedSaveState state(g);
             juce::Path clip;
@@ -533,8 +569,12 @@ inline void PixelLookAndFeel::getIdealPopupMenuSectionHeaderSizeWithOptions(cons
 inline void PixelLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton& button, bool hover, bool down) {
     const auto p = themePalette(button);
     const auto area = button.getLocalBounds().reduced(1);
-    controlMaterials.paint(g, button, area, down ? p.panel : p.inset, p.accent);
-    g.setColour(hover ? p.accent : p.border); g.drawRect(area);
+    if (usesRelayChrome(componentTheme(button)))
+        paintRelaySurface(g, area.toFloat(), down ? p.panel : p.inset, hover ? p.accent : p.border, 5.f);
+    else {
+        controlMaterials.paint(g, button, area, down ? p.panel : p.inset, p.accent);
+        g.setColour(hover ? p.accent : p.border); g.drawRect(area);
+    }
     auto mark = area.withSizeKeepingCentre(12, 12).withX(area.getX() + 5);
     g.setColour(button.isEnabled() ? p.text : p.muted.withAlpha(.5f));
     g.drawRect(mark);
@@ -549,6 +589,11 @@ inline void PixelLookAndFeel::drawPresetSelector(juce::Graphics& g, juce::Rectan
 inline void PixelLookAndFeel::drawPopupMenuBackgroundWithOptions(juce::Graphics& g, int width, int height,
                                                                                 const juce::PopupMenu::Options& options) {
     const auto p = popupPalette(options);
+    if (usesRelayChrome(popupTheme(options))) {
+        g.fillAll(p.inset);
+        paintRelaySurface(g, {0.f, 0.f, float(width), float(height)}, p.panel, p.border);
+        return;
+    }
     // Popups are separate peers: resolve their originating component, not global defaults.
     menuMaterial.paint(g, {0, 0, width, height}, p.panel, p.accent,
             options.getTargetComponent() ? fluidAnimationSeconds(*options.getTargetComponent()) : decorativePhase, .65f);
@@ -562,8 +607,14 @@ inline void PixelLookAndFeel::drawPopupMenuItemWithOptions(juce::Graphics& g, co
         return;
     }
     if (highlighted && item.isEnabled) {
-        g.setColour(p.accent.withAlpha(.18f)); g.fillRect(area.reduced(2, 0));
-        g.setColour(p.accent); g.drawRect(area.reduced(2, 0));
+        if (usesRelayChrome(popupTheme(options))) {
+            const auto row = area.reduced(4, 1).toFloat();
+            g.setColour(p.accent.withAlpha(.17f));
+            g.fillRoundedRectangle(row, 5.f);
+        } else {
+            g.setColour(p.accent.withAlpha(.18f)); g.fillRect(area.reduced(2, 0));
+            g.setColour(p.accent); g.drawRect(area.reduced(2, 0));
+        }
     }
     g.setColour(item.isEnabled ? p.text : p.muted.withAlpha(.55f));
     g.setFont(themeFont(popupTheme(options), 14.f));

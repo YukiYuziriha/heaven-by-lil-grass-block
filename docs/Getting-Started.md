@@ -297,7 +297,7 @@ automation controls, not continuous LFO targets. The footer preset browser saves
 full patches. Copy settings/Paste transfers settings between instances. Open
 the skin dropdown in the header to choose **Device**, **Neon**, **Spectral**,
 **Grass Block**, or **Meadow**. Fresh instances start in Neon. Meadow uses
-Pixelify Sans and a muted pixel-dirt background. Its Relay Routing layout
+sans-serif controls and a faint soil texture inside the routing graph. Its Relay layout
 places a searchable device library beside the signal graph and the node
 inspector. Click a device to add it. The **+ Node** menu has the same catalog
 and stays available in compact windows. Skin selection is saved with the patch

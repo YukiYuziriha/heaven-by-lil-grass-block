@@ -658,6 +658,8 @@ void skinDropdownAndRecall() {
         expectPassiveControls(*editor);
     }
     expect(owner->settings().advanced == advanced, "Switching skin changed Stack activation");
+    expect(selector->getLookAndFeel().getComboBoxFont(*selector).getTypefaceName() != "Pixelify Sans",
+           "Meadow must keep a smooth sans-serif interface");
     expect(owner->getRoutingGraph().nodes.size() == graph.nodes.size() &&
            owner->getRoutingGraph().links.size() == graph.links.size(), "Switching skin changed graph topology");
     auto restored = std::make_unique<Processor>();

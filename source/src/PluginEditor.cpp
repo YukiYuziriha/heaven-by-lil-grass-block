@@ -508,7 +508,8 @@ void Editor::applyTheme() {
     updateGainRiderReadout(owner.getMeters().correctionDb);
     for (auto* button : {&reset, &copy, &paste, &stackTab, &routingTab, &fxOnlyTab, &alignTab}) {
         button->setColour(TextButton::textColourOffId, foreground);
-        button->setColour(TextButton::textColourOnId, rgb(0x17171c));
+        const bool nav = button == &stackTab || button == &routingTab || button == &fxOnlyTab || button == &alignTab;
+        button->setColour(TextButton::textColourOnId, nav && usesRelayChrome(selectedTheme) ? foreground : rgb(0x17171c));
         button->repaint();
     }
     for (auto& button : switches) {
@@ -598,9 +599,19 @@ void Editor::resized() {
         routingTab.setBounds(left + (relayShell ? 324 : 396), headerButtonY, 80, headerButtonHeight);
         fxOnlyTab.setBounds(left + 482, headerButtonY, 76, headerButtonHeight);
     }
-    settings.setBounds(left + (relayShell ? 186 : 35), 22, 32, 32);
+    const bool relayRouting = relayShell && routing;
+    if (relayRouting) {
+        int tabX = left + 27;
+        for (auto* tab : {&routingTab, &stackTab, &fxOnlyTab, &alignTab}) {
+            if (!tab->isVisible()) continue;
+            tab->setTopLeftPosition(tabX, 58);
+            tabX = tab->getRight() + 8;
+        }
+    }
+    settings.setBounds(left + (relayRouting ? 356 : relayShell ? 186 : 35), relayRouting ? 56 : 22, 32, 32);
     const bool routingStrip = alignPanel && alignProto == "C" && routing;
-    const int routingTop = routingStrip ? 100 + AlignPanel::stripHeight(AlignPanel::Layout::routingStrip) + 8 : 100;
+    const int routingStart = relayRouting ? 119 : 100;
+    const int routingTop = routingStrip ? routingStart + AlignPanel::stripHeight(AlignPanel::Layout::routingStrip) + 8 : routingStart;
     routingPanel.setBounds(18, routingTop, jmax(0, getWidth() - 36), jmax(0, contentHeight - routingTop - 18));
     if (alignPanel) {
         if (view == View::align) {
@@ -612,9 +623,9 @@ void Editor::resized() {
                 knobs[i].setTopLeftPosition(knobs[i].getX() + shift, knobs[i].getY());
             }
         }
-        else if (routingStrip) alignPanel->setBounds(18, 100, jmax(0, getWidth() - 36), AlignPanel::stripHeight(AlignPanel::Layout::routingStrip));
+        else if (routingStrip) alignPanel->setBounds(18, routingStart, jmax(0, getWidth() - 36), AlignPanel::stripHeight(AlignPanel::Layout::routingStrip));
     }
-    const int assignmentY = routing ? 70 : stackAssignmentY;
+    const int assignmentY = routing ? (relayRouting ? 88 : 70) : stackAssignmentY;
     const int assignmentDoneX = routing ? getWidth() - 98 : right - 74;
     const int assignmentLeft = left + 24;
     const int assignmentGap = routing ? 6 : 8;
@@ -942,11 +953,8 @@ bool Editor::keyPressed(const KeyPress& key) {
 
 void Editor::paint(Graphics& g) {
     const auto skin = componentTheme(*this);
-    if (themeDescriptor(skin).material == CanvasMaterial::pixelDirt) {
-        paintPixelDirt(g, getLocalBounds());
-        return;
-    }
     const auto palette = themePalette(skin);
+    if (usesRelayChrome(skin)) { g.fillAll(palette.background); return; }
     const auto tint = skin == Theme::grass ? palette.secondary : palette.accent;
     rootBackground.paint(g, getLocalBounds(), palette.background, tint, fluidAnimationSeconds(*this));
 }
@@ -956,22 +964,30 @@ void Editor::drawCanvas(Graphics& g) {
     const auto p = themePalette(skin);
     const bool grass = skin == Theme::grass;
     const double phase = fluidAnimationSeconds(*this);
-    if (themeDescriptor(skin).material == CanvasMaterial::pixelDirt)
-        paintPixelDirt(g, layoutCanvas.getLocalBounds());
+    const bool relayShell = usesRelayChrome(skin);
+    const bool relayRouting = relayShell && view == View::routing;
+    if (relayShell)
+        g.fillAll(p.background);
     else
         canvasBackground.paint(g, layoutCanvas.getLocalBounds(), p.background, grass ? p.secondary : p.accent, phase);
     const int headerWidth = view == View::routing ? layoutCanvas.getWidth() : fixedStackWidth(stackViewport);
     const Graphics::ScopedSaveState save(g);
     g.setOrigin((layoutCanvas.getWidth() - headerWidth) / 2, 0);
-    const Rectangle<int> header{canvasInset, 14, headerWidth - 2 * canvasInset, 50};
-    headerBackground.paint(g, header, p.panel, p.accent, phase, .45f);
-    g.setColour(p.border);
-    g.drawRect(header);
-
-    g.setColour(p.accent);
-    g.fillRect(18, 14, 4, 50);
-
-    const bool relayShell = themeDescriptor(skin).routingLayout == RoutingLayoutStyle::relay;
+    const Rectangle<int> header{canvasInset, 14, headerWidth - 2 * canvasInset, relayRouting ? 74 : 50};
+    if (relayShell) {
+        paintRelaySurface(g, header.toFloat(), p.panel, p.border, 9.f);
+        if (relayRouting) {
+            g.setColour(p.border.withAlpha(.65f));
+            g.drawHorizontalLine(57, float(header.getX() + 9), float(header.getRight() - 9));
+            text(*this, g, "Relay", {154, 18, 64, 23}, p.accent, 13.f, true);
+        }
+    } else {
+        headerBackground.paint(g, header, p.panel, p.accent, phase, .45f);
+        g.setColour(p.border);
+        g.drawRect(header);
+        g.setColour(p.accent);
+        g.fillRect(18, 14, 4, 50);
+    }
     const int mastheadX = relayShell ? 31 : 78;
     text(*this, g, "HEAVEN", {mastheadX, 16, 142, 27}, p.text, 23.0f, true);
     text(*this, g, "by lil grass block", {mastheadX, 42, 142, 18}, relayShell ? p.muted : p.text, 12.0f);
@@ -980,11 +996,14 @@ void Editor::drawCanvas(Graphics& g) {
         g.addTransform(AffineTransform::translation(float(headerWidth / 2 - 398), 0.f));
         const std::array<Rectangle<int>, 3> plates{{{128, 76, 312, 198}, {448, 76, 104, 198}, {560, 76, 108, 198}}};
         for (size_t i = 0; i < plates.size(); ++i) {
-            controlBackgrounds[i + 1].paint(g, plates[i], p.panel, p.accent, phase, 1.f, 24);
-            g.setColour(p.border);
-            g.drawRect(plates[i]);
-            g.setColour(i == 1 ? p.secondary : p.accent);
-            g.fillRect(plates[i].getX(), 76, plates[i].getWidth(), 2);
+            if (relayShell) paintRelaySurface(g, plates[i].toFloat(), p.panel, p.border);
+            else {
+                controlBackgrounds[i + 1].paint(g, plates[i], p.panel, p.accent, phase, 1.f, 24);
+                g.setColour(p.border);
+                g.drawRect(plates[i]);
+                g.setColour(i == 1 ? p.secondary : p.accent);
+                g.fillRect(plates[i].getX(), 76, plates[i].getWidth(), 2);
+            }
         }
         text(*this, g, "FINAL GAIN", {570, 88, 88, 23}, p.accent, 12.f, true, Justification::centred);
         text(*this, g, "GENERATED VOICES", {237, 88, 192, 23}, p.muted, 12.f, true, Justification::centred);
@@ -996,11 +1015,14 @@ void Editor::drawCanvas(Graphics& g) {
         const auto& plate = controlPlates[i];
         const auto accent = i == 0 ? sidechainBlend.findColour(Slider::trackColourId)
                          : i == 2 ? p.secondary : p.accent;
-        controlBackgrounds[i].paint(g, plate, p.panel, i == 0 ? accent : p.accent, phase, 1.f, 24);
-        g.setColour(p.border);
-        g.drawRect(plate);
-        g.setColour(accent);
-        g.fillRect(plate.getX(), plate.getY(), plate.getWidth(), 2);
+        if (relayShell) paintRelaySurface(g, plate.toFloat(), p.panel, p.border);
+        else {
+            controlBackgrounds[i].paint(g, plate, p.panel, i == 0 ? accent : p.accent, phase, 1.f, 24);
+            g.setColour(p.border);
+            g.drawRect(plate);
+            g.setColour(accent);
+            g.fillRect(plate.getX(), plate.getY(), plate.getWidth(), 2);
+        }
         if (i != 0) drawControlCaption(*this, g, i, p.muted);
     }
     text(*this, g, "FINAL GAIN", {570, 88, 88, 23}, p.accent, 12.0f, true, Justification::centred);
@@ -1091,6 +1113,20 @@ void Editor::Style::drawButtonBackground(Graphics& g, Button& button, const Colo
         : selectedTheme == Theme::device ? rgb(0x333733) : p.panel;
     if (hover) fill = fill.brighter(0.12f);
     if (down) fill = fill.darker(0.12f);
+    if (usesRelayChrome(selectedTheme)) {
+        if (viewTab) {
+            const auto background = lit ? p.panel.interpolatedWith(p.accent, .12f) : p.panel;
+            g.setColour(hover ? background.brighter(.10f) : background);
+            g.fillRoundedRectangle(area.reduced(1.f, 2.f), 4.f);
+            if (lit) {
+                g.setColour(p.accent);
+                g.fillRoundedRectangle(area.getX() + 8, area.getBottom() - 2, area.getWidth() - 16, 2.f, 1.f);
+            }
+        } else {
+            paintRelaySurface(g, area, fill, hover || lit ? accent : p.border, 5.f);
+        }
+        return;
+    }
     // Keep lit/pressed/hover colours as the material base, with the existing
     // border and text painted afterwards, clipped to the square silhouette.
     {

@@ -1,13 +1,13 @@
 {
-  "base_commit_not_producing_revision": "135f9f38e8cf35643364c2f519548dbe97b2e632",
+  "base_commit_not_producing_revision": "a5046dd8c7bb68a8cd6ad495c935bf72423a2988",
   "build_directory": "source/build-release",
   "build_exit_code": 0,
   "build_log": "source/build-release/final-build.log",
-  "build_log_sha256": "803d17c421b30c60bc6b768fa7d521a85d4b3e7804bd125a1d078177cbd21b34",
-  "observed_utc": "2026-12-27T21:30:45.054375+00:00",
+  "build_log_sha256": "470025a294e572352aea2c0c735f3dd71aa13ca8c56d3532d59b699980b636f8",
+  "observed_utc": "2026-12-27T21:40:14.612879+00:00",
   "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "e0a925e43a39e54fcee39f9bd0e310b9abbe473d1aa6febaa2317cc89bd5310b",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "f1a8ba73b2335d70fdd1e0d31051434f1a7550749db54d52e0d79866e2aac13a"
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "686351b06159a70ac15ea781b239a750b5c29981ecb49b438d55ae69e258935c",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "6b406e739cef50629241c76ea390b8865ae22833391a8d3e43be0696459697b8"
   },
   "source_inputs_sha256": {
     "ThirdParty/ARA-SDK-LICENSE.txt": "1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6",
@@ -121,7 +121,7 @@
     "source/src/ModulationUI.h": "f5dd6902e0bb6b33f34c7017f182792a168016a6d7dabd0c0310f10f77727cdd",
     "source/src/Multiband.h": "83bc38ac56188bf8733d5f6150883274d0ee0e5f277272bb278ec03a6325a3d6",
     "source/src/ParameterKnob.h": "47d4d871845424762272f046d36b457df5a1cc0c68f8eea43b34fca81d35b0ca",
-    "source/src/PluginEditor.cpp": "1b0bf7fa49cc57186ba20fb6d2db1184d607d102264fb6c67291cd5a3b14d7ae",
+    "source/src/PluginEditor.cpp": "2b2e17fb2efa5f38b0017542bc64459ad298610aaa7e706cb7377c687bf1ce0e",
     "source/src/PluginEditor.h": "8e6eaa3eb2662e899c67df302f953bb67dd8e2fbbe27184323eeeaccfea456ed",
     "source/src/PluginProcessor.cpp": "227c2a0f793cf7e1673544e01322b2c78a01e10e21f678ede684f2a086042c3e",
     "source/src/PluginProcessor.h": "d0576adc5af80921334e4ea7aa47053629a98bfd6781f0dfa01faf2e7353d05d",
@@ -130,7 +130,7 @@
     "source/src/ReactiveFxVisualModels.h": "b3512340e0e4938da45fd56d9469d69422dd9a20e6032c059e637881cab36712",
     "source/src/ReactiveMaterial.h": "1b3af30dcbae621e84a7e9673dc23dd0ceb8d7f8c3b7a2a52fe05beda7627491",
     "source/src/Routing.h": "28282cf3c8f4d465d837fb050b267ceb47265bb76de3cd108decd48f86a59413",
-    "source/src/RoutingPanel.h": "7c956dfc3693c491a4a72d6bc29191243c2b4cf18d8e519ccb3fc68153a7128b",
+    "source/src/RoutingPanel.h": "68bee586be19976e7d7102bd88245507035dd30af04f9d5409f21ba2197a538a",
     "source/src/SpatialEq.cpp": "41d7d3df026764b29d5e96b385f19a2203a444f5abfe8b91f2a5e62c7729857e",
     "source/src/SpatialEq.h": "5bd526c46888cd2a69ef5762e57d07c95c68cf602a9f9d22ec47271bfc4d64c5",
     "source/src/SpatialEqResponse.cpp": "ff6c618c72976bc5121388ee779dea2bc9658f759c01eb83ee68aa0e9e74c93d",
@@ -149,7 +149,7 @@
     "source/src/UtilityFilters.h": "ad3c5abc71d39789c6b49f014f9de23a738843d5e6c672424dac777081b790f9",
     "source/src/UtilityTelemetry.h": "4921e2baf1df831186bc97124fe029a25e16bbe240912bb3773f556cd9f70108",
     "source/src/VariableDelayShifter.h": "abecfa2b783bb96a9fa3ddfbbebc606e32f62494b398365f4b6511d12aa8b6ba",
-    "source/src/VisualTheme.h": "73e391f944a37ceb826459e4fc543110b73412667020891feb2493b2c8571112",
+    "source/src/VisualTheme.h": "fd7f41d4e3afe017ec3cd655797fdaff683798a65e7a71820096f70d62307473",
     "source/src/VitalFilterDSP.h": "def897917262084098bd88394e37d6b5104fe41f448456e783d392f0af9c27d2",
     "source/src/VocalEngine.cpp": "b7ca874070bdd364fcde28ec14bd24dfccf7edd9c1ff4494605fed804a9159a0",
     "source/src/VocalEngine.h": "94f029d66b632bf34267b865fed17757773c30238414aead1a4199b4026b78ef",
