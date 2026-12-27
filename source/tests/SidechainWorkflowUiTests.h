@@ -479,7 +479,8 @@ inline void run() {
         auto owner = std::make_unique<Processor>(); owner->setSkin(theme);
         constexpr uint32_t parent = 100, first = 101, second = 102;
         const auto wetOut = wetBoundaryId(parent, false), wetReturn = wetBoundaryId(parent, true);
-        Graph graph{{{1, NodeType::lead}, {parent, legacy ? NodeType::granular : NodeType::delay},
+        const auto ownerType = legacy ? NodeType::granular : theme == int(Theme::grass) ? NodeType::delay : NodeType::spatialEq;
+        Graph graph{{{1, NodeType::lead}, {parent, ownerType},
                      {13, NodeType::output}}, {{1, parent, 0, 0}, {parent, 13, 0, 0}}};
         if (legacy) {
             RoutingNode child{first, NodeType::reverb};

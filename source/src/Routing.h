@@ -84,7 +84,8 @@ inline constexpr UtilityKind utilityKind(NodeType type) noexcept {
 // infrastructure (including Sidechain Blend) is not a slot FX.
 inline constexpr bool routingSupportsWetPocket(NodeType type) noexcept {
     return type == NodeType::chorale || type == NodeType::waveshaper || type == NodeType::equalizer
-        || type == NodeType::spectralMorph || type == NodeType::harmonics || isCreativeEffect(type) || isUtilityEffect(type);
+        || type == NodeType::spatialEq || type == NodeType::spectralMorph || type == NodeType::harmonics
+        || isCreativeEffect(type) || isUtilityEffect(type);
 }
 inline constexpr bool routingSupportsWetInsert(NodeType type) noexcept {
     return routingSupportsWetPocket(type) || type == NodeType::sum || type == NodeType::mix
@@ -977,7 +978,7 @@ private:
         }
     }
     static bool isEffect(NodeType t) noexcept {
-        return t == NodeType::crossover || t == NodeType::spatialEq || routingSupportsWetPocket(t);
+        return t == NodeType::crossover || routingSupportsWetPocket(t);
     }
     static constexpr bool usesInternalWetMix(NodeType t) noexcept {
         return t == NodeType::chorale || t == NodeType::waveshaper || t == NodeType::equalizer

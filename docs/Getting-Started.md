@@ -285,8 +285,10 @@ cable in one step. Wet chains can branch within their owner’s wet path but
 can’t share cables with the main signal or another wet path. A chain must be
 disconnected from the main path before attaching it to a wet pin.
 
-Only FX with one wet path have these pins. Multiband can go in a wet path, but
-its own band outputs use ordinary cables. EQ8’s wet path follows its bypass.
+3D EQ’s Wet Out carries its processed signal. Bypassing 3D EQ sends the dry
+input to its normal output and bypasses the whole pocket. Multiband can go in
+a wet path, and its own band outputs use ordinary cables. EQ8’s wet path follows
+its bypass.
 Stack is unchanged.
 
 ## Modulation, presets and displays
