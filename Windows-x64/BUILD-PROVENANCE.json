@@ -1,13 +1,13 @@
 {
-  "base_commit_not_producing_revision": "21d7d5d250cb998b576270827e0d15798826f162",
+  "base_commit_not_producing_revision": "da96e04e3669823783d7688a41f10c51deb5075d",
   "build_directory": "source/build-release",
   "build_exit_code": 0,
-  "build_log": "source/build-release/final-build.log",
-  "build_log_sha256": "578031b1ed4c977e3cb579ac93af6d4ec9159fbde4f1ef3a57a6bf9e282cf2e5",
-  "observed_utc": "2026-12-26T22:34:40.588393+00:00",
+  "build_log": "source/build-release/wet-pins-build.log",
+  "build_log_sha256": "e2dc3afe9c5542882340b782418c606452870c7ef741edfb42ff818c516e200c",
+  "observed_utc": "2026-12-27T11:33:58.869111+00:00",
   "packaged_binaries_sha256": {
-    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "8889ee37a8b8106859712549b21702c0ba08c392c8133d6db7d6eadda6d4e0d1",
-    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "fc6f95bf3377e5ad615a65cbec9d3f0ee8d9916639d19fcd337995157b478c4b"
+    "Windows-x64/CLAP/HEAVEN by lil grass block.clap": "bfbf2893e5fabf7212c724e398f7892c37a57261f54e24c668afcdf198cbc46e",
+    "Windows-x64/VST3/HEAVEN by lil grass block.vst3/Contents/x86_64-win/HEAVEN by lil grass block.vst3": "e180e4ccb058895bce6c366b28c441dd1e8772aab0f8ccc16b8c1f9e154ad4d3"
   },
   "source_inputs_sha256": {
     "ThirdParty/ARA-SDK-LICENSE.txt": "1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6",
@@ -129,7 +129,7 @@
     "source/src/ProcessorRoutingState.h": "aa7d4bd7eebbdc4bf827259f6117698c1a0e406411d361947490b99cbe1fc2b4",
     "source/src/ReactiveFxVisualModels.h": "b3512340e0e4938da45fd56d9469d69422dd9a20e6032c059e637881cab36712",
     "source/src/ReactiveMaterial.h": "1b3af30dcbae621e84a7e9673dc23dd0ceb8d7f8c3b7a2a52fe05beda7627491",
-    "source/src/Routing.h": "28282cf3c8f4d465d837fb050b267ceb47265bb76de3cd108decd48f86a59413",
+    "source/src/Routing.h": "92fae7caa45d7a40fc84a5111547514ce81ab5242d3d714a659fa1e70e37f25e",
     "source/src/RoutingPanel.h": "4a44752340fc7930b643a4f47e23271a1f87c86469ac8d6b1813493af68db8a5",
     "source/src/SpatialEq.cpp": "41d7d3df026764b29d5e96b385f19a2203a444f5abfe8b91f2a5e62c7729857e",
     "source/src/SpatialEq.h": "5bd526c46888cd2a69ef5762e57d07c95c68cf602a9f9d22ec47271bfc4d64c5",

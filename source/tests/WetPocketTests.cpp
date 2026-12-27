@@ -341,6 +341,44 @@ void explicitLatency() {
 }
 }
 
+void spatialEqWetPocket() {
+    auto graph = explicitPocket();
+    auto& eq = graph.nodes[1];
+    eq.type = NodeType::spatialEq;
+    auto& band = eq.spatialEq.bands[0];
+    band.active = band.enabled = true;
+    band.frequency = 350;
+    band.gainDb = -9;
+
+    auto flat = graph;
+    flat.nodes.resize(flat.nodes.size() - 2);
+    for (auto& node : flat.nodes) node.wetOwner = 0;
+    flat.links = {{1, wetOwnerId, 0}, {wetOwnerId, firstInsert, 0},
+                  {firstInsert, secondInsert, 0}, {secondInsert, 13, 0}};
+    auto nested = std::make_unique<RoutingExecutor>();
+    auto serial = std::make_unique<RoutingExecutor>();
+    nested->prepare(explicitRate);
+    serial->prepare(explicitRate);
+    check(bool(nested->requestGraph(graph)), "3D EQ wet pocket rejected");
+    check(bool(serial->requestGraph(flat)), "3D EQ serial reference rejected");
+
+    RoutingSources sources;
+    RoutingControls controls;
+    for (int i = 0; i < 2048; ++i) {
+        sources.lead = signal(i, explicitRate);
+        near(nested->process(sources, controls), serial->process(sources, controls),
+             "3D EQ wet pocket differs from serial reference");
+    }
+    eq.enabled = false;
+    check(bool(nested->requestGraph(graph)), "3D EQ bypass graph rejected");
+    for (int i = 0; i < 26000; ++i) {
+        sources.lead = signal(i % 4096, explicitRate);
+        const auto actual = nested->process(sources, controls);
+        // The existing 25 ms smoothing time constant needs time to settle.
+        if (i >= 24000) near(actual, sources.lead, "3D EQ bypass leaked wet pocket output");
+    }
+}
+
 void legacyChorale() {
     constexpr double rate = 48000;
     auto processor = std::make_unique<RoutingExecutor>();
@@ -379,6 +417,8 @@ int main() {
         explicitRender();
         test = "explicit wet graph latency";
         explicitLatency();
+        test = "3D EQ wet pocket";
+        spatialEqWetPocket();
         test = "Granular -> Delay";
         for (double rate : {44100., 48000., 96000.})
             for (bool mono : {false, true}) render(rate, mono, NodeType::granular, NodeType::delay);
