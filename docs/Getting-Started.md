@@ -81,7 +81,11 @@ voice connections without resetting unrelated FX.
 ## Align recorded voices
 
 1. Drop mono or stereo audio onto any of the eight voice lanes. This enables that voice and selects **Real**, so the lane plays its recordings with silence in the gaps. **Double** and the generated voice count control the Fake voices. Switching modes recalls each set of controls independently. The live Lead has its own route.
-2. Voice 1 starts as the timing reference. Use **REF** on any other lane to change it, then click the alignment icon on a destination lane to render its clips offline. To align one clip or event, select it and click **Align**. Use **Original / Aligned** to compare versions. File drops leave alignment for you to start.
+2. Voice 1 starts as the timing reference. Use **REF** on any other lane to change it, then click the alignment icon on a destination lane to render its clips offline. To align one clip or event, select it and click **Align**. Use **Original / Processed** to compare versions. File drops leave alignment for you to start.
+
+Use **Tune** on a clip or lane to render pitch correction offline in Manual or ARA. Tune is available when this instance has an enabled, connected Tune effect with a nonzero Mix. It snapshots the oldest eligible Tune's settings and Mix when you click it. **Tune** and **Align** each start from the latest Processed audio if it exists, regardless of which version you are listening to. The **Tuned** and **Aligned** badges record which operations the Processed version contains.
+
+**Monitor** starts disconnected. Turn it on to audition clips or hear the Manual arrangement through this plugin. ARA host playback and WAV export are available independently of Monitor. Export uses the currently selected version.
 3. With the transport stopped, use **Play** for the selected clip or event or the triangle to preview the whole lane. This temporarily solos the recording on Main Out before voice and rack processing. Press Esc or start DAW playback to end the preview. The host needs to keep processing audio while stopped.
 4. Alt-drag a clip or event body into the DAW to export the chosen version as WAV. If the host supplies a `.bwclip`, bounce the selection to an audio file first.
 

@@ -4,8 +4,10 @@
 #include "AlignReferenceViewModel.h"
 #include "AlignTakeExport.h"
 #include "AlignTempoMap.h"
+#include "AlignTuneRender.h"
 #include "HostAlignAudio.h"
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <optional>
 #include <unordered_map>
 
 namespace vocalstack {
@@ -17,7 +19,8 @@ public:
     using ReferenceLane = heaven::align::ReferenceLane;
 
     explicit AlignReferenceController(Session&, std::function<void()> changed, juce::File storage = {},
-                                      std::function<void(size_t)> importedVoice = {});
+                                      std::function<void(size_t)> importedVoice = {},
+                                      std::function<std::optional<AlignTuneSnapshot>()> tuneSnapshot = {});
     ~AlignReferenceController();
 
     // A stopped host can report PPQ without a sample clock or tempo.
@@ -59,7 +62,8 @@ private:
     bool selectLane(const std::string&);
     bool setReference();
     bool setVoiceReference(const std::string&);
-    void align(const std::string&, const std::string&, std::function<void(juce::String)>);
+    enum class RenderAction { align, tune };
+    void process(RenderAction, const std::string&, const std::string&, std::function<void(juce::String)>);
     ReferenceLane audibleLane(const std::string&) const;
     bool edit(const std::string&, const std::function<bool(ReferenceLane&)>&);
     bool transfer(const std::string&, const std::string&, const std::string&, double, bool);
@@ -70,6 +74,7 @@ private:
     Session& session;
     std::function<void()> changed;
     std::function<void(size_t)> importedVoice;
+    std::function<std::optional<AlignTuneSnapshot>()> tuneSnapshot;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
     std::mutex mutex;
     heaven::align::ReferenceStore store;
@@ -93,8 +98,14 @@ private:
     std::string activeLane = "local";
     std::string voiceReference = "local";
     uint64_t referenceRevision = 0, nextRenderJob = 0;
-    struct RenderStatus { uint64_t job = 0; bool working = false; juce::String message; };
+    struct RenderStatus {
+        uint64_t job = 0;
+        bool working = false;
+        juce::String message;
+        std::shared_ptr<std::atomic<bool>> cancel;
+    };
     std::unordered_map<std::string, RenderStatus> renders;
+    void clearRenders();
     heaven::align::ReferenceClip latestImport;
     bool shared = false;
     uint64_t revision = 0;

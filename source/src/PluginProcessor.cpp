@@ -120,7 +120,8 @@ Processor::Processor(juce::File alignReferenceStorage)
         .withOutput("Out 3", juce::AudioChannelSet::stereo(), true)),
       parameters(*this, nullptr, stateType, makeParameters()),
       alignReference(align, [this] { updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true)); },
-                     std::move(alignReferenceStorage), [this](size_t slot) { activateRecordedVoice(slot); }) {
+                     std::move(alignReferenceStorage), [this](size_t slot) { activateRecordedVoice(slot); },
+                     [this] { return alignTuneSnapshot(); }) {
     engine.setFxMonitor(&fxMonitor);
 
     for (size_t i = 0; i < values.size(); ++i) {
@@ -871,7 +872,22 @@ ReferenceViewCallbacks Processor::referenceViewCallbacks() {
         if (!claimAraLane(lane)) { if (done) done("Host document is changing. Try again shortly."); return; }
         alignLane(lane, std::move(done));
     };
+    const auto tuneClip = callbacks.tuneClip;
+    callbacks.tuneClip = [this, tuneClip](const std::string& lane, const std::string& clip, auto done) {
+        if (!claimAraLane(lane, clip)) { if (done) done("Host document is changing. Try again shortly."); return; }
+        tuneClip(lane, clip, std::move(done));
+    };
+    const auto tuneLane = callbacks.tuneLane;
+    callbacks.tuneLane = [this, tuneLane](const std::string& lane, auto done) {
+        if (!claimAraLane(lane)) { if (done) done("Host document is changing. Try again shortly."); return; }
+        tuneLane(lane, std::move(done));
+    };
 #endif
+    callbacks.monitorEnabled = [this] { return alignMonitorEnabled.load(std::memory_order_relaxed); };
+    callbacks.setMonitor = [this](bool on) {
+        alignMonitorEnabled.store(on, std::memory_order_relaxed);
+        if (!on) stopAlignAudition();
+    };
     callbacks.audition = [this](size_t slot, double first, double last) {
         startAlignAudition(slot, first, last);
     };
@@ -883,7 +899,8 @@ ReferenceViewCallbacks Processor::referenceViewCallbacks() {
 }
 
 void Processor::startAlignAudition(size_t slot, double firstBeat, double lastBeat) {
-    if (slot >= 8 || !std::isfinite(firstBeat) || !std::isfinite(lastBeat)
+    if (!alignMonitorEnabled.load(std::memory_order_relaxed) || slot >= 8
+        || !std::isfinite(firstBeat) || !std::isfinite(lastBeat)
         || firstBeat < 0.0 || lastBeat <= firstBeat) return;
     const std::lock_guard<std::recursive_mutex> lock(controlMutex);
     alignAuditionToken.store(0, std::memory_order_release);
@@ -1114,7 +1131,8 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
         }
         engine.setAuxiliaryOutputs(extra[0], extra[1], extra[2], extra[3]);
         engine.setGlitchSpan(ppq + offset * beatPerSample, bpm, playing, offset == 0 && discontinuity, triggers);
-        engine.setAlignPlayback(playbackReady ? playback : nullptr,
+        const bool hearArrangement = useHostRegions || alignMonitorEnabled.load(std::memory_order_relaxed);
+        engine.setAlignPlayback(playbackReady && hearArrangement ? playback : nullptr,
                                 ppq + offset * beatPerSample, beatPerSample, offset == 0 && discontinuity);
         const auto renderSpan = [&](const Settings& base) {
             if (!motionActive) {
@@ -1165,7 +1183,8 @@ void Processor::render(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, 
         processedSamples += uint64_t(count);
         offset += count;
     }
-    if (!playing && !bypassed) renderAlignAudition(audio, playbackCurrent ? playback : nullptr);
+    if (!playing && !bypassed && alignMonitorEnabled.load(std::memory_order_relaxed))
+        renderAlignAudition(audio, playbackCurrent ? playback : nullptr);
     alignPlaybackExchange.release();
     filterMotionMidiNote.store(filterMotionInput.mostRecentNote(), std::memory_order_relaxed);
     for (size_t slot = 1; slot < filterMotionEnvelopes.size(); ++slot) {
@@ -2250,6 +2269,66 @@ Graph Processor::processingGraph(Graph graph, const Graph* previous) const {
         if (parent != graph.nodes.end() && !parent->enabled) child.enabled = false;
     }
     return graph;
+}
+
+std::optional<AlignTuneSnapshot> Processor::alignTuneSnapshot() const {
+    const std::lock_guard<std::recursive_mutex> lock(controlMutex);
+    const auto& accepted = prepared ? routingActive : routingDraft;
+    if (std::none_of(accepted.nodes.begin(), accepted.nodes.end(), [](const auto& node) {
+        return node.type == NodeType::tune;
+    })) return {};
+
+    const auto graph = processingGraph(accepted);
+    const auto reachable = processingRequirements(graph).latencyEffects;
+    std::array<std::optional<bool>, RoutingExecutor::maxNodes> fed{};
+    const auto findNode = [&](uint32_t id) {
+        return std::find_if(graph.nodes.begin(), graph.nodes.end(), [id](const auto& node) { return node.id == id; });
+    };
+    const auto receivesSource = [&](auto&& walk, const RoutingNode& node) -> bool {
+        if (node.type == NodeType::lead || node.type == NodeType::voice || node.type == NodeType::sidechain)
+            return true;
+        auto& cached = fed[size_t(&node - graph.nodes.data())];
+        if (cached.has_value()) return *cached;
+
+        if (node.wetOwner) {
+            // Wet In and legacy single inserts are fed by the owner's input.
+            const auto owner = findNode(node.wetOwner);
+            const bool legacyInsert = std::none_of(graph.nodes.begin(), graph.nodes.end(), [&](const auto& child) {
+                return child.wetOwner == node.wetOwner && child.type == NodeType::wetInput;
+            });
+            if (node.type == NodeType::wetInput || legacyInsert) {
+                cached = owner != graph.nodes.end() && owner->enabled && walk(walk, *owner);
+                return *cached;
+            }
+        }
+
+        cached = std::any_of(graph.links.begin(), graph.links.end(), [&](const auto& link) {
+            if (link.destination != node.id || !routingUsesInput(node, link.inputPin)) return false;
+            const auto source = findNode(link.source);
+            if (source == graph.nodes.end() || source->wetOwner != node.wetOwner) return false;
+            if (source->type == NodeType::crossover && !source->enabled && link.sourcePin != 0) return false;
+            return walk(walk, *source);
+        });
+        return *cached;
+    };
+    // The node sequence is append order and is serialized in that order.
+    // FX slots can be recycled, so neither slot number nor name encodes age.
+    for (const auto& node : graph.nodes) {
+        if (node.type != NodeType::tune || !node.enabled) continue;
+        const int slot = routingFxSlot(node.id);
+        if (slot <= 0 || !(reachable & (1u << slot))) continue;
+        const auto fxBase = 94 + size_t(slot - 1) * 3;
+        const auto mix = values[fxBase + 1]->load(std::memory_order_relaxed) * .01f;
+        if (!(mix > 0.f)) continue;
+        if (!receivesSource(receivesSource, node)) continue;
+        AlignTuneSnapshot snapshot;
+        snapshot.mix = mix;
+        for (size_t p = 0; p < creativeParameterCount; ++p)
+            if (creativeParameters[p].kind == CreativeKind::tune)
+                snapshot.settings.values[p] = values[creativeParameterIndex(size_t(slot), p)]->load(std::memory_order_relaxed);
+        return snapshot;
+    }
+    return {};
 }
 
 Processor::ProcessingRequirements Processor::processingRequirements(const Graph& graph) const {

@@ -14,6 +14,7 @@ class TuneEffect {
 public:
     void prepare(int sampleRate) { rate = sampleRate; reset(); }
     void reset() { engine.prepare(rate); }
+    int latency() const noexcept { return engine.latency(); }
     std::array<float, 2> process(float left, float right, const CreativeSettings& params) noexcept {
         using P = CreativeParameter;
         const auto value = [&](P p) {

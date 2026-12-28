@@ -10,7 +10,7 @@
 
 namespace vocalstack {
 
-class AlignReferenceView final : public juce::Component, public juce::FileDragAndDropTarget {
+class AlignReferenceView final : public juce::Component, public juce::FileDragAndDropTarget, public juce::TooltipClient {
 public:
     bool isInterestedInFileDrag(const juce::StringArray& files) override {
         return actions.importFiles && !files.isEmpty();
@@ -40,7 +40,8 @@ public:
         setWantsKeyboardFocus(false);
         setMouseClickGrabsKeyboardFocus(false);
         for (auto* button : std::initializer_list<juce::TextButton*>{&local, &shared, &copyLink, &join, &newGroup, &erase, &split,
-                             &pointerTool, &timeTool, &pencilTool, &sprayTool, &knifeTool, &eraserTool, &alignClipButton, &alignedToggle, &auditionButton, &zoomOut, &zoomIn, &fit}) {
+                             &pointerTool, &timeTool, &pencilTool, &sprayTool, &knifeTool, &eraserTool, &alignClipButton, &tuneClipButton,
+                             &alignedToggle, &monitor, &auditionButton, &zoomOut, &zoomIn, &fit}) {
             addAndMakeVisible(*button);
             button->setWantsKeyboardFocus(false);
             button->setMouseClickGrabsKeyboardFocus(false);
@@ -55,7 +56,16 @@ public:
         local.setTooltip("Use this instance's local guide for legacy capture. REF controls offline lane alignment.");
         shared.setTooltip("Share a guide between instances. The REF buttons select the alignment reference.");
         alignClipButton.setTooltip("Render only the selected clip or event against the reference");
-        alignedToggle.setTooltip("Switch the selected clip or event between its original and aligned audio");
+        tuneClipButton.setComponentID("alignTune");
+        tuneClipButton.onClick = [this] { renderSelectedClip(true); };
+        monitor.setComponentID("alignMonitor");
+        monitor.setTooltip("Connect the arranger to this instance's outputs and enable clip audition. Exports and ARA host playback are independent.");
+        monitor.onClick = [this] {
+            if (actions.setMonitor) actions.setMonitor(!monitorOn());
+            if (!monitorOn()) stopAudition();
+            refresh();
+        };
+        alignedToggle.setTooltip("Switch between the original recording and the latest processed version");
         local.onClick = [this] { changeMode(false); };
         shared.onClick = [this] { changeMode(true); };
         copyLink.onClick = [this] {
@@ -78,27 +88,12 @@ public:
         zoomOut.onClick = [this] { zoom(1.5, 0.5); };
         zoomIn.onClick = [this] { zoom(1.0 / 1.5, 0.5); };
         fit.onClick = [this] { fitTimeline(); saveHorizontalViewport(); };
-        alignClipButton.onClick = [this] {
-            const auto* clip = selectedClip();
-            if (!clip || !selection || !actions.alignClip) return;
-            const auto laneId = selection->lane, clipId = clip->id;
-            alignClipButton.setEnabled(false);
-            showStatus("Aligning selected audio...");
-            const SafePointer<AlignReferenceView> self(this);
-            actions.alignClip(laneId, clipId, [self](juce::String error) {
-                auto done = [self, error] {
-                    if (!self) return;
-                    self->refresh();
-                    self->showStatus(error.isEmpty() ? "Alignment complete" : error);
-                };
-                if (juce::MessageManager::getInstance()->isThisTheMessageThread()) done();
-                else juce::MessageManager::callAsync(std::move(done));
-            });
-        };
+        alignClipButton.onClick = [this] { renderSelectedClip(false); };
         alignedToggle.onClick = [this] {
             const auto* clip = selectedClip();
             if (!clip || !selection || !actions.useAligned) return;
-            if (!actions.useAligned(selection->lane, clip->id, !clip->useAligned)) showStatus("Could not change alignment");
+            if (!actions.useAligned(selection->lane, clip->id, !playbackVersions(*clip).processed))
+                showStatus("Could not change version");
             refresh();
         };
         auditionButton.setTooltip("Audition the selected clip or event");
@@ -207,8 +202,14 @@ public:
         const auto* parent = lane && isDetail(lane->id) ? laneById(detailLane) : lane;
         alignClipButton.setEnabled(selected && parent && parent->editable && !parent->reference
                                    && !parent->aligning && actions.alignClip);
-        alignedToggle.setEnabled(selected && actions.useAligned && heaven::align::hasAlignedReference(*selected));
-        alignedToggle.setButtonText(selected && selected->useAligned ? "Aligned" : "Original");
+        tuneClipButton.setEnabled(selected && parent && parent->editable && !parent->reference
+                                  && !parent->aligning && state.tuneAvailable && actions.tuneClip);
+        tuneClipButton.setTooltip(state.tuneAvailable
+            ? "Pitch-correct the selected clip's latest processed or original audio."
+            : "Connect and enable a Tune effect with a nonzero Mix to render Tune.");
+        monitor.setEnabled(bool(actions.setMonitor));
+        monitor.setToggleState(monitorOn(), juce::dontSendNotification);
+        refreshVersionToggle(selected);
         refreshAuditionButton();
         repaint();
     }
@@ -230,7 +231,9 @@ public:
         place(knifeTool, toolRow, 30);
         place(eraserTool, toolRow, 30);
         place(alignClipButton, toolRow, 55);
-        place(alignedToggle, toolRow, 82);
+        place(tuneClipButton, toolRow, 52);
+        place(alignedToggle, toolRow, 91);
+        place(monitor, toolRow, 73);
         place(auditionButton, toolRow, 42);
         auto bottom = body.removeFromBottom(25);
         place(erase, bottom, 56);
@@ -394,6 +397,17 @@ public:
     void mouseExit(const juce::MouseEvent&) override {
         pointer.reset();
         repaint();
+    }
+
+    juce::String getTooltip() override {
+        if (!pointer || pointer->x < gridBounds.getX() + laneHeaderWidth) return {};
+        const auto* lane = laneAt(*pointer);
+        if (!lane) return {};
+        const auto headerY = pointer->y - rowBounds(*lane).getY() - 2;
+        if (headerY < 0 || headerY >= clipHeaderHeight) return {};
+        ViewportScope viewport(*this, isDetail(lane->id));
+        const auto* clip = clipAt(*lane, atX(pointer->x));
+        return clip ? clipBadge(*clip, false) : juce::String{};
     }
 
     void fileDragMove(const juce::StringArray&, int x, int y) override {
@@ -590,7 +604,8 @@ private:
         std::array<float, 256> peaks{};
     };
 
-    static constexpr int laneHeaderWidth = 138, rulerHeight = 19, clipHeaderHeight = 18;
+    static constexpr int laneHeaderWidth = 168, rulerHeight = 19, clipHeaderHeight = 18;
+    static constexpr int laneRefEnd = 37, laneAlignEnd = 61, laneTuneEnd = 93, laneVersionEnd = 148;
     int laneHeight = 47;
 
     int defaultLaneHeight() const { return std::max(47, (gridBounds.getHeight() - rulerHeight) / 3); }
@@ -857,7 +872,7 @@ private:
     }
 
     void refreshAuditionButton() {
-        auditionButton.setEnabled(actions.audition && selectedClip()
+        auditionButton.setEnabled(monitorOn() && actions.audition && selectedClip()
             && auditionVoice(isDetail(selection->lane) ? detailLane : selection->lane));
         auditionButton.setButtonText(auditionedLane.empty() || laneAudition ? "Play" : "Stop");
     }
@@ -872,6 +887,7 @@ private:
     }
 
     void audition(const std::string& lane, double first, double last, bool wholeLane = false) {
+        if (!monitorOn()) { showStatus("Turn on Monitor to audition."); return; }
         const auto slot = auditionVoice(lane);
         if (!slot || !(last > first) || !actions.audition) return;
         const bool same = auditionedLane == lane && laneAudition == wholeLane;
@@ -895,29 +911,49 @@ private:
             const auto y = point.y - rowBounds(lane).getY();
             const auto id = lane.id;
             if (voiceLane(lane) && y >= 21 && y < 43) {
-                if (x >= 116) {
+                if (x >= laneVersionEnd) {
                     if (!lane.clips.empty()) audition(id, lane.clips.front().beat,
                         lane.clips.back().beat + lane.clips.back().beats, true);
                     return;
                 }
                 stopAudition();
-                if (x < 37 && actions.setVoiceReference) actions.setVoiceReference(id);
-                else if (x < 61 && !lane.reference && !lane.aligning && actions.alignLane) {
-                    const SafePointer<AlignReferenceView> self(this);
-                    actions.alignLane(id, [self](juce::String error) {
-                        auto done = [self, error] {
-                            if (!self) return;
-                            self->refresh();
-                            self->showStatus(error.isEmpty() ? "Lane alignment complete" : error);
-                        };
-                        if (juce::MessageManager::getInstance()->isThisTheMessageThread()) done();
-                        else juce::MessageManager::callAsync(std::move(done));
-                    });
-                } else if (x >= 61 && lane.hasAligned && actions.useLaneAligned) {
-                    if (!actions.useLaneAligned(id, !lane.useAligned)) showStatus("Could not change lane version");
+                if (x < laneRefEnd && actions.setVoiceReference) actions.setVoiceReference(id);
+                else if (x < laneAlignEnd && !lane.reference && !lane.aligning && actions.alignLane)
+                    actions.alignLane(id, renderCompleted(false));
+                else if (x >= laneAlignEnd && x < laneTuneEnd && !lane.reference && !lane.aligning && state.tuneAvailable && actions.tuneLane)
+                    actions.tuneLane(id, renderCompleted(true));
+                else if (x >= laneTuneEnd && lane.hasAligned && actions.useLaneAligned) {
+                    if (!actions.useLaneAligned(id, !playbackVersions(lane.clips).processed))
+                        showStatus("Could not change lane version");
                 }
             } else if (actions.selectReferenceLane) actions.selectReferenceLane(id);
         }
+        refresh();
+    }
+
+    bool monitorOn() const { return actions.monitorEnabled && actions.monitorEnabled(); }
+
+    std::function<void(juce::String)> renderCompleted(bool tuning) {
+        const SafePointer<AlignReferenceView> self(this);
+        return [self, tuning](juce::String error) {
+            auto done = [self, tuning, error] {
+                if (!self) return;
+                self->refresh();
+                self->showStatus(error.isEmpty() ? (tuning ? "Tune complete" : "Alignment complete") : error);
+            };
+            if (juce::MessageManager::getInstance()->isThisTheMessageThread()) done();
+            else juce::MessageManager::callAsync(std::move(done));
+        };
+    }
+
+    void renderSelectedClip(bool tuning) {
+        const auto* clip = selectedClip();
+        const auto& render = tuning ? actions.tuneClip : actions.alignClip;
+        if (!clip || !selection || !render || (tuning && !state.tuneAvailable)) return;
+        alignClipButton.setEnabled(false);
+        tuneClipButton.setEnabled(false);
+        showStatus(tuning ? "Tuning selected audio..." : "Aligning selected audio...");
+        render(selection->lane, clip->id, renderCompleted(tuning));
         refresh();
     }
 
@@ -967,6 +1003,15 @@ private:
 
     void showStatus(const juce::String& text) { status = text; repaint(); }
 
+    static const char* versionLabel(const ReferencePlaybackVersions& version) {
+        return version.processed ? (version.original ? "Mixed" : "Processed") : "Original";
+    }
+
+    void refreshVersionToggle(const heaven::align::ReferenceClip* clip) {
+        alignedToggle.setEnabled(clip && actions.useAligned && heaven::align::hasAlignedReference(*clip));
+        alignedToggle.setButtonText(clip ? versionLabel(playbackVersions(*clip)) : "Original");
+    }
+
     void setSelection(std::optional<Selection> next) {
         selection = std::move(next);
         if (!selection || !isDetail(selection->lane)) {
@@ -979,8 +1024,7 @@ private:
         split.setEnabled(lane && lane->editable);
         const auto* clip = selectedClip();
         alignClipButton.setEnabled(clip && actions.alignClip);
-        alignedToggle.setEnabled(clip && actions.useAligned && clip->aligned);
-        alignedToggle.setButtonText(clip && clip->useAligned ? "Aligned" : "Original");
+        refreshVersionToggle(clip);
         refreshAuditionButton();
         repaint();
     }
@@ -1168,12 +1212,14 @@ private:
                     g.drawArrow({x + 7, y + 3, x + 1, y + 3}, 1.2f, 3.2f, 4.f);
                 }
             }
-            button(55, lane.useAligned ? "Aligned" : "Original", lane.hasAligned, lane.useAligned);
+            button(32, "Tune", state.tuneAvailable && !lane.reference && !lane.aligning, false);
+            const auto version = playbackVersions(lane.clips);
+            button(55, versionLabel(version), lane.hasAligned, version.processed);
             const auto play = controls.removeFromLeft(20).reduced(1, 0);
             const bool playing = laneAudition && auditionedLane == lane.id;
             g.setColour(p.inset);
             g.fillRoundedRectangle(play.toFloat(), 3.f);
-            g.setColour(lane.clips.empty() ? p.muted : playing ? p.accent : p.text);
+            g.setColour(lane.clips.empty() || !monitorOn() ? p.muted : playing ? p.accent : p.text);
             const auto playX = float(play.getCentreX()), playY = float(play.getCentreY());
             if (playing) g.fillRect(playX - 3.f, playY - 3.f, 6.f, 6.f);
             else {
@@ -1189,6 +1235,13 @@ private:
             g.setColour(p.muted);
             g.drawText("Read only", controls.withTrimmedLeft(4), juce::Justification::centredLeft);
         }
+    }
+
+    static juce::String clipBadge(const heaven::align::ReferenceClip& clip, bool compact) {
+        const bool tuned = heaven::align::hasTunedAlignment(clip);
+        const bool aligned = heaven::align::hasTimingAlignment(clip);
+        if (compact) return tuned && aligned ? "T/A" : tuned ? "T" : aligned ? "A" : "";
+        return tuned && aligned ? "Tuned / Aligned" : tuned ? "Tuned" : aligned ? "Aligned" : "";
     }
 
     void paintClip(juce::Graphics& g, const ThemePalette& p, juce::Rectangle<int> row,
@@ -1219,10 +1272,25 @@ private:
         };
         notch(beatX(clip.beat), 1);
         notch(beatX(clip.beat + clip.beats), -1);
-        if (header.getWidth() > 26) {
-            const auto x = float(header.getCentreX()), y = float(header.getCentreY());
+        const auto font = themeFont(*this, 10.f, juce::Font::bold);
+        auto badgeArea = header.reduced(8, 0).withTrimmedBottom(3);
+        auto badge = clipBadge(clip, false);
+        if (juce::GlyphArrangement::getStringWidthInt(font, badge) > badgeArea.getWidth()) {
+            badge = clipBadge(clip, true);
+            if (juce::GlyphArrangement::getStringWidthInt(font, badge) > badgeArea.getWidth())
+                badgeArea = header.reduced(1, 0).withTrimmedBottom(6);
+        }
+        const auto badgeWidth = juce::GlyphArrangement::getStringWidthInt(font, badge);
+        if (header.getWidth() > 26 && (badge.isEmpty() || badgeArea.getWidth() - badgeWidth >= 14)) {
+            const auto x = float(badge.isEmpty() ? header.getCentreX() : badgeArea.getX() + 5);
+            const auto y = float(header.getCentreY());
             g.setColour(ink.contrasting(0.65f));
             for (float dy : {-2.f, 2.f}) g.drawLine(x - 5.f, y + dy, x + 5.f, y + dy, 1.f);
+        }
+        if (badge.isNotEmpty() && badgeWidth <= badgeArea.getWidth()) {
+            g.setColour(ink.contrasting(0.75f).withMultipliedAlpha(playbackVersions(clip).processed ? 1.f : .65f));
+            g.setFont(font);
+            g.drawText(badge, badgeArea, juce::Justification::centredRight);
         }
         g.setColour(ink.withAlpha(clip.muted ? 0.37f : 0.88f));
         const auto drawWave = [&](const heaven::align::ReferenceClip& event, double start) {
@@ -1414,7 +1482,7 @@ private:
     juce::TextButton local{"Local"}, shared{"Shared"}, copyLink{"Copy link"}, join{"Join..."}, newGroup{"New group"},
         erase{"Delete"}, split{"Split"}, zoomOut{"-"}, zoomIn{"+"}, fit{"Fit"};
     AlignToolButton pointerTool{"Pointer"}, timeTool{"Time"}, pencilTool{"Pencil"}, sprayTool{"Spray"}, knifeTool{"Knife"}, eraserTool{"Erase"};
-    juce::TextButton alignClipButton{"Align"}, alignedToggle{"Original"}, auditionButton{"Play"};
+    juce::TextButton alignClipButton{"Align"}, tuneClipButton{"Tune"}, alignedToggle{"Original"}, monitor{"Monitor"}, auditionButton{"Play"};
 };
 
 } // namespace vocalstack

@@ -43,13 +43,28 @@ juce::File exportFile()
         + " " + juce::Uuid().toString().substring(0, 8) + ".wav");
 }
 
-std::shared_ptr<const ReferenceClip> alignAudio(const ReferenceClip& original, double origin,
+std::shared_ptr<const ReferenceClip> processAudio(const ReferenceClip& original, double origin,
     const ReferenceLane& guide, const TempoMap& clock, unsigned rate, const Settings& settings,
-    const std::atomic<bool>& cancel)
+    const std::optional<AlignTuneSnapshot>& tune, const std::atomic<bool>& cancel)
 {
-    if (cancel.load() || !original.samples) return {};
-    auto source = original;
-    source.beat += origin;
+    const auto& input = original.aligned ? *original.aligned : original;
+    if (cancel.load() || !input.samples) return {};
+    if (tune && original.aligned) {
+        // Pitch correction does not change the existing timing map or the
+        // backing asset's sample rate. Keep the aligned version's metadata.
+        auto version = std::make_shared<ReferenceClip>(input);
+        auto left = *input.samples;
+        auto right = input.rightSamples ? *input.rightSamples : left;
+        if (!renderAlignTune(left, right, input.sampleRate, *tune, cancel)) return {};
+        version->samples = std::make_shared<const std::vector<float>>(std::move(left));
+        version->rightSamples = std::make_shared<const std::vector<float>>(std::move(right));
+        version->tunedForAlignment = true;
+        return version;
+    }
+
+    auto source = input;
+    source.beat = original.beat + origin;
+    source.aligned.reset();
     source.useAligned = false;
     source.fadeIn = source.fadeOut = -1;
     source.muted = false;
@@ -58,8 +73,27 @@ std::shared_ptr<const ReferenceClip> alignAudio(const ReferenceClip& original, d
     const auto duration = seconds(last) - seconds(source.beat);
     if (!(duration > 0) || duration * rate > ReferenceStore::maxAssetSamples()) return {};
 
-    auto reference = renderReferenceStereo(guide, source.beat, last, rate, seconds);
     auto dub = renderReferenceStereo({source}, source.beat, last, rate, seconds);
+    const auto makeVersion = [&](auto left, auto right) -> std::shared_ptr<const ReferenceClip> {
+        const auto durationPCM = double(left.size()) / rate;
+        auto version = std::make_shared<ReferenceClip>(ReferenceClip{original.id + "/aligned", 0, original.beats, 0,
+            durationPCM, rate, std::make_shared<const std::vector<float>>(std::move(left)), {},
+            std::make_shared<const std::vector<float>>(std::move(right))});
+        version->tunedForAlignment = tune.has_value() || input.tunedForAlignment;
+        version->tuneOnly = tune.has_value();
+        for (const auto& point : clock.observations()) {
+            if (point.beat <= source.beat || point.beat >= last) continue;
+            const double offset = seconds(point.beat) - seconds(source.beat);
+            if (offset > 0 && offset < durationPCM) version->sourceWarp.emplace_back(point.beat - source.beat, offset);
+        }
+        if (version->sourceWarp.size() > 20000 || !validReferenceClip(*version) || cancel.load()) return {};
+        return version;
+    };
+    if (tune) {
+        if (!renderAlignTune(dub.first, dub.second, rate, *tune, cancel)) return {};
+        return makeVersion(std::move(dub.first), std::move(dub.second));
+    }
+    auto reference = renderReferenceStereo(guide, source.beat, last, rate, seconds);
     const auto energy = [](const auto& pcm) {
         return std::inner_product(pcm.begin(), pcm.end(), pcm.begin(), 0.0);
     };
@@ -96,30 +130,22 @@ std::shared_ptr<const ReferenceClip> alignAudio(const ReferenceClip& original, d
                 const auto magnitude = std::abs(sample);
                 if (magnitude > 0.9f) sample = std::copysign(0.9f + 0.1f * std::tanh((magnitude - 0.9f) / 0.1f), sample);
             }
-    if (cancel.load()) return {};
-    const auto durationPCM = double(leftPCM.size()) / rate;
-    auto version = std::make_shared<ReferenceClip>(ReferenceClip{original.id + "/aligned", 0, original.beats, 0, durationPCM, rate,
-        std::make_shared<const std::vector<float>>(std::move(leftPCM)), {},
-        std::make_shared<const std::vector<float>>(std::move(rightPCM))});
-    for (const auto& point : clock.observations()) {
-        if (point.beat <= source.beat || point.beat >= last) continue;
-        const double offset = seconds(point.beat) - seconds(source.beat);
-        if (offset > 0 && offset < durationPCM) version->sourceWarp.emplace_back(point.beat - source.beat, offset);
-    }
-    if (version->sourceWarp.size() > 20000 || !validReferenceClip(*version)) return {};
-    return version;
+    return makeVersion(std::move(leftPCM), std::move(rightPCM));
 }
 
 } // namespace
 
 AlignReferenceController::AlignReferenceController(Session& s, std::function<void()> changedCallback, juce::File storage,
-                                                   std::function<void(size_t)> importedVoiceCallback)
-    : session(s), changed(std::move(changedCallback)), importedVoice(std::move(importedVoiceCallback)), store(std::move(storage)) {}
+                                                   std::function<void(size_t)> importedVoiceCallback,
+                                                   std::function<std::optional<AlignTuneSnapshot>()> getTune)
+    : session(s), changed(std::move(changedCallback)), importedVoice(std::move(importedVoiceCallback)),
+      tuneSnapshot(std::move(getTune)), store(std::move(storage)) {}
 
 AlignReferenceController::~AlignReferenceController()
 {
     alive->store(false, std::memory_order_release);
     cancelRenders.store(true, std::memory_order_release);
+    { std::lock_guard lock(mutex); clearRenders(); }
     alignment.removeAllJobs(true, -1);
     exports.removeAllJobs(true, -1);
 }
@@ -258,8 +284,12 @@ void AlignReferenceController::updateGuide()
 
 ReferenceViewSnapshot AlignReferenceController::snapshot()
 {
+    // The processor may hold its control lock while saving our state. Do not
+    // acquire it from inside the reference lock.
+    const bool tuneAvailable = tuneSnapshot && tuneSnapshot().has_value();
     std::lock_guard<std::mutex> lock(mutex);
     ReferenceViewSnapshot result;
+    result.tuneAvailable = tuneAvailable;
     result.shared = shared;
     result.group = store.groupId().toStdString();
     result.activeLane = activeLane;
@@ -387,7 +417,7 @@ void AlignReferenceController::swapModeBanks()
     std::swap(activeLane, dormantActive);
     std::swap(shared, dormantShared);
     // Pending edits are scoped to one acquisition mode.
-    renders.clear();
+    clearRenders();
     ++referenceRevision;
     ++revision;
     latestImport = {};
@@ -628,7 +658,7 @@ bool AlignReferenceController::syncHostGroups(std::vector<HostRegionGroup> group
             local = std::move(next[0]);
             std::move(next.begin() + 1, next.end(), voices.begin());
             hostLaneNames = std::move(names); hostLaneKeys = std::move(laneKeys); overflowHostLanes = std::move(extra);
-            history.clear(); renders.clear();
+            history.clear(); clearRenders();
             if (const auto slot = voiceSlot(voiceReference); !slot || (slot.value() == 0 ? local.empty() : voices[*slot - 1].empty())) {
                 if (!local.empty()) voiceReference = "local";
                 else for (size_t i = 0; i < voices.size(); ++i) if (!voices[i].empty()) { voiceReference = "voice" + std::to_string(i + 2); break; }
@@ -812,8 +842,8 @@ void AlignReferenceController::render(const std::string& id, double first, doubl
     });
 }
 
-void AlignReferenceController::align(const std::string& lane, const std::string& clipId,
-                                     std::function<void(juce::String)> done)
+void AlignReferenceController::process(RenderAction action, const std::string& lane, const std::string& clipId,
+                                        std::function<void(juce::String)> done)
 {
     const auto sep = lane.starts_with("detail/") ? lane.find('/', 7) : std::string::npos;
     const auto parentId = sep == std::string::npos ? lane : lane.substr(7, sep - 7);
@@ -823,29 +853,37 @@ void AlignReferenceController::align(const std::string& lane, const std::string&
     std::string guideId;
     double origin = 0;
     uint64_t guideRevision = 0, job = 0;
+    const bool tuning = action == RenderAction::tune;
+    const auto tune = tuning && tuneSnapshot ? tuneSnapshot() : std::optional<AlignTuneSnapshot>{};
+    auto cancelled = std::make_shared<std::atomic<bool>>(false);
     juce::String error;
     {
         std::lock_guard lock(mutex);
         drainClock();
-        if (parentId == voiceReference) error = "Choose another reference before aligning this lane.";
+        if (tuning && !tune) error = "Enable a connected Tune effect with a nonzero Mix.";
+        else if (parentId == voiceReference) error = "Choose another reference before processing this lane.";
         else if (!voiceSlot(parentId) && parentId != "shared") error = "Select a clip on an editable lane.";
         else if (const auto* found = findLane(parentId)) original = *found;
         if (error.isEmpty()) {
-            guideId = voiceReference;
-            guideRevision = referenceRevision;
-            guide = audibleLane(guideId);
+            if (!tuning) {
+                guideId = voiceReference;
+                guideRevision = referenceRevision;
+                guide = audibleLane(guideId);
+            }
             if (const auto* found = findLane(lane)) targets = *found;
             if (!clipId.empty()) std::erase_if(targets, [&](const auto& clip) { return clip.id != clipId; });
             if (sep != std::string::npos)
                 for (const auto& container : original)
                     if (container.id == containerId) origin = container.beat;
-            if (targets.empty()) error = "There are no audio clips to align.";
-            else if (guide.empty()) error = "The reference lane has no audio.";
+            if (targets.empty()) error = "There are no audio clips to process.";
+            else if (!tuning && guide.empty()) error = "The reference lane has no audio.";
         }
         if (error.isEmpty()) {
             clock = tempo;
             job = ++nextRenderJob;
-            renders[parentId] = {job, true, "Aligning…"};
+            auto& current = renders[parentId];
+            if (current.cancel) current.cancel->store(true);
+            current = {job, true, tuning ? "Tuning…" : "Aligning…", cancelled};
         } else if (!renders[parentId].working) {
             renders[parentId] = {0, false, error};
         }
@@ -860,50 +898,61 @@ void AlignReferenceController::align(const std::string& lane, const std::string&
     const auto settings = session.settings();
     alignment.addJob([this, lane, parentId, clipId, original = std::move(original), guide = std::move(guide),
                       targets = std::move(targets), clock = std::move(clock), guideId, guideRevision,
-                      job, origin, rate, settings, done = std::move(done)]() mutable {
+                      job, origin, rate, settings, tune, cancelled, done = std::move(done)]() mutable {
         int rendered = 0, skipped = 0;
         juce::String message;
         ReferenceLane results;
         try {
             for (auto& clip : targets) {
-                if (cancelRenders.load()) return;
+                if (cancelled->load()) return;
                 bool renderedClip = false;
-                if (clip.container) {
+                if (clip.container && !clip.aligned) {
                     for (auto& event : clip.events) {
                         if (event.beat >= clip.beats || event.beat + event.beats <= 0) continue;
-                        if (auto version = alignAudio(event, origin + clip.beat, guide, clock, rate, settings, cancelRenders)) {
+                        if (auto version = processAudio(event, origin + clip.beat, guide, clock, rate, settings, tune, *cancelled)) {
                             event.aligned = std::move(version);
+                            event.versionOverride = false;
                             renderedClip = true;
-                        } else ++skipped;
+                        } else {
+                            // Keep the entire old compound version on failure.
+                            renderedClip = false;
+                            ++skipped;
+                            break;
+                        }
                     }
-                } else if (auto version = alignAudio(clip, origin, guide, clock, rate, settings, cancelRenders)) {
+                } else if (auto version = processAudio(clip, origin, guide, clock, rate, settings, tune, *cancelled)) {
                     clip.aligned = std::move(version);
+                    // This aggregate result includes the whole old version.
+                    for (auto& event : clip.events) event.versionOverride = false;
                     renderedClip = true;
                 }
                 if (!renderedClip) {
                     if (!clip.container || clip.events.empty()) ++skipped;
                     continue;
                 }
-                if (clip.container) clip.aligned.reset();
-                if (!clipId.empty()) clip.versionOverride = clip.useAligned = true;
+                clip.useAligned = true;
+                clip.versionOverride = !clipId.empty() || !voiceSlot(lane);
                 results.push_back(std::move(clip));
                 ++rendered;
             }
         } catch (const std::exception&) {
             results.clear();
-            message = "Alignment failed. Previous versions are still available.";
+            message = tune ? "Tune failed. Previous versions are still available."
+                           : "Alignment failed. Previous versions are still available.";
         }
         bool attached = false;
         {
             std::lock_guard lock(mutex);
             const auto current = renders.find(parentId);
-            if (current == renders.end() || current->second.job != job || cancelRenders.load()) return;
+            if (current == renders.end() || current->second.job != job || cancelled->load() || cancelRenders.load()) return;
             const auto* destination = findLane(parentId);
             if (message.isEmpty()) {
-                if (guideRevision != referenceRevision || guide != audibleLane(guideId) || !destination || *destination != original) {
-                    message = "Alignment discarded because clips or the reference changed.";
+                const bool guideChanged = !tune && (guideRevision != referenceRevision || guide != audibleLane(guideId));
+                if (guideChanged || !destination || *destination != original) {
+                    message = "Render discarded because the clips or reference changed.";
                 } else if (rendered == 0) {
-                    message = "No clips could be aligned. Check for audible overlapping reference audio.";
+                    message = tune ? "No clips could be tuned."
+                                   : "No clips could be aligned. Check for audible overlapping reference audio.";
                 } else {
                     attached = edit(lane, [&](auto& clips) {
                         for (auto& clip : clips) {
@@ -913,16 +962,17 @@ void AlignReferenceController::align(const std::string& lane, const std::string&
                         }
                         return true;
                     });
-                    if (!attached) message = "Alignment could not be saved.";
+                    if (!attached) message = "Processed audio could not be saved.";
                     else if (clipId.empty())
                         if (const auto slot = voiceSlot(lane)) alignedVoices[*slot] = true;
                 }
             }
             current->second.working = false;
-            current->second.message = message.isNotEmpty() ? message : juce::String(rendered) + " aligned";
+            const auto resultLabel = tune ? " tuned" : " aligned";
+            current->second.message = message.isNotEmpty() ? message : juce::String(rendered) + resultLabel;
             if (attached && skipped > 0) {
-                message = juce::String(rendered) + " aligned, " + juce::String(skipped)
-                    + " skipped. Check for audible overlapping reference audio.";
+                message = juce::String(rendered) + resultLabel + ", " + juce::String(skipped) + " skipped.";
+                if (!tune) message += " Check for audible overlapping reference audio.";
                 current->second.message = message;
             }
             ++revision;
@@ -935,11 +985,24 @@ void AlignReferenceController::align(const std::string& lane, const std::string&
     });
 }
 
+void AlignReferenceController::clearRenders()
+{
+    for (auto& [lane, render] : renders)
+        if (render.cancel) render.cancel->store(true);
+    renders.clear();
+}
+
 ReferenceViewCallbacks AlignReferenceController::callbacks()
 {
     ReferenceViewCallbacks cb;
     cb.readBeat = [this] { return playheadBeat.load(std::memory_order_relaxed); };
     cb.snapshot = [this] { return snapshot(); };
+    cb.tuneClip = [this](const auto& lane, const auto& id, auto done) {
+        process(RenderAction::tune, lane, id, std::move(done));
+    };
+    cb.tuneLane = [this](const auto& lane, auto done) {
+        process(RenderAction::tune, lane, {}, std::move(done));
+    };
     cb.saveViewport = [this](ReferenceViewport next, std::uint64_t restoreRevision) {
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -1028,6 +1091,7 @@ ReferenceViewCallbacks AlignReferenceController::callbacks()
                     if (clip.id == id && hasAlignedReference(clip)) {
                         clip.versionOverride = true;
                         clip.useAligned = enabled;
+                        for (auto& event : clip.events) event.versionOverride = false;
                         return true;
                     }
                 return false;
@@ -1037,10 +1101,10 @@ ReferenceViewCallbacks AlignReferenceController::callbacks()
         return true;
     };
     cb.alignClip = [this](const std::string& lane, const std::string& id, std::function<void(juce::String)> done) {
-        if (!id.empty()) align(lane, id, std::move(done));
+        if (!id.empty()) process(RenderAction::align, lane, id, std::move(done));
     };
     cb.alignLane = [this](const std::string& lane, std::function<void(juce::String)> done) {
-        align(lane, {}, std::move(done));
+        process(RenderAction::align, lane, {}, std::move(done));
     };
     cb.setVoiceReference = [this](const std::string& lane) {
         const auto ok = setVoiceReference(lane);
@@ -1052,8 +1116,22 @@ ReferenceViewCallbacks AlignReferenceController::callbacks()
         if (!slot) return false;
         {
             std::lock_guard lock(mutex);
-            if (alignedVoices[*slot] == enabled) return true;
-            if (!edit(lane, [&](auto&) { alignedVoices[*slot] = enabled; return true; })) return false;
+            if (alignedVoices[*slot] == enabled) {
+                const auto* clips = findLane(lane);
+                if (!clips) return false;
+                if (std::none_of(clips->begin(), clips->end(), [](const auto& clip) {
+                    return clip.versionOverride || std::any_of(clip.events.begin(), clip.events.end(),
+                        [](const auto& event) { return event.versionOverride; });
+                })) return true;
+            }
+            if (!edit(lane, [&](auto& clips) {
+                alignedVoices[*slot] = enabled;
+                for (auto& clip : clips) {
+                    clip.versionOverride = false;
+                    for (auto& event : clip.events) event.versionOverride = false;
+                }
+                return true;
+            })) return false;
         }
         changed();
         return true;
@@ -1380,7 +1458,7 @@ void AlignReferenceController::restore(const juce::ValueTree& state, SavedLanes*
     dormantActive = state.getProperty("araActive", "local").toString().toStdString();
     for (size_t i = 0; i < dormant.aligned.size(); ++i)
         dormant.aligned[i] = bool(state.getProperty("araAligned" + juce::String(int(i + 1)), false));
-    renders.clear();
+    clearRenders();
     latestImport = {};
     ++referenceRevision;
     for (size_t i = 0; i < alignedVoices.size(); ++i)

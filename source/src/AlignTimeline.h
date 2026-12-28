@@ -32,6 +32,8 @@ struct ReferenceClip {
     bool useAligned = false;
     bool versionOverride = false;
     std::vector<std::pair<double, double>> backingWarp;
+    bool tunedForAlignment = false;
+    bool tuneOnly = false; // Older processed versions were always aligned.
     bool operator==(const ReferenceClip&) const = default;
 };
 
@@ -40,6 +42,18 @@ using ReferenceLane = std::vector<ReferenceClip>;
 inline bool hasAlignedReference(const ReferenceClip& clip) {
     return clip.aligned || std::any_of(clip.events.begin(), clip.events.end(),
         [](const auto& event) { return bool(event.aligned); });
+}
+inline bool hasTunedAlignment(const ReferenceClip& clip) {
+    if (clip.aligned) return clip.aligned->tunedForAlignment;
+    return std::any_of(clip.events.begin(), clip.events.end(), [](const auto& event) {
+        return event.aligned && event.aligned->tunedForAlignment;
+    });
+}
+inline bool hasTimingAlignment(const ReferenceClip& clip) {
+    if (clip.aligned) return !clip.aligned->tuneOnly;
+    return std::any_of(clip.events.begin(), clip.events.end(), [](const auto& event) {
+        return event.aligned && !event.aligned->tuneOnly;
+    });
 }
 
 inline ReferenceLane clipEvents(const ReferenceClip& clip) {

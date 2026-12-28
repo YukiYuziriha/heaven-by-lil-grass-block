@@ -126,7 +126,8 @@ bool checkAraModeBanks()
     if (recalled.snapshot().lanes.front().clips.front().id != oldId) return false;
     reopened.setHostMode(true);
     state = recalled.snapshot();
-    return state.lanes.size() == 9 && state.lanes[0].reference && state.lanes[1].clips.size() == 1
+    // ARA has eight voice lanes and no Manual-mode Shared lane.
+    return state.lanes.size() == 8 && state.lanes[0].reference && state.lanes[1].clips.size() == 1
         && state.lanes[1].clips.front().id == moved.id && state.lanes[0].name.find("Lead") != std::string::npos;
 }
 
@@ -255,6 +256,157 @@ bool checkLaneAlignment(const juce::File& storage)
         && restored.lanes[1].clips[0].events.front().rightSamples
         && !restored.lanes[1].clips[1].useAligned && restored.lanes[1].clips[1].aligned;
 }
+bool checkAddTune()
+{
+    using namespace vocalstack;
+    using namespace heaven::align;
+    constexpr unsigned sampleRate = 48000;
+    std::atomic<bool> cancel{false};
+    AlignTuneSnapshot neutral;
+    neutral.settings[CreativeParameter::tuneAmount] = 0.f;
+    neutral.mix = .5f;
+    std::vector<float> left(2048), right(2048);
+    left[7] = .25f; right[2038] = .4f;
+    const auto originalLeft = left, originalRight = right;
+    if (!renderAlignTune(left, right, sampleRate, neutral, cancel) || left != originalLeft || right != originalRight)
+        return false;
+    cancel.store(true);
+    if (renderAlignTune(left, right, sampleRate, neutral, cancel)) return false;
+
+    auto processor = std::make_unique<Processor>();
+    auto processorView = processor->referenceViewCallbacks();
+    if (processorView.snapshot().tuneAvailable) return false;
+    Graph graph;
+    graph.nodes = {{1, NodeType::lead}, {107, NodeType::tune}, {100, NodeType::tune}, {13, NodeType::output}};
+    graph.links = {{1, 107, 0}, {107, 13, 0}};
+    juce::String error;
+    if (!processor->setRoutingGraph(graph, error) || !processorView.snapshot().tuneAvailable) return false;
+    const auto set = [&](const char* id, float value) {
+        auto* parameter = processor->parameters.getParameter(id);
+        parameter->setValueNotifyingHost(parameter->convertTo0to1(value));
+    };
+    const auto older = size_t(routingFxSlot(107));
+    set(fxParameterId(older, size_t(0)), 0.f);
+    if (processorView.snapshot().tuneAvailable) return false;
+    set(fxParameterId(older, size_t(0)), 1.f);
+    set(fxParameterId(older, size_t(1)), 0.f);
+    if (processorView.snapshot().tuneAvailable) return false;
+    set(fxParameterId(older, size_t(1)), 100.f);
+    if (!processorView.snapshot().tuneAvailable) return false;
+
+    graph.nodes.insert(graph.nodes.begin() + 1, {102, NodeType::equalizer});
+    graph.links = {{102, 107, 0}, {107, 13, 0}, {1, 100, 0}, {100, 13, 0}};
+    if (!processor->setRoutingGraph(graph, error) || !processorView.snapshot().tuneAvailable) return false;
+    set(fxParameterId(size_t(routingFxSlot(100)), size_t(0)), 0.f);
+    if (processorView.snapshot().tuneAvailable) return false;
+    graph.links.push_back({1, 102, 0});
+    if (!processor->setRoutingGraph(graph, error) || !processorView.snapshot().tuneAvailable) return false;
+
+    RoutingNode owner{102, NodeType::equalizer}, insert{107, NodeType::tune};
+    RoutingNode wetIn{201, NodeType::wetInput}, wetOut{202, NodeType::wetOutput};
+    insert.wetOwner = wetIn.wetOwner = wetOut.wetOwner = owner.id;
+    graph.nodes = {{1, NodeType::lead}, owner, insert, wetIn, wetOut, {13, NodeType::output}};
+    graph.links = {{201, 107, 0}, {107, 202, 0}, {102, 13, 0}};
+    if (!processor->setRoutingGraph(graph, error) || processorView.snapshot().tuneAvailable) return false;
+    graph.links.push_back({1, 102, 0});
+    if (!processor->setRoutingGraph(graph, error) || !processorView.snapshot().tuneAvailable) return false;
+    graph.links.erase(graph.links.begin());
+    if (!processor->setRoutingGraph(graph, error) || processorView.snapshot().tuneAvailable) return false;
+
+    constexpr unsigned clipRate = 8000;
+    auto audio = std::make_shared<std::vector<float>>(clipRate / 2);
+    for (size_t i = 0; i < audio->size(); ++i)
+        (*audio)[i] = .2f * std::sin(i * .164f) * std::sin(i * .00078f);
+    const ReferenceClip guide{"guide", 0, 1, 0, .5, clipRate, audio};
+    auto target = guide;
+    target.id = "target";
+    juce::ValueTree snapshot("AlignReference");
+    snapshot.addChild(ReferenceStore::encodeLane({target}, "Voice2"), -1, nullptr);
+    AlignTuneSnapshot pitch;
+    pitch.settings[CreativeParameter::tuneTranspose] = 3.f;
+    bool available = true;
+    Session session;
+    AlignReferenceController controller(session, [] {}, {}, {}, [&]() -> std::optional<AlignTuneSnapshot> {
+        return available ? std::optional{pitch} : std::nullopt;
+    });
+    controller.observeTransport(0, 120, 0, clipRate, false);
+    controller.restore(snapshot);
+    auto view = controller.callbacks();
+    if (!view.snapshot().tuneAvailable) return false;
+    const auto wait = [&] {
+        auto state = view.snapshot();
+        for (int attempt = 0; state.lanes[1].aligning && attempt < 400; ++attempt) {
+            juce::Thread::sleep(5);
+            state = view.snapshot();
+        }
+        return state;
+    };
+    view.tuneClip("voice2", target.id, {});
+    auto state = wait();
+    auto first = state.lanes[1].clips.front();
+    if (state.lanes[1].aligning || !first.useAligned || !first.aligned || !first.aligned->tunedForAlignment
+        || !first.aligned->tuneOnly || hasTimingAlignment(first) || *first.samples != *audio
+        || !state.lanes.front().clips.empty()) return false;
+    if (!view.useAligned("voice2", target.id, false)) return false;
+    std::array<ReferenceLane, 8> playback;
+    uint64_t playbackRevision = 0;
+    if (!controller.copyVoiceLanes(playbackRevision, playback) || playback[1].size() != 1
+        || playback[1].front().useAligned) return false;
+    const auto clock = [](double beat) { return beat / 2.0; };
+    if (renderReferenceStereo(playback[1], 0, 1, clipRate, clock)
+        != renderReferenceStereo({target}, 0, 1, clipRate, clock)) return false;
+    auto withGuide = controller.save();
+    withGuide.removeChild(withGuide.getChildWithName("Local"), nullptr);
+    withGuide.addChild(ReferenceStore::encodeLane({guide}, "Local"), -1, nullptr);
+    controller.restore(withGuide);
+    if (view.snapshot().lanes[1].clips.front().useAligned) return false;
+    view.alignLane("voice2", {});
+    state = wait();
+    auto aligned = state.lanes[1].clips.front().aligned;
+    if (!aligned || !aligned->tunedForAlignment || aligned->tuneOnly
+        || *state.lanes.front().clips.front().samples != *audio) return false;
+    view.tuneLane("voice2", {});
+    const auto processed = wait().lanes[1].clips.front().aligned;
+    if (!processed || processed->tuneOnly || processed->sourceWarp != aligned->sourceWarp
+        || processed->backingWarp != aligned->backingWarp || processed->sampleRate != aligned->sampleRate
+        || *processed->samples == *aligned->samples) return false;
+    controller.restore(controller.save());
+    state = view.snapshot();
+    if (!hasTunedAlignment(state.lanes[1].clips.front()) || !hasTimingAlignment(state.lanes[1].clips.front())) return false;
+    available = false;
+    if (view.snapshot().tuneAvailable) return false;
+    const auto saved = state.lanes[1].clips.front().aligned;
+    view.tuneClip("voice2", target.id, {});
+    if (wait().lanes[1].clips.front().aligned != saved) return false;
+
+    available = true;
+    ReferenceClip compound;
+    compound.id = "compound";
+    compound.beats = 2;
+    compound.container = true;
+    auto other = target;
+    other.id = "other";
+    other.beat = 1;
+    compound.events = {target, other};
+    juce::ValueTree detailProject("AlignReference");
+    detailProject.addChild(ReferenceStore::encodeLane({compound}, "Voice2"), -1, nullptr);
+    controller.restore(detailProject);
+    const auto tuneEvent = [&] {
+        view.tuneClip("detail/voice2/compound", target.id, {});
+        const auto lane = wait().lanes[1];
+        const auto version = playbackVersions(lane.clips.front());
+        const auto laneVersion = playbackVersions(lane.clips);
+        return !lane.aligning && version.original && version.processed && laneVersion.original && laneVersion.processed;
+    };
+    if (!tuneEvent() || !view.useAligned("voice2", compound.id, false) || !tuneEvent()
+        || !view.useLaneAligned("voice2", false)) return false;
+    state = view.snapshot();
+    if (playbackVersions(state.lanes[1].clips).processed || !hasTunedAlignment(state.lanes[1].clips.front())) return false;
+    return controller.copyVoiceLanes(playbackRevision, playback)
+        && renderReferenceStereo(playback[1], 0, 2, clipRate, clock)
+            == renderReferenceStereo({compound}, 0, 2, clipRate, clock);
+}
+
 bool checkRecordedSources()
 {
     using namespace vocalstack;
@@ -395,6 +547,10 @@ bool checkStoppedAudition()
     clock.position.setIsPlaying(false);
     juce::AudioBuffer<float> audio(processor.getTotalNumOutputChannels(), blockSize);
     juce::MidiBuffer midi;
+    if (callbacks.monitorEnabled()) return false;
+    callbacks.audition(2, 1.125, 1.135);
+    if (callbacks.auditionActive()) return false;
+    callbacks.setMonitor(true);
     callbacks.audition(2, 1.125, 1.135);
     for (int attempt = 0; callbacks.auditionActive() && attempt < 160; ++attempt) {
         juce::Timer::callPendingTimersSynchronously();
@@ -439,6 +595,8 @@ int main()
     if (!checkImport(juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("heaven-align-import-" + juce::Uuid().toString()))) return 1;
     std::cerr << "checkLaneAlignment\n";
     if (!checkLaneAlignment({})) return 19;
+    std::cerr << "Checking Tune before Align, source recall and latency compensation\n";
+    if (!checkAddTune()) return 26;
     const auto sourceOwner = std::make_unique<vocalstack::Processor>();
     auto& processor = *sourceOwner;
     PlayHead clock;

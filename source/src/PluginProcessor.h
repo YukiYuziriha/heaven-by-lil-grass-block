@@ -685,6 +685,7 @@ private:
         bool vocalLatency = false;
     };
     ProcessingRequirements processingRequirements(const Graph&) const;
+    std::optional<AlignTuneSnapshot> alignTuneSnapshot() const;
     bool latencyDiffers(const ProcessingRequirements&) const noexcept;
     RoutingValidation applyProcessingGraph(const Graph&, const ProcessingRequirements&);
     void updateModulationValues();
@@ -775,6 +776,7 @@ private:
     std::atomic<uint64_t> alignPlaybackGeneration{0};
     // The control thread publishes one request at a time. Audio owns its clock.
     std::atomic<uint64_t> alignAuditionToken{0};
+    std::atomic<bool> alignMonitorEnabled{false};
     std::atomic<size_t> alignAuditionSlot{0};
     std::atomic<double> alignAuditionFirst{0.0}, alignAuditionLast{0.0};
     uint64_t alignAuditionSerial = 0, audioAuditionToken = 0;

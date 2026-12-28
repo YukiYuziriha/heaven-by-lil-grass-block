@@ -260,6 +260,8 @@ private:
             item.setProperty("curveOut", clip.curveOut, nullptr);
             item.setProperty("muted", clip.muted, nullptr);
             if (clip.versionOverride) item.setProperty("version", clip.useAligned, nullptr);
+            if (clip.tunedForAlignment) item.setProperty("tunedForAlignment", true, nullptr);
+            if (clip.tuneOnly) item.setProperty("tuneOnly", true, nullptr);
             if (clip.aligned) {
                 if (depth >= 2) return false;
                 juce::ValueTree version("Aligned");
@@ -317,6 +319,8 @@ private:
             clip.muted = bool(item.getProperty("muted", false));
             clip.versionOverride = item.hasProperty("version");
             clip.useAligned = bool(item.getProperty("version", false));
+            clip.tunedForAlignment = bool(item.getProperty("tunedForAlignment", false));
+            clip.tuneOnly = bool(item.getProperty("tuneOnly", false));
             if (item.getNumChildren() > 40004) return false;
             for (const auto& knot : item) {
                 if (knot.hasType("Aligned")) {

@@ -14,7 +14,9 @@ Open **Settings → Pitch Engine** and choose **Spectral** for the original pitc
 
 ## Align and separate vocal outputs
 
-Drop recordings onto up to eight voice lanes, choose a **REF** lane and align the other takes to it. Compare **Original / Aligned**, then drag a WAV back to your DAW or route voices to separate outputs.
+Drop recordings onto up to eight voice lanes, choose a **REF** lane and align the other takes to it. Compare **Original / Processed**, then drag a WAV back to your DAW or turn on **Monitor** to hear the arranger through the plugin.
+
+**Tune** and **Align** are separate offline actions in Manual and ARA. Each starts from the clip's latest Processed audio if it exists. Tune uses the oldest working Tune effect on the instance. Original stays available for comparison.
 
 ![Neon Align view with three recorded voice lanes, Voice 1 set as the reference, an aligned recording on Voice 2, and its clip detail open below the arranger](docs/showcase/align-arranger.png)
 
